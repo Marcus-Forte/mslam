@@ -21,6 +21,13 @@ target_link_libraries(test_point_cloud_io slam slam_io scan_recorder GTest::gtes
 
 gtest_discover_tests(test_point_cloud_io)
 
+# Flat recordings for the WebAssembly replay (wasm/FlatRecording.hh).
+add_executable(test_flat_recording
+test_flat_recording.cc)
+target_link_libraries(test_flat_recording GTest::gtest_main)
+
+gtest_discover_tests(test_flat_recording)
+
 add_executable(test_scan_sequence_registration
 test_scan_sequence_registration.cc)
 target_link_libraries(test_scan_sequence_registration slam maps GTest::gtest_main)

@@ -1,95 +1,135 @@
-// Replays a flat recording (FlatRecording.hh) synchronously through SlamPipeline, the way
-// test/bench_slam.cc replays a .pbscan. Built for WebAssembly (node, see wasm/CMakeLists.txt) and,
-// as replay_flat, natively to check the flat path against bench_slam.
+// Replays a recording through SlamPipeline the way test/bench_slam.cc replays a .pbscan: a flat
+// recording (FlatRecording.hh) or a chunk manifest (manifest.json of wasm/pbscan_to_chunks.cc). Built
+// natively as replay_flat, and for node as mslam_replay (wasm/CMakeLists.txt).
 //
-//   replay config.jsonc recording.flat [repeats]
+//   replay config.jsonc recording.flat|manifest.json [repeats]
 //
-// Odometry or pose-graph strategy as the config says. Prints the final pose in the frame of the
-// run (9 digits), like bench_slam. Single-threaded: slam.num_threads must be 1 (the WebAssembly
-// build has no threads).
+// Prints the final pose (9 digits), like bench_slam. Single-threaded: slam.num_threads must be 1.
 
-#include "FlatRecording.hh"
+#include "ChunkFormat.hh"
+#include "Replayer.hh"
 
 #include "mslam/config/JsonConfig.hh"
-#include "mslam/map/VoxelHashMap.hh"
-#include "mslam/slam/Slam.hh"
-#include "mslam/slam/SlamOutput.hh"
-#include "mslam/slam/SlamPipeline.hh"
 
 #include <spdlog/spdlog.h>
 
+#include <jsoncpp/json/json.h>
+
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <deque>
 #include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
+namespace fs = std::filesystem;
 
 double toMs(std::chrono::nanoseconds duration) {
   return std::chrono::duration<double, std::milli>(duration).count();
 }
 
-/// One pass over the recording. Scans wait in file order until the IMU stream has reached their
-/// end (or the recording ends), as in bench_slam and the live loop.
-void replayOnce(const mslam::SlamConfiguration &config, const char *recording_path,
-                const std::shared_ptr<spdlog::logger> &logger, int run) {
-  auto map = std::make_shared<mslam::VoxelHashMap>(config.map_parameters.resolution,
-                                                   config.map_parameters.max_points_per_voxel);
-  map->setNumAdjacentVoxelSearch(config.map_parameters.search_radius);
-  mslam::Slam slam(logger, config, map);
-  mslam::NullSlamOutput output;
-  mslam::SlamPipeline pipeline(slam, config, logger, output);
+bool endsWith(const std::string &text, const std::string &suffix) {
+  return text.size() >= suffix.size() &&
+         text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
 
-  std::FILE *file = std::fopen(recording_path, "rb");
-  if (file == nullptr) {
-    throw std::runtime_error(std::string("cannot open ") + recording_path);
-  }
-  struct Closer {
-    std::FILE *file;
-    ~Closer() { std::fclose(file); }
-  } closer{file};
-
-  mslam::flat::Reader reader(file);
-  std::deque<mslam::Scan> pending;
-  const auto drain = [&](bool flush) {
-    while (!pending.empty() && (flush || pipeline.imuCovers(pending.front()))) {
-      pipeline.processSyncedScan(pending.front());
-      pending.pop_front();
+/// Reads one recording, record by record, from a flat file or from the chunks of a manifest.
+class RecordSource {
+public:
+  explicit RecordSource(const fs::path &recording) {
+    if (endsWith(recording.string(), ".json")) {
+      loadManifest(recording);
+    } else {
+      file_.reset(std::fopen(recording.string().c_str(), "rb"));
+      if (!file_) {
+        throw std::runtime_error("cannot open " + recording.string());
+      }
+      flat_ = std::make_unique<mslam::flat::Reader>(file_.get());
     }
+  }
+
+  bool next(mslam::flat::Record &record) {
+    if (flat_) {
+      return flat_->next(record);
+    }
+    while (true) {
+      if (chunk_ && chunk_->next(record)) {
+        return true;
+      }
+      if (chunk_index_ == chunk_files_.size()) {
+        return false;
+      }
+      chunk_ = std::make_unique<mslam::chunk::ChunkReader>(readBytes(chunk_files_[chunk_index_++]));
+    }
+  }
+
+private:
+  void loadManifest(const fs::path &manifest) {
+    Json::Value root;
+    std::ifstream input(manifest);
+    if (!input || !Json::parseFromStream(Json::CharReaderBuilder(), input, &root, nullptr)) {
+      throw std::runtime_error("cannot parse " + manifest.string());
+    }
+    for (const auto &entry : root["chunks"]) {
+      chunk_files_.push_back(manifest.parent_path() / entry["file"].asString());
+    }
+  }
+
+  static std::vector<std::uint8_t> readBytes(const fs::path &file) {
+    std::ifstream input(file, std::ios::binary);
+    if (!input) {
+      throw std::runtime_error("cannot open " + file.string());
+    }
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(input), {});
+  }
+
+  struct FileCloser {
+    void operator()(std::FILE *file) const { std::fclose(file); }
   };
+  std::unique_ptr<std::FILE, FileCloser> file_;
+  std::unique_ptr<mslam::flat::Reader> flat_;
+  std::vector<fs::path> chunk_files_;
+  std::size_t chunk_index_ = 0;
+  std::unique_ptr<mslam::chunk::ChunkReader> chunk_;
+};
+
+void replayOnce(const mslam::SlamConfiguration &config, const fs::path &recording,
+                const std::shared_ptr<spdlog::logger> &logger, int run) {
+  mslam::replay::Replayer replayer(config, logger);
+  RecordSource source(recording);
 
   const auto wall_start = Clock::now();
   mslam::flat::Record record;
   std::size_t records = 0;
-  while (reader.next(record)) {
+  while (source.next(record)) {
     ++records;
-    if (record.kind == mslam::flat::Kind::Imu) {
-      pipeline.pushImu(record.imu);
-      drain(false);
-    } else if (!record.scan.points.empty()) {
-      pending.push_back(std::move(record.scan));
-      record.scan = {};
-      drain(false);
-    }
+    replayer.push(std::move(record));
   }
-  drain(true);
-  pipeline.finish(); // pose graph only: seal the last keyframe, drain
+  replayer.finish();
   const double total_ms =
       toMs(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - wall_start));
 
-  const auto &timings = pipeline.timings();
-  const auto pose = slam.getPose();
-  std::printf("run %d records=%zu scans=%zu total=%.1f ms | preprocess=%.1f register=%.1f "
-              "map_insert=%.1f predict=%.1f | pose=[%.9f %.9f %.9f %.9f %.9f %.9f]\n",
-              run, records, timings.scans, total_ms, toMs(timings.preprocess),
-              toMs(timings.update), toMs(timings.map_insert), toMs(timings.predict), pose[0],
-              pose[1], pose[2], pose[3], pose[4], pose[5]);
-  const auto &stats = slam.registrationStats();
+  double register_ms = 0.0;
+  for (const auto &result : replayer.results()) {
+    register_ms += result.slam_ms;
+  }
+  const auto &pose = replayer.results().empty() ? std::array<double, 6>{}
+                                                : replayer.results().back().pose;
+  std::printf("run %d records=%zu scans=%llu total=%.1f ms | slam=%.1f ms | pose=[%.9f %.9f %.9f "
+              "%.9f %.9f %.9f]\n",
+              run, records, static_cast<unsigned long long>(replayer.scans()), total_ms, register_ms,
+              pose[0], pose[1], pose[2],
+              pose[3], pose[4], pose[5]);
+  const auto &stats = replayer.slam().registrationStats();
   std::printf("  registration: imu_path=%zu dead_reckoning=%zu lidar_only=%zu | first round "
               "(n=%zu) mean %.3f mm / %.3f mrad | preintegrated %.3f s\n",
               stats.imu_scans, stats.dead_reckoning_scans, stats.lidar_only_scans,
@@ -101,7 +141,7 @@ void replayOnce(const mslam::SlamConfiguration &config, const char *recording_pa
 
 int main(int argc, char **argv) {
   if (argc < 3 || argc > 4) {
-    std::fprintf(stderr, "usage: %s config.jsonc recording.flat [repeats]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s config.jsonc recording.flat|manifest.json [repeats]\n", argv[0]);
     return 1;
   }
   const int repeats = argc == 4 ? std::atoi(argv[3]) : 1;
@@ -115,7 +155,7 @@ int main(int argc, char **argv) {
     json_config.load();
     const auto config = json_config.getConfig();
     if (config.parameters.num_threads != 1) {
-      std::fprintf(stderr, "error: the WebAssembly replay is single-threaded (slam.num_threads 1)\n");
+      std::fprintf(stderr, "error: the replay is single-threaded (slam.num_threads 1)\n");
       return 1;
     }
     auto logger = spdlog::default_logger();

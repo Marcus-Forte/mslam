@@ -61,6 +61,11 @@ template <typename T> T get(std::FILE *file) {
 
 } // namespace detail
 
+/// Acquisition timestamp of a decoded record, in nanoseconds.
+inline std::uint64_t timestampOf(const Record &record) {
+  return record.kind == Kind::Imu ? record.imu.header.timestamp : record.scan.header.timestamp;
+}
+
 /// Appends the file header (magic and version) to `out`.
 inline void appendHeader(std::vector<std::uint8_t> &out) {
   out.insert(out.end(), kMagic.begin(), kMagic.end());

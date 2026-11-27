@@ -3,7 +3,7 @@
 // seconds behind the data already received: pausing (or a slow replay) stops the reads. Playback
 // time follows the wall clock times the speed; "max" replays as fast as the chunks arrive.
 
-import { check, loadMslamModule, type MslamModule } from "./slamModule";
+import { check, describeError, loadMslamModule, type MslamModule } from "./slamModule";
 import { parseManifest, type Frame, type Manifest, type Speed, type WorkerCommand, type WorkerEvent } from "./protocol";
 
 type WorkerScope = {
@@ -51,9 +51,15 @@ class Player {
   private busy = false;
   private lastWall = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** An out-of-memory failure left the module unusable: the next load creates a new one. */
+  private broken = false;
 
   async load(command: Extract<WorkerCommand, { type: "load" }>): Promise<void> {
     this.stop();
+    if (this.broken) {
+      this.mod = null;
+      this.broken = false;
+    }
     this.baseUrl = command.baseUrl;
     this.config = command.config;
     const response = await fetch(`${this.baseUrl}manifest.json`);
@@ -192,8 +198,16 @@ class Player {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.tick();
+      this.tick().catch((error: unknown) => this.failed(error));
     }, delayMs);
+  }
+
+  /** Stops the replay and reports the failure. An out-of-memory failure marks the module as broken. */
+  failed(error: unknown): void {
+    this.stop();
+    const { message, outOfMemory } = describeError(error);
+    if (outOfMemory) this.broken = true;
+    this.post({ type: "error", message }, []);
   }
 
   private async tick(): Promise<void> {
@@ -311,15 +325,17 @@ const player = new Player();
 
 scope.onmessage = (event) => {
   const command = event.data;
-  const failed = (error: unknown) => {
-    scope.postMessage({ type: "error", message: error instanceof Error ? error.message : String(error) }, []);
-  };
+  const failed = (error: unknown) => player.failed(error);
   switch (command.type) {
     case "load":
       player.load(command).catch(failed);
       break;
     case "play":
-      player.play();
+      try {
+        player.play();
+      } catch (error) {
+        failed(error);
+      }
       break;
     case "pause":
       player.pause();
@@ -328,7 +344,11 @@ scope.onmessage = (event) => {
       player.step().catch(failed);
       break;
     case "reset":
-      player.reset();
+      try {
+        player.reset();
+      } catch (error) {
+        failed(error);
+      }
       break;
     case "speed":
       player.setSpeed(command.speed);

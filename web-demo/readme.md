@@ -4,23 +4,33 @@ The odometry SLAM runs in a Web Worker as WebAssembly, replaying `living_room_ga
 chunks that are streamed to the page. The page draws the map, the trajectory, the current scan
 and the sensor axes with three.js (EDL shading from `viewer/`).
 
-## Run it
+## Build the site, or run it locally
 
-From the repository root (any directory works):
+`web-demo/build_site.sh <out dir>` builds the complete site into a folder and exits: the page (`index.html`,
+also `demo.html`), the viewer's assets, the WebAssembly SLAM, each recording's configuration, the recordings
+(chunks with their `.br` and `.gz` copies) and `data/recordings.json`. The folder is the site root, so
+`https://slam.facanhaforte.com/` serves it as it is (see `server/readme.md`, "SLAM demo"):
+
+```sh
+web-demo/build_site.sh ~/workspace/tmp/slam-demo-public
+```
+
+`web-demo/run.sh [port]` builds the same site into `tmp/mslam-web-site` and serves it locally:
 
 ```sh
 web-demo/run.sh            # serves on http://localhost:8080/
 web-demo/run.sh 9000       # another port
 ```
 
-Needs Docker. The first run takes a while: it starts the dev container (`mdnf1992/cpp-dev`) if it is not running,
-converts both recordings and compresses their chunks (brotli -q 11 is the slow part, run in parallel),
-fetches the wasm dependencies, builds the WebAssembly SLAM in the pinned `emscripten/emsdk` image
-(7.0.1), builds the viewer and assembles the site. Later runs skip the conversion and the dependency
-fetch. `RECORDING=neighboorhood web-demo/run.sh` converts only that recording. Ctrl-C stops the server.
+Needs Docker. The first build takes a while: it starts the dev container (`mdnf1992/cpp-dev`) if it is not
+running, converts both recordings and compresses their chunks (brotli -q 11 is the slow part, run in
+parallel), fetches the wasm dependencies, builds the WebAssembly SLAM in the pinned `emscripten/emsdk`
+image (7.0.1), builds the viewer and assembles the site. Later builds skip the conversion and the
+dependency fetch. `RECORDING=neighboorhood` (before either script) converts only that recording.
+Ctrl-C stops the local server.
 
-Open http://localhost:8080/ (the page is `demo.html`; `/` redirects to it). Add `?autoplay=max` to
-start at full speed once the recording has loaded.
+Open http://localhost:8080/ (the site root is the page; `demo.html` is the same page). Add `?autoplay=max`
+to start at full speed once the recording has loaded.
 
 Large files stay out of the repository, in the workspace tmp directory
 (`../../tmp` relative to the repository, override with `MSLAM_WORK_DIR`):
@@ -32,10 +42,18 @@ Large files stay out of the repository, in the workspace tmp directory
 | `tmp/mslam-web-site/` | the served site (demo page, viewer assets, wasm, config, data) |
 | `tmp/mslam-wasm-web.log` | the wasm build log |
 
-The recordings and their settings are the table at the top of `web-demo/run.sh`: `living_room_garden`
-(`test/integration/mslam.jsonc`, odometry, fly speed 3 m/s) and `neighboorhood` (outdoor, 214 m walk,
-`test/integration/mslam_neighborhood.jsonc` with `num_threads` 1 for the browser, pose graph with loop
-closure, fly speed 12 m/s). The page's selector lists the recordings from `data/recordings.json`.
+The recordings and their settings are the table at the top of `web-demo/build_site.sh`: name, configuration
+(`test/integration/mslam.jsonc` for `living_room_garden`, odometry; `test/integration/mslam_neighborhood.jsonc`
+for `neighboorhood`, pose graph with loop closure, with `num_threads` 1 in the site), fly speed, setting,
+measured peak SLAM memory, and whether it needs a desktop browser. The build writes them, with the download
+size of each recording (its brotli copies), into `data/recordings.json`; the selector text is built from
+those fields, so `neighboorhood` reads like `neighboorhood (outdoor, 214 m walk, ~154 MB download, ~919 MB
+memory, desktop)`. The first recording is the default.
+
+Memory: the wasm module is built with `-sMAXIMUM_MEMORY=2GB` (the wasm32 default; `MSLAM_WASM_MAXIMUM_MEMORY`
+changes it). The `neighboorhood` replay peaks at about 0.9 GB of the SLAM's WebAssembly heap. When the
+memory cannot grow, the page shows an out-of-memory message (the worker turns the abort into it, and the
+next selection starts a new module) rather than stopping silently.
 
 ## What to expect
 

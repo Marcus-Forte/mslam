@@ -38,7 +38,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path):
         path = unquote(urlsplit(path).path)
         if path in ("", "/"):
-            path = "/demo.html"
+            path = "/index.html"
         full = os.path.normpath(os.path.join(self.root, path.lstrip("/")))
         if not full.startswith(os.path.normpath(self.root) + os.sep):
             return os.path.join(self.root, "__forbidden__")

@@ -35,13 +35,37 @@ export type Manifest = {
   chunks: ChunkInfo[];
 };
 
-/** One recording of the selector: its manifest name, the configuration the page loads and the
- *  fly speed (m/s) that suits its scale. Written by web-demo/run.sh into data/recordings.json. */
+/** One recording of the selector: the manifest name, the configuration the page loads, the fly speed (m/s)
+ *  that suits its scale, and what a visitor needs to know before choosing it. Written by
+ *  web-demo/build_site.sh into data/recordings.json. */
 export type RecordingEntry = {
   name: string;
   config: string;
   flySpeed: number;
+  /** Short description of the scene, e.g. "indoor". */
+  setting?: string;
+  /** Bytes a full play downloads (brotli), in MB. */
+  downloadMB?: number;
+  /** Peak memory of the SLAM when measured, in MB. */
+  memoryMB?: number;
+  /** The SLAM needs a desktop browser for this recording. */
+  desktopOnly?: boolean;
 };
+
+/** The selector text of a recording, from its fields: name, then setting, download, memory and the
+ *  desktop note, in brackets. */
+export function recordingLabel(entry: RecordingEntry): string {
+  const parts: string[] = [];
+  if (entry.setting) parts.push(entry.setting);
+  if (entry.downloadMB !== undefined) parts.push(`~${entry.downloadMB} MB download`);
+  if (entry.memoryMB !== undefined) {
+    parts.push(entry.memoryMB >= 1000
+      ? `~${(entry.memoryMB / 1000).toFixed(1)} GB memory`
+      : `~${entry.memoryMB} MB memory`);
+  }
+  if (entry.desktopOnly) parts.push("desktop");
+  return parts.length > 0 ? `${entry.name} (${parts.join(", ")})` : entry.name;
+}
 
 export function parseRecordings(json: unknown): RecordingEntry[] {
   if (!Array.isArray(json)) throw new Error("recordings.json must be a list");
@@ -51,7 +75,25 @@ export function parseRecordings(json: unknown): RecordingEntry[] {
       throw new Error("recordings.json entries need a name, a config and a positive flySpeed");
     }
     if (/[\\/]/.test(entry.name)) throw new Error("recording name is not a plain name");
-    return { name: entry.name, config: entry.config, flySpeed: entry.flySpeed };
+    const parsed: RecordingEntry = { name: entry.name, config: entry.config, flySpeed: entry.flySpeed };
+    if (entry.setting !== undefined) {
+      if (typeof entry.setting !== "string") throw new Error("recording setting must be a string");
+      parsed.setting = entry.setting;
+    }
+    for (const key of ["downloadMB", "memoryMB"] as const) {
+      const value = entry[key];
+      if (value !== undefined) {
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+          throw new Error(`recording ${key} must be a non-negative number`);
+        }
+        parsed[key] = value;
+      }
+    }
+    if (entry.desktopOnly !== undefined) {
+      if (typeof entry.desktopOnly !== "boolean") throw new Error("recording desktopOnly must be a boolean");
+      parsed.desktopOnly = entry.desktopOnly;
+    }
+    return parsed;
   });
 }
 

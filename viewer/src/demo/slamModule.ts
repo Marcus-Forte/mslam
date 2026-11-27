@@ -48,3 +48,20 @@ export function check(mod: MslamModule, code: number, what: string): void {
     throw new Error(`${what}: ${mod.UTF8ToString(mod._mslam_error())}`);
   }
 }
+
+/** Failures of the module that mean its WebAssembly memory could not grow (an abort from Emscripten or
+ *  an allocation failure in C++). After one, the module instance is unusable until it is created again. */
+const OUT_OF_MEMORY = /aborted|out of memory|bad_alloc|cannot enlarge|oom/i;
+
+/** A message the page can show. Out-of-memory failures get an explanation, not the engine's text. */
+export function describeError(error: unknown): { message: string; outOfMemory: boolean } {
+  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  if (OUT_OF_MEMORY.test(text)) {
+    return {
+      message: "out of memory: the SLAM could not grow its WebAssembly memory. The neighboorhood recording " +
+        "needs about 1 GB and a desktop browser; choose living_room_garden, or reload the page.",
+      outOfMemory: true,
+    };
+  }
+  return { message: error instanceof Error ? error.message : text, outOfMemory: false };
+}

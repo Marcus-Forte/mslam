@@ -15,6 +15,8 @@ deps="${1:?usage: build.sh <deps dir> <build dir>}"
 build="${2:?usage: build.sh <deps dir> <build dir>}"
 source_dir="$(cd "$(dirname "$0")/.." && pwd)"
 
+# Optional third argument: extra CMake options, e.g. "-DMSLAM_WASM_MAXIMUM_MEMORY=512MB" (tests).
+read -r -a extra <<<"${3:-}"
 emcmake cmake -S "$source_dir" -B "$build" -G "Unix Makefiles" \
-  -DMSLAM_WASM=ON -DMSLAM_WASM_DEPS="$deps" -DCMAKE_BUILD_TYPE=Release
+  -DMSLAM_WASM=ON -DMSLAM_WASM_DEPS="$deps" -DCMAKE_BUILD_TYPE=Release "${extra[@]}"
 cmake --build "$build" --target mslam_replay mslam_web -- -j"$(nproc)"

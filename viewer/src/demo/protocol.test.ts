@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseManifest } from "./protocol";
+import { parseManifest, parseRecordings, recordingLabel } from "./protocol";
 
 const chunk = { file: "chunk_0000.mslc", bytes: 10, first_s: 0, last_s: 4.9, scans: 100, imus: 1000 };
 
@@ -49,5 +49,31 @@ describe("parseManifest", () => {
 
   it("rejects a malformed chunk entry", () => {
     expect(() => parseManifest(manifest({ chunks: [{ file: "a.mslc" }] }))).toThrow();
+  });
+});
+
+describe("parseRecordings and recordingLabel", () => {
+  it("builds the selector text from the fields", () => {
+    const [living, neighbourhood] = parseRecordings([
+      { name: "living_room_garden", config: "config/a.jsonc", flySpeed: 3, setting: "indoor", downloadMB: 36 },
+      { name: "neighboorhood", config: "config/b.jsonc", flySpeed: 12, setting: "outdoor, 214 m walk",
+        downloadMB: 154, memoryMB: 919, desktopOnly: true },
+    ]);
+    expect(recordingLabel(living)).toBe("living_room_garden (indoor, ~36 MB download)");
+    expect(recordingLabel(neighbourhood)).toBe(
+      "neighboorhood (outdoor, 214 m walk, ~154 MB download, ~919 MB memory, desktop)");
+  });
+
+  it("uses a memory of a gigabyte or more in GB", () => {
+    const [entry] = parseRecordings([{ name: "x", config: "c", flySpeed: 1, memoryMB: 1234 }]);
+    expect(recordingLabel(entry)).toBe("x (~1.2 GB memory)");
+  });
+
+  it("rejects malformed entries", () => {
+    expect(() => parseRecordings({})).toThrow();
+    expect(() => parseRecordings([{ name: "x", config: "c", flySpeed: 0 }])).toThrow();
+    expect(() => parseRecordings([{ name: "x", config: "c", flySpeed: 1, desktopOnly: "yes" }])).toThrow();
+    expect(() => parseRecordings([{ name: "x", config: "c", flySpeed: 1, memoryMB: -5 }])).toThrow();
+    expect(() => parseRecordings([{ name: "../x", config: "c", flySpeed: 1 }])).toThrow();
   });
 });

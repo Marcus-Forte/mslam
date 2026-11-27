@@ -28,7 +28,7 @@ import {
   eulerToQuat, FOLLOW_MODES, FollowView, type FollowMode, type Transform,
 } from "./follow";
 import {
-  parseRecordings, type Frame, type Manifest, type RecordingEntry, type Speed,
+  parseRecordings, recordingLabel, type Frame, type Manifest, type RecordingEntry, type Speed,
   type WorkerCommand, type WorkerEvent,
 } from "./protocol";
 
@@ -182,7 +182,7 @@ class DemoApp {
     for (const entry of this.recordings) {
       const option = document.createElement("option");
       option.value = entry.name;
-      option.textContent = entry.name;
+      option.textContent = recordingLabel(entry);
       this.recordingSelect.appendChild(option);
     }
     const params = new URLSearchParams(window.location.search);
@@ -296,7 +296,8 @@ class DemoApp {
 
   private onLoaded(manifest: Manifest): void {
     this.manifest = manifest;
-    this.setStatus(`${this.manifest.name}: ${this.manifest.chunks.length} chunks, ready`);
+    const note = this.recording?.desktopOnly ? " (a desktop browser is needed for this one)" : "";
+    this.setStatus(`${this.manifest.name}: ${this.manifest.chunks.length} chunks, ready${note}`);
     this.updateButtons();
     // The worker only accepts play after the load has finished, so autoplay waits for it.
     if (this.pendingAutoplay !== null) {

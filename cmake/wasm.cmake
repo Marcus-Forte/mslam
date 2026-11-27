@@ -56,9 +56,6 @@ set(MOPTIM_WITH_TBB OFF)
 
 add_subdirectory(third_party/robin-map)
 add_subdirectory(third_party/moptim ${CMAKE_BINARY_DIR}/third_party/moptim EXCLUDE_FROM_ALL)
-# moptim does not compile without oneTBB unless it sees its executor type complete (see the file).
-target_compile_options(moptim PRIVATE
-  -include ${CMAKE_SOURCE_DIR}/wasm/moptim_without_tbb.hh)
 add_subdirectory(src/map)
 add_subdirectory(src/config)
 add_subdirectory(src/slam)

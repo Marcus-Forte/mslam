@@ -122,13 +122,17 @@ void replayOnce(const mslam::SlamConfiguration &config, const fs::path &recordin
   for (const auto &result : replayer.results()) {
     register_ms += result.slam_ms;
   }
-  const auto &pose = replayer.results().empty() ? std::array<double, 6>{}
-                                                : replayer.results().back().pose;
+  // Final poses after finish(): the published one is the map frame with pose graph (equal to the
+  // odometry pose otherwise).
+  const auto pose = replayer.publishedPose();
+  const auto odom = replayer.odometryPose();
   std::printf("run %d records=%zu scans=%llu total=%.1f ms | slam=%.1f ms | pose=[%.9f %.9f %.9f "
               "%.9f %.9f %.9f]\n",
               run, records, static_cast<unsigned long long>(replayer.scans()), total_ms, register_ms,
               pose[0], pose[1], pose[2],
               pose[3], pose[4], pose[5]);
+  std::printf("  odometry pose=[%.9f %.9f %.9f %.9f %.9f %.9f]\n", odom[0], odom[1], odom[2], odom[3],
+              odom[4], odom[5]);
   const auto &stats = replayer.slam().registrationStats();
   std::printf("  registration: imu_path=%zu dead_reckoning=%zu lidar_only=%zu | first round "
               "(n=%zu) mean %.3f mm / %.3f mrad | preintegrated %.3f s\n",

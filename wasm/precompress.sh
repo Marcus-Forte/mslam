@@ -7,10 +7,15 @@ set -euo pipefail
 
 dir="${1:?usage: precompress.sh <chunk directory>}"
 cd "$dir"
-for chunk in chunk_*.mslc; do
-  gzip -9 -n -c "$chunk" > "$chunk.gz"
-  brotli -q 11 -c "$chunk" > "$chunk.br"
-done
+# One process per chunk, in parallel (brotli -q 11 is about a minute per 7 MB chunk). A copy that is
+# already newer than its chunk is kept.
+compress_one() {
+  local chunk="$1"
+  if [ ! "$chunk.gz" -nt "$chunk" ]; then gzip -9 -n -c "$chunk" > "$chunk.gz.tmp" && mv "$chunk.gz.tmp" "$chunk.gz"; fi
+  if [ ! "$chunk.br" -nt "$chunk" ]; then brotli -q 11 -c "$chunk" > "$chunk.br.tmp" && mv "$chunk.br.tmp" "$chunk.br"; fi
+}
+export -f compress_one
+ls chunk_*.mslc | xargs -P "$(nproc)" -I{} bash -c 'compress_one "$@"' _ {}
 
 python3 -I - manifest.json <<'PY'
 import json, os, sys

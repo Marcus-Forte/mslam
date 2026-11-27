@@ -19,7 +19,7 @@ if(EMSCRIPTEN)
   target_link_options(mslam_web PRIVATE
     -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createMslam
     -sENVIRONMENT=web,worker -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576
-    "-sEXPORTED_FUNCTIONS=[_mslam_init,_mslam_error,_mslam_push_chunk,_mslam_end_input,_mslam_advance,_mslam_finished,_mslam_scans,_mslam_map_count,_mslam_map_ptr,_mslam_scan_count,_mslam_scan_ptr,_mslam_result_count,_mslam_result_ptr,_mslam_clear_outputs,_mslam_shutdown,_malloc,_free]"
+    "-sEXPORTED_FUNCTIONS=[_mslam_init,_mslam_error,_mslam_push_chunk,_mslam_end_input,_mslam_advance,_mslam_finished,_mslam_scans,_mslam_map_count,_mslam_map_ptr,_mslam_scan_count,_mslam_scan_ptr,_mslam_result_count,_mslam_result_ptr,_mslam_clear_outputs,_mslam_map_cleared,_mslam_pose_ptr,_mslam_shutdown,_malloc,_free]"
     "-sEXPORTED_RUNTIME_METHODS=[HEAPU8,HEAPF32,HEAPF64,UTF8ToString,FS]")
 else()
   # Native checks of the same code: replay_flat is mslam_replay built natively.

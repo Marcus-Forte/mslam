@@ -1,13 +1,20 @@
 // The streaming SLAM demo page: the SLAM runs in a Web Worker (slam.worker.ts); this page draws the
-// map, the trajectory and the current scan with three.js (EDL shading from the viewer), and hosts the
-// controls. Open demo.html?autoplay=max to start the recording at full speed once it is loaded.
+// map, the trajectory, the current scan and the sensor axes with three.js (EDL shading from the
+// viewer), and hosts the controls.
+//
+// Camera: orbit with the mouse (OrbitControls); fly with W A S D (along the view, strafe), Q down,
+// E up, hold Shift to go faster. Follow: the scene lives under one root group, and following sets that
+// root (follow.ts, ported from client/follow.py); the camera is never moved by following, so orbit,
+// pan, zoom and fly keep working. Open demo.html?autoplay=max to start a recording at full speed.
 
 import "./demo.css";
 
 import {
   AxesHelper,
   Color,
+  Euler,
   GridHelper,
+  Group,
   PerspectiveCamera,
   Scene,
   SRGBColorSpace,
@@ -17,15 +24,27 @@ import {
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { EdlPass } from "../EdlPass";
 import { MapLayer, ScanLayer, TrailLayer, type ColorMode } from "./layers";
-import type { Frame, Manifest, Speed, WorkerCommand, WorkerEvent } from "./protocol";
+import {
+  eulerToQuat, FOLLOW_MODES, FollowView, type FollowMode, type Transform,
+} from "./follow";
+import {
+  parseRecordings, type Frame, type Manifest, type RecordingEntry, type Speed,
+  type WorkerCommand, type WorkerEvent,
+} from "./protocol";
 
 const MAX_PIXEL_RATIO = 2;
 const BASE_POINT_SIZE = 0.04;
 const SCAN_POINT_SIZE = 0.07;
+/** Dark, not black: the EDL shading needs some depth contrast at the edges of the points. */
 const BACKGROUND = "#111418";
 /** Ground grid: the centre lines a little brighter than the rest, both subtle on the dark background. */
 const GRID_CENTER = 0x4a5462;
 const GRID_LINES = 0x2b323d;
+const SHIFT_SPEED_FACTOR = 4;
+/** Frames longer than this (a background tab, a stall) do not teleport the camera. */
+const MAX_FRAME_S = 0.1;
+
+const UP = new Vector3(0, 0, 1);
 
 type DemoState = {
   status: string;
@@ -35,12 +54,19 @@ type DemoState = {
   scansTotal: number;
   simS: number;
   pose: number[] | null;
+  mapPoints: number;
+  follow: FollowMode;
+  /** Camera and orbit centre, world (scene) coordinates. */
+  camera: number[];
+  target: number[];
+  /** Where the sensor is drawn now (the axes' world position), or null before the first pose. */
+  sensorOnScreen: number[] | null;
   errors: string[];
 };
 
-/** Exposed for the browser test (verify-demo): read-only state of the page. */
 declare global {
   interface Window {
+    /** Read-only state of the page, for the browser check (web-demo/browser_check.js). */
     mslamDemo?: DemoState;
   }
 }
@@ -51,12 +77,16 @@ function requireElement<T extends HTMLElement>(id: string): T {
   return element as T;
 }
 
-function readUrlParams(): URLSearchParams {
-  return new URLSearchParams(window.location.search);
+/** Keys typed into a form control belong to the control, not to the camera. */
+function typingInControl(): boolean {
+  const tag = document.activeElement?.tagName ?? "";
+  return tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA";
 }
 
 class DemoApp {
   private readonly scene = new Scene();
+  /** Everything that follow moves: map, trajectory, scan, axes, ground grid. */
+  private readonly world = new Group();
   private readonly camera: PerspectiveCamera;
   private readonly renderer: WebGLRenderer;
   private readonly controls: OrbitControls;
@@ -65,7 +95,9 @@ class DemoApp {
   private readonly trail = new TrailLayer();
   private readonly scanLayer = new ScanLayer(SCAN_POINT_SIZE, "#e63946");
   private readonly axes = new AxesHelper(0.5);
+  private readonly follow = new FollowView();
   private readonly worker: Worker;
+  private readonly keysDown = new Set<string>();
   private readonly statsEl = requireElement<HTMLDivElement>("stats");
   private readonly statusEl = requireElement<HTMLDivElement>("status");
   private readonly playButton = requireElement<HTMLButtonElement>("play");
@@ -73,33 +105,37 @@ class DemoApp {
   private readonly stepButton = requireElement<HTMLButtonElement>("step");
   private readonly speedSelect = requireElement<HTMLSelectElement>("speed");
   private readonly recordingSelect = requireElement<HTMLSelectElement>("recording");
-  private readonly followBox = requireElement<HTMLInputElement>("follow");
+  private readonly followSelect = requireElement<HTMLSelectElement>("follow");
   private readonly axesBox = requireElement<HTMLInputElement>("axes");
   private readonly edlBox = requireElement<HTMLInputElement>("edl");
   private readonly colorSelect = requireElement<HTMLSelectElement>("color");
-  private config = "";
+  private recordings: RecordingEntry[] = [];
+  private recording: RecordingEntry | null = null;
   private manifest: Manifest | null = null;
   private playing = false;
   private finished = false;
+  /** The published pose (map frame with pose graph) as x y z roll pitch yaw. */
   private pose: number[] | null = null;
+  /** Follow asked for before the first pose: anchored when the pose arrives. */
+  private followPending = false;
   private scansDone = 0;
   private simS = 0;
   private downloadedBytes = 0;
+  private wasmHeapBytes = 0;
   private bufferedS = 0;
   private lastSlamMs = 0;
   private slamMsSum = 0;
   private slamMsCount = 0;
-  private frames = 0;
-  private readonly errors: string[] = [];
   private renderHandle: number | null = null;
+  private lastFrameTime: number | null = null;
   /** Speed to start with once the recording is loaded (`?autoplay=`), consumed by onLoaded. */
   private pendingAutoplay: string | null = null;
+  private readonly errors: string[] = [];
 
   constructor() {
     const canvas = requireElement<HTMLCanvasElement>("view");
-    // Dark, not black: the EDL shading needs some depth contrast at the edges of the points.
     this.scene.background = new Color(BACKGROUND);
-    this.camera = new PerspectiveCamera(55, 1, 0.01, 500);
+    this.camera = new PerspectiveCamera(55, 1, 0.01, 1000);
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(-4, -6, 4);
 
@@ -116,15 +152,23 @@ class DemoApp {
     grid.position.z = -0.001;
     // Brighter than the default RGB on the dark background, so the x and z axes stay readable.
     this.axes.setColors(0xff6b6b, 0x7ee787, 0x58a6ff);
-    this.scene.add(grid, this.map.points, this.trail.line, this.scanLayer.points, this.axes);
+    this.world.add(grid, this.map.points, this.trail.line, this.scanLayer.points, this.axes);
+    this.scene.add(this.world);
 
     this.edl = new EdlPass(this.camera);
     this.worker = new Worker(new URL("./slam.worker.ts", import.meta.url), { type: "module" });
     this.worker.onmessage = (event: MessageEvent<WorkerEvent>) => this.onWorkerMessage(event.data);
     this.worker.onerror = (event: ErrorEvent) => this.fail(event.message || "worker failed");
 
+    this.followSelect.replaceChildren(...FOLLOW_MODES.map(({ mode, label }) => {
+      const option = document.createElement("option");
+      option.value = mode;
+      option.textContent = label;
+      return option;
+    }));
     this.bindControls();
     window.addEventListener("resize", () => this.resize());
+    window.addEventListener("blur", () => this.keysDown.clear());
     this.resize();
     this.publish();
     this.requestRender();
@@ -134,24 +178,19 @@ class DemoApp {
     this.setStatus("loading the recording list");
     const listResponse = await fetch("data/recordings.json");
     if (!listResponse.ok) throw new Error("data/recordings.json: HTTP " + listResponse.status);
-    const names: unknown = await listResponse.json();
-    if (!Array.isArray(names) || !names.every((name): name is string => typeof name === "string")) {
-      throw new Error("data/recordings.json must be a list of recording names");
-    }
-    for (const name of names) {
+    this.recordings = parseRecordings(await listResponse.json());
+    for (const entry of this.recordings) {
       const option = document.createElement("option");
-      option.value = name;
-      option.textContent = name;
+      option.value = entry.name;
+      option.textContent = entry.name;
       this.recordingSelect.appendChild(option);
     }
-    const configResponse = await fetch("config/mslam.jsonc");
-    if (!configResponse.ok) throw new Error("config/mslam.jsonc: HTTP " + configResponse.status);
-    this.config = await configResponse.text();
-
-    const params = readUrlParams();
+    const params = new URLSearchParams(window.location.search);
     const requested = params.get("recording");
-    if (requested && names.includes(requested)) this.recordingSelect.value = requested;
-    this.load(this.recordingSelect.value, params.get("autoplay"));
+    if (requested && this.recordings.some((entry) => entry.name === requested)) {
+      this.recordingSelect.value = requested;
+    }
+    await this.load(this.recordingSelect.value, params.get("autoplay"));
   }
 
   private bindControls(): void {
@@ -165,20 +204,50 @@ class DemoApp {
     this.speedSelect.addEventListener("change", () => {
       this.send({ type: "speed", speed: parseSpeed(this.speedSelect.value) });
     });
-    this.recordingSelect.addEventListener("change", () => this.load(this.recordingSelect.value, null));
+    this.recordingSelect.addEventListener("change", () => {
+      void this.load(this.recordingSelect.value, null).catch((error: unknown) => this.fail(messageOf(error)));
+    });
     this.colorSelect.addEventListener("change", () => this.map.setMode(this.colorSelect.value as ColorMode));
     this.axesBox.addEventListener("change", () => this.requestRender());
     this.edlBox.addEventListener("change", () => {
       this.edl.enabled = this.edlBox.checked;
       this.requestRender();
     });
+    this.followSelect.addEventListener("change", () => {
+      this.setFollow(this.followSelect.value as FollowMode);
+    });
+    // After a choice from a dropdown, the focus leaves it: the next key flies the camera rather than
+    // going to the control (keys are ignored while a control has the focus).
+    for (const control of [this.speedSelect, this.recordingSelect, this.colorSelect, this.followSelect]) {
+      control.addEventListener("change", () => control.blur());
+    }
+    window.addEventListener("keydown", (event) => this.onKey(event, true));
+    window.addEventListener("keyup", (event) => this.onKey(event, false));
   }
 
-  private load(name: string, autoplay: string | null): void {
+  private onKey(event: KeyboardEvent, down: boolean): void {
+    if (!FLY_KEYS.has(event.code)) return;
+    if (down && typingInControl()) return;
+    if (down) {
+      this.keysDown.add(event.code);
+      event.preventDefault();
+      this.requestRender();
+    } else {
+      this.keysDown.delete(event.code);
+    }
+  }
+
+  private async load(name: string, autoplay: string | null): Promise<void> {
+    const entry = this.recordings.find((candidate) => candidate.name === name);
+    if (!entry) throw new Error(`no recording named ${name}`);
+    this.recording = entry;
+    const configResponse = await fetch(entry.config);
+    if (!configResponse.ok) throw new Error(`${entry.config}: HTTP ${configResponse.status}`);
+    const config = await configResponse.text();
     this.clearScene();
-    // Absolute: the worker resolves relative URLs against its own script (assets/).
     this.pendingAutoplay = autoplay;
-    this.send({ type: "load", baseUrl: `/data/${name}/`, config: this.config });
+    // Absolute: the worker resolves relative URLs against its own script (assets/).
+    this.send({ type: "load", baseUrl: `/data/${name}/`, config });
   }
 
   private send(command: WorkerCommand): void {
@@ -241,43 +310,93 @@ class DemoApp {
     if (frame.reset) {
       this.clearScene();
     }
-    this.frames += 1;
+    if (frame.mapCleared) {
+      // The back end re-sends the map in the corrected frame: drop what is shown.
+      this.map.clear();
+    }
     this.map.append(frame.mapPoints);
     const rows = frame.results.length / 8;
     for (let row = 0; row < rows; row += 1) {
       const base = row * 8;
       this.trail.add(frame.results[base + 1], frame.results[base + 2], frame.results[base + 3]);
-      this.pose = Array.from(frame.results.subarray(base + 1, base + 7));
       this.lastSlamMs = frame.results[base + 7];
       this.slamMsSum += this.lastSlamMs;
       this.slamMsCount += 1;
     }
+    if (frame.pose) {
+      this.pose = Array.from(frame.pose);
+      this.updateSensor();
+    }
     if (frame.scanPoints) {
       this.scanLayer.set(frame.scanPoints);
-    }
-    if (this.pose) {
-      this.axes.visible = true;
-      this.axes.position.set(this.pose[0], this.pose[1], this.pose[2]);
-      this.axes.rotation.set(this.pose[3], this.pose[4], this.pose[5], "XYZ");
     }
     this.scansDone = frame.scansDone;
     this.simS = frame.simS;
     this.downloadedBytes = frame.downloadedBytes;
+    this.wasmHeapBytes = frame.wasmHeapBytes;
     this.bufferedS = frame.bufferedS;
     this.finished = frame.finished;
     if (this.manifest && frame.finished) {
       this.setStatus(`${this.manifest.name}: finished`);
     }
-    this.followSensor();
   }
 
-  private followSensor(): void {
-    if (!this.followBox.checked || !this.pose) return;
-    const target = new Vector3(this.pose[0], this.pose[1], this.pose[2]);
-    const delta = target.clone().sub(this.controls.target);
-    this.controls.target.copy(target);
-    this.camera.position.add(delta);
-    this.controls.update();
+  /** The sensor pose on screen: the axes, and the follow root when a mode is set. */
+  private updateSensor(): void {
+    if (!this.pose) return;
+    const sensor = poseTransform(this.pose);
+    if (this.followPending) {
+      this.followPending = false;
+      this.follow.setMode(this.followSelect.value as FollowMode, sensor);
+    }
+    const root = this.follow.update(sensor);
+    this.world.position.set(root.p[0], root.p[1], root.p[2]);
+    this.world.quaternion.set(root.q[1], root.q[2], root.q[3], root.q[0]);
+    this.axes.visible = this.axesBox.checked;
+    this.axes.position.set(this.pose[0], this.pose[1], this.pose[2]);
+    // mslam's Euler angles R = Rx Ry Rz are three's "XYZ" order.
+    this.axes.rotation.copy(new Euler(this.pose[3], this.pose[4], this.pose[5], "XYZ"));
+  }
+
+  /** Mode change: anchored at the current pose, so nothing moves on screen. */
+  private setFollow(mode: FollowMode): void {
+    if (!this.pose) {
+      this.followPending = true; // anchored when the first pose arrives
+      return;
+    }
+    this.follow.setMode(mode, poseTransform(this.pose));
+    this.updateSensor();
+    this.requestRender();
+  }
+
+  private fly(dt: number): boolean {
+    const forward = new Vector3();
+    const right = new Vector3();
+    const move = new Vector3();
+    this.camera.getWorldDirection(forward);
+    right.crossVectors(forward, UP).normalize();
+    forward.z = 0; // keep the flight level: W follows the view's heading
+    if (forward.lengthSq() < 1e-9) forward.set(0, 1, 0);
+    forward.normalize();
+    if (this.keysDown.has("KeyW")) move.add(forward);
+    if (this.keysDown.has("KeyS")) move.sub(forward);
+    if (this.keysDown.has("KeyD")) move.add(right);
+    if (this.keysDown.has("KeyA")) move.sub(right);
+    if (this.keysDown.has("KeyE")) move.add(UP);
+    if (this.keysDown.has("KeyQ")) move.sub(UP);
+    if (move.lengthSq() === 0) return false;
+    const speed = (this.recording?.flySpeed ?? 3) * (this.keysDown.has("ShiftLeft") || this.keysDown.has("ShiftRight") ? SHIFT_SPEED_FACTOR : 1);
+    move.normalize().multiplyScalar(speed * dt);
+    // Both move: the orbit centre keeps its offset from the camera. Following keeps the camera offset
+    // relative to the sensor, so only the camera moves there.
+    this.camera.position.add(move);
+    if (this.follow.mode === "off") this.controls.target.add(move);
+    return true;
+  }
+
+  private setStatus(text: string): void {
+    this.statusEl.classList.remove("error");
+    this.statusEl.textContent = text;
   }
 
   private fail(message: string): void {
@@ -288,11 +407,6 @@ class DemoApp {
     this.playing = false;
     this.updateButtons();
     this.publish();
-  }
-
-  private setStatus(text: string): void {
-    this.statusEl.classList.remove("error");
-    this.statusEl.textContent = text;
   }
 
   private updateButtons(): void {
@@ -311,6 +425,7 @@ class DemoApp {
       `sim time ${this.simS.toFixed(2)} / ${duration.toFixed(2)} s`,
       `SLAM ${this.lastSlamMs.toFixed(1)} ms per scan (mean ${mean.toFixed(1)})`,
       `downloaded ${(this.downloadedBytes / 1e6).toFixed(2)} MB`,
+      `SLAM heap ${(this.wasmHeapBytes / 1e6).toFixed(0)} MB`,
       `buffered ${this.bufferedS.toFixed(1)} s`,
       `map ${this.map.pointCount.toLocaleString("en-US")} points`,
     ].join("<br>");
@@ -322,6 +437,11 @@ class DemoApp {
       scansTotal: total,
       simS: this.simS,
       pose: this.pose,
+      mapPoints: this.map.pointCount,
+      follow: this.follow.mode,
+      camera: this.camera.position.toArray(),
+      target: this.controls.target.toArray(),
+      sensorOnScreen: this.pose ? this.axes.getWorldPosition(new Vector3()).toArray() : null,
       errors: [...this.errors],
     };
   }
@@ -339,18 +459,32 @@ class DemoApp {
 
   private requestRender(): void {
     if (this.renderHandle !== null) return;
-    this.renderHandle = window.requestAnimationFrame(() => {
+    this.renderHandle = window.requestAnimationFrame((now) => {
       this.renderHandle = null;
-      this.renderFrame();
+      this.renderFrame(now);
     });
   }
 
-  private renderFrame(): void {
-    this.axes.visible = this.pose !== null && this.axesBox.checked;
+  private renderFrame(now: number): void {
+    const dt = this.lastFrameTime === null ? 0 : Math.min(MAX_FRAME_S, (now - this.lastFrameTime) / 1000);
+    this.lastFrameTime = now;
+    const flying = this.fly(dt);
     this.controls.update();
+    if (flying) this.publish(); // the camera moved: the page state (and the browser check) follows
     this.edl.render(this.renderer, this.scene);
-    if (this.playing) this.requestRender();
+    if (this.playing || flying) this.requestRender();
+    if (!flying) this.lastFrameTime = null; // the next key press starts a fresh frame clock
   }
+}
+
+const FLY_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "ShiftLeft", "ShiftRight"]);
+
+function poseTransform(pose: readonly number[]): Transform {
+  return { q: eulerToQuat(pose[3], pose[4], pose[5]), p: [pose[0], pose[1], pose[2]] };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function parseSpeed(text: string): Speed {
@@ -362,7 +496,7 @@ function parseSpeed(text: string): Speed {
 
 const app = new DemoApp();
 app.start().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = messageOf(error);
   console.error(message);
   requireElement<HTMLDivElement>("status").textContent = `Error: ${message}`;
 });

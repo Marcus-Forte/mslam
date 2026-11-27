@@ -24,6 +24,8 @@ export type MslamModule = {
   _mslam_result_count(): number;
   _mslam_result_ptr(): number;
   _mslam_clear_outputs(): void;
+  _mslam_map_cleared(): number;
+  _mslam_pose_ptr(): number;
 };
 
 type ModuleFactory = (options: { locateFile: (path: string) => string }) => Promise<MslamModule>;

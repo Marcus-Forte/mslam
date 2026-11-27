@@ -263,23 +263,31 @@ class Player {
       const scanPointer = mod._mslam_scan_ptr();
       scanPoints = mod.HEAPF32.slice(scanPointer >> 2, (scanPointer >> 2) + scanCount * 4);
     }
+    // Read before the clear: the flag is reset by mslam_clear_outputs().
+    const mapCleared = mod._mslam_map_cleared() === 1;
+    const scansDone = mod._mslam_scans();
+    const posePointer = mod._mslam_pose_ptr() >> 3;
+    const pose = scansDone > 0 ? mod.HEAPF64.slice(posePointer, posePointer + 6) : null;
     mod._mslam_clear_outputs();
 
-    const scansDone = mod._mslam_scans();
     const simS = this.simS;
     const frame: Frame = {
       reset,
+      mapCleared,
+      pose,
       simS,
       scansDone,
       scansTotal: manifest.scans,
       finished: this.finished(),
       bufferedS: Math.max(0, this.lastPushedS - simS),
       downloadedBytes: this.downloadedBytes,
+      wasmHeapBytes: mod.HEAPU8.byteLength,
       results,
       mapPoints,
       scanPoints,
     };
     const transfer: Transferable[] = [results.buffer, mapPoints.buffer];
+    if (pose) transfer.push(pose.buffer);
     if (scanPoints) transfer.push(scanPoints.buffer);
     this.post({ type: "frame", frame }, transfer);
   }

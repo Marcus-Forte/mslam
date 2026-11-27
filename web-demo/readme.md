@@ -13,11 +13,11 @@ web-demo/run.sh            # serves on http://localhost:8080/
 web-demo/run.sh 9000       # another port
 ```
 
-Needs Docker. The first run takes several minutes: it starts the dev container (`mdnf1992/cpp-dev`)
-if it is not running, converts the recording, compresses the chunks (brotli -q 11 is the slow part),
+Needs Docker. The first run takes a while: it starts the dev container (`mdnf1992/cpp-dev`) if it is not running,
+converts both recordings and compresses their chunks (brotli -q 11 is the slow part, run in parallel),
 fetches the wasm dependencies, builds the WebAssembly SLAM in the pinned `emscripten/emsdk` image
-(7.0.1), builds the viewer and assembles the site. Later runs skip the conversion and the
-dependency fetch. Ctrl-C stops the server.
+(7.0.1), builds the viewer and assembles the site. Later runs skip the conversion and the dependency
+fetch. `RECORDING=neighboorhood web-demo/run.sh` converts only that recording. Ctrl-C stops the server.
 
 Open http://localhost:8080/ (the page is `demo.html`; `/` redirects to it). Add `?autoplay=max` to
 start at full speed once the recording has loaded.
@@ -32,20 +32,40 @@ Large files stay out of the repository, in the workspace tmp directory
 | `tmp/mslam-web-site/` | the served site (demo page, viewer assets, wasm, config, data) |
 | `tmp/mslam-wasm-web.log` | the wasm build log |
 
-`RECORDING=<name> web-demo/run.sh` converts another `test/data/<name>.pbscan` (the page lists the
-recordings it finds in `tmp/mslam-web-data`).
+The recordings and their settings are the table at the top of `web-demo/run.sh`: `living_room_garden`
+(`test/integration/mslam.jsonc`, odometry, fly speed 3 m/s) and `neighboorhood` (outdoor, 214 m walk,
+`test/integration/mslam_neighborhood.jsonc` with `num_threads` 1 for the browser, pose graph with loop
+closure, fly speed 12 m/s). The page's selector lists the recordings from `data/recordings.json`.
 
 ## What to expect
 
 - **Controls:** Play / Pause, Step (one scan), Reset, speed 1x / 2x / 4x / Max, the recording
-  selector, "Follow sensor", "Sensor axes", "EDL shading", colour by height or intensity. Drag to
-  orbit, right-drag to pan, wheel to zoom.
+  selector, Follow (Off, Position, Position + yaw, Full pose), "Sensor axes", "EDL shading", colour by
+  height or intensity.
+- **Camera:** orbit with the mouse (drag), pan with right-drag, zoom with the wheel. Fly with
+  **W / S** forward and back along the view, **A / D** strafe left and right, **E** up, **Q** down;
+  hold **Shift** to go four times faster. The speed is per recording (3 m/s indoors, 12 m/s on the
+  outdoor walk). Keys are ignored while a dropdown has the focus, and choosing from a dropdown moves
+  the focus away. With the Follow mode Off, flying moves the orbit centre too; while following, the
+  camera keeps its offset from the sensor.
+- **Follow** (ported from `client/follow.py`, the math and its tests are in `viewer/src/demo/follow.ts`
+  and `follow.test.ts`): the whole scene sits under one root group, and following sets that root so the
+  followed part of the sensor pose stays where it was when the mode was chosen. The camera is never
+  moved by following, so orbit, pan, zoom and fly keep working, and switching modes does not jump.
+  Position keeps the view orientation; Position + yaw follows the heading only (roll and pitch do not
+  swing the view; the last heading is kept when the sensor's x axis is vertical); Full pose follows the
+  whole attitude.
+- **Pose graph (neighboorhood):** the loop closures are applied as the back end publishes them. The
+  map is shown in the corrected (map) frame; when an optimization moves it, the back end re-sends the
+  map and the page drops the shown map before the re-sent increments (48 corrections in the run).
 - **Overlay:** scan i / N, recording time, SLAM ms per scan (last and mean), MB downloaded, seconds
   of data buffered ahead of the replay, map points.
 - **Colours:** the map is coloured by height (fixed scale -0.5 to 2.5 m) or intensity (0 to 255);
   the last scan is red; the dark line is the sensor path.
-- **Timing:** at 1x the replay takes the recording's 54 s. At Max it takes a few seconds (measured
-  3.5 s after load, all 1129 scans), and the SLAM costs about 2.4 ms per scan in the browser.
+- **Timing:** at 1x the replay takes the recording's duration. At Max, `living_room_garden` takes about
+  3.5 s after load (all 1129 scans, about 2.4 ms SLAM per scan), and `neighboorhood` about 118 s (all
+  5954 scans, about 19 ms per scan on average, 17 ms at 1x). Measured in headless Chromium on a 11-core
+  Apple Silicon host with the machine under load: treat as indicative.
 - **Backpressure:** the worker fetches a chunk only when the replay is less than 10 s behind the
   data it has. Pausing stops the fetches.
 
@@ -67,8 +87,10 @@ docker exec mslam-claude bash -lc 'mkdir -p /workspaces/tmp/e2e && cd /workspace
 
 `wasm/pbscan_to_chunks.cc` writes the chunks; the format is in `wasm/ChunkFormat.hh`. A chunk holds
 about 5 s of records in recording order. Points are int16 multiples of 2 mm (the range is ±65.5 m,
-the Mid360 reaches 70 m; points beyond it are clamped and counted), intensity is uint8, IMU samples
-and timestamps are unchanged. A miss (0,0,0) stays exactly zero.
+the Mid360 reaches 70 m). A point with a coordinate beyond that is written as a miss (all zero, which
+the range filter drops like the sensor's own misses) and counted; intensity is uint8, IMU samples and
+timestamps are unchanged. The step is stored in each chunk's header, so `pbscan_to_chunks` takes a
+different step when asked (4 mm covers ±131 m).
 
 `living_room_garden` (54.2 s, 1129 scans, 10 846 IMU samples, 10.8 M points, 11 chunks):
 
@@ -79,8 +101,12 @@ and timestamps are unchanged. A miss (0,0,0) stays exactly zero.
 | chunks, gzip -9 | 48.0 MB | 7.1 Mbit/s |
 | chunks, brotli -q 11 | 35.8 MB | 5.3 Mbit/s |
 
-The largest chunk is 7.1 MB raw (5.7 Mbit/s as brotli, over its 5 s). Quantization changed no
-intensity, clamped no point and moved every coordinate by at most 1.0 mm.
+`neighboorhood` (285.7 s, 5954 scans, 57.2 M points, 58 chunks): raw 402.3 MB (11.3 Mbit/s), gzip
+211.1 MB (5.9 Mbit/s), brotli 153.6 MB (4.3 Mbit/s). 385 points (0.0007 %) lie beyond ±65.5 m and are
+written as misses. The 4 mm alternative (no misses, max error 2 mm) moves the native map pose by about
+as much as the 2 mm chunks differ from the float run, so the 2 mm chunks with misses are kept.
+
+Quantization changed no intensity and moved every coordinate by at most 1.0 mm (2.0 mm at 4 mm).
 
 Serving: `web-demo/serve.py` mirrors Caddy's `precompressed br gzip`: a request for `X` gets `X.br`
 when the client accepts br, else `X.gz`. The demo does not change the Caddy configuration of the
@@ -89,8 +115,15 @@ server; deploying it is a separate step.
 ## Limits
 
 - Single-threaded WebAssembly (no pthreads, so no COOP/COEP headers).
-- Odometry strategy only (`test/integration/mslam.jsonc`, copied to the site as `config/mslam.jsonc`).
-  The pose-graph back end is compiled in but not wired to the page.
+- The pose graph runs on `neighboorhood` (its configuration is synchronous, so no thread is started);
+  `living_room_garden` runs odometry. The page shows the map as the back end publishes it.
+- Memory: the SLAM's WebAssembly heap grows to about 0.9 GB on `neighboorhood` (919 MB at the end of
+  the max run; 155 MB after 30 s at 1x). The native replay of the same chunks peaks at 621 MB with the
+  pose graph and 507 MB with odometry, so most of it is the SLAM itself (the registration map and the
+  loop-closure keyframe views), not the chunks. The page's JS heap was 76 MB and the displayed map is
+  1.84 M points. Nothing is bounded: that needs a choice in the SLAM configuration (`map.max_range` or
+  `map.max_voxels` change the results and would need the same checks as before). Phones will not hold
+  0.9 GB.
 - Tested in headless Chromium only (SwiftShader WebGL). Other browsers are unverified.
 - The page shows the map increments and the scans the SLAM publishes; it does not show the
   raw points before deskew.
@@ -98,3 +131,11 @@ server; deploying it is a separate step.
   `0.043684327`, native chunks `0.043219952`; both pass the 0.1 m gate). The browser replay gives the
   same pose as the node replay of the same chunks (`0.042952313`), which differs from the native
   chunk replay by 0.27 mm: compiler and libm differences, not measured further.
+- On `neighboorhood` the WebAssembly and native builds drift apart over the 214 m walk: the odometry
+  differs by about 7 cm in z between the node and the native replay of the same chunks, and the loop
+  corrected map pose by 1.4 mm in x and 2.2 mrad in yaw. The browser equals the node replay exactly.
+  The float (unquantized) reference is 8 mm away from the browser map position.
+- Frame rate was not measured: the headless browser renders with SwiftShader (software), so frame
+  times say nothing about a GPU. The per-scan SLAM time and the replay pace were measured.
+- Each loop correction re-sends the whole map (about 1 M points), which the page takes in one frame.
+  Not measured frame by frame.

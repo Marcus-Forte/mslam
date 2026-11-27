@@ -44,6 +44,24 @@ void Replayer::drain(bool flush) {
   }
 }
 
+std::array<double, 6> Replayer::publishedPose() const {
+  const auto pose = pipeline_.publishedPose();
+  std::array<double, 6> out{};
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    out[i] = pose[i];
+  }
+  return out;
+}
+
+std::array<double, 6> Replayer::odometryPose() const {
+  const auto pose = slam_.getPose();
+  std::array<double, 6> out{};
+  for (std::size_t i = 0; i < out.size(); ++i) {
+    out[i] = pose[i];
+  }
+  return out;
+}
+
 void Replayer::processFront() {
   using Clock = std::chrono::steady_clock;
   const auto start = Clock::now();
@@ -52,7 +70,7 @@ void Replayer::processFront() {
 
   ScanResult result;
   result.timestamp_ns = pending_.front().header.timestamp;
-  const auto pose = slam_.getPose();
+  const auto pose = pipeline_.publishedPose();
   for (std::size_t i = 0; i < result.pose.size(); ++i) {
     result.pose[i] = pose[i];
   }

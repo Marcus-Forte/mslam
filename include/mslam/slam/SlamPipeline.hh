@@ -99,6 +99,8 @@ public:
   }
   /// Correction of the odom frame into the map frame (identity for odometry).
   const Eigen::Affine3d &mapFromOdom() const { return T_map_odom_; }
+  /// The pose the output gets now: the odom pose, corrected by mapFromOdom() once a loop closed.
+  Pose3D publishedPose() const { return outputPose(); }
 
   /// Publishes the current pose to the output.
   void publishPose();

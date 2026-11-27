@@ -35,9 +35,34 @@ export type Manifest = {
   chunks: ChunkInfo[];
 };
 
+/** One recording of the selector: its manifest name, the configuration the page loads and the
+ *  fly speed (m/s) that suits its scale. Written by web-demo/run.sh into data/recordings.json. */
+export type RecordingEntry = {
+  name: string;
+  config: string;
+  flySpeed: number;
+};
+
+export function parseRecordings(json: unknown): RecordingEntry[] {
+  if (!Array.isArray(json)) throw new Error("recordings.json must be a list");
+  return json.map((entry: unknown) => {
+    if (!isObject(entry) || typeof entry.name !== "string" || typeof entry.config !== "string" ||
+        typeof entry.flySpeed !== "number" || !Number.isFinite(entry.flySpeed) || entry.flySpeed <= 0) {
+      throw new Error("recordings.json entries need a name, a config and a positive flySpeed");
+    }
+    if (/[\\/]/.test(entry.name)) throw new Error("recording name is not a plain name");
+    return { name: entry.name, config: entry.config, flySpeed: entry.flySpeed };
+  });
+}
+
 export type Frame = {
   /** Clear the accumulated map and trajectory (the replay was reset). */
   reset: boolean;
+  /** The back end moved the map (pose graph, a loop correction): drop the shown map before the
+   *  increments of this frame. */
+  mapCleared: boolean;
+  /** The published pose now (map frame with pose graph): x y z roll pitch yaw, or null before the first pose. */
+  pose: Float64Array | null;
   /** Recording time reached, seconds since the first record. */
   simS: number;
   scansDone: number;
@@ -47,6 +72,8 @@ export type Frame = {
   bufferedS: number;
   /** Bytes transferred for the chunks so far (compressed on the wire when served so). */
   downloadedBytes: number;
+  /** Size of the WebAssembly memory of the SLAM (the worker's heap), bytes. */
+  wasmHeapBytes: number;
   /** One row per scan processed: t, x, y, z, roll, pitch, yaw, slam_ms (8 doubles). */
   results: Float64Array;
   /** Map points gained: x, y, z, intensity (4 floats each). */

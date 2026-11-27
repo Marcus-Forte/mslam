@@ -28,7 +28,14 @@
             <option value="max">Max</option>
           </select>
         </label>
-        <label><input id="follow" type="checkbox" /> Follow sensor</label>
+        <label>Follow
+          <select id="follow">
+            <option value="off" selected>Off</option>
+            <option value="position">Position</option>
+            <option value="position-yaw">Position + yaw</option>
+            <option value="full">Full pose</option>
+          </select>
+        </label>
         <label><input id="axes" type="checkbox" checked /> Sensor axes</label>
         <label><input id="edl" type="checkbox" checked /> EDL shading</label>
         <label>Colour
@@ -37,8 +44,10 @@
             <option value="intensity">intensity</option>
           </select>
         </label>
-        <p class="hint">Drag to orbit, right-drag to pan, wheel to zoom. The map is accumulated from the
-          SLAM's map increments; red is the last scan.</p>
+        <p class="hint">Orbit: drag. Pan: right-drag. Zoom: wheel.<br>
+          Fly: W / S forward and back, A / D left and right, E up, Q down; hold Shift to go faster.
+          Keys are ignored while a dropdown has focus.<br>
+          The map is accumulated from the SLAM's map increments; red is the last scan.</p>
       </section>
       <div id="stats" class="stats"></div>
       <div id="status" class="status">starting</div>

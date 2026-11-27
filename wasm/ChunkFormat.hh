@@ -13,8 +13,10 @@
 // A point coordinate is stored as an integer multiple of point_unit_um (2 mm by default: int16 covers
 // +-65.5 m, the Mid360 range is 70 m) and decodes to q * unit. A quantized zero decodes to exactly
 // 0.0f, so a miss (0,0,0) stays a miss. The intensity of the recordings is an integer 0..255, so it is
-// stored exactly; other values are rounded and clamped, and counted in QuantStats. Points beyond the
-// int16 range are clamped and counted, not dropped.
+// stored exactly; other values are rounded and clamped, and counted in QuantStats. A point with a
+// coordinate beyond the int16 range is written as a miss (all zero, intensity 0) and counted: clamping
+// it to the range edge would put it at a wrong place, and a miss is dropped by the range filter like
+// the sensor's own misses.
 
 #include "FlatRecording.hh"
 
@@ -36,7 +38,7 @@ inline constexpr std::uint32_t kDefaultPointUnitUm = 2000;
 /// What the quantization did to the points of the scans written so far.
 struct QuantStats {
   std::uint64_t points = 0;
-  std::uint64_t clamped = 0;           ///< coordinates outside the int16 range
+  std::uint64_t clamped = 0;           ///< points with a coordinate outside the int16 range, written as misses
   std::uint64_t intensity_changed = 0; ///< intensities not an integer in 0..255
   double max_error_m = 0.0;            ///< largest |original - decoded| over coordinates
 };
@@ -88,26 +90,41 @@ inline void appendQuantizedScan(std::vector<std::uint8_t> &out, const msensor::S
   for (std::size_t i = 0; i < count; ++i) {
     const msensor::Point3I &p = scan.points[i];
     const float values[3] = {p.x, p.y, p.z};
+    std::int16_t stored[3] = {0, 0, 0};
+    bool in_range = true;
     for (std::size_t c = 0; c < 3; ++c) {
-      long long q = std::llround(static_cast<double>(values[c]) / unit);
+      const long long q = std::llround(static_cast<double>(values[c]) / unit);
       if (q > 32767 || q < -32767) {
-        ++stats.clamped;
-        q = q > 0 ? 32767 : -32767;
+        in_range = false;
+        break;
       }
-      const auto stored = static_cast<std::int16_t>(q);
-      std::memcpy(coords + (c * count + i) * 2, &stored, sizeof stored);
-      const double decoded = static_cast<double>(stored) * unit;
-      const double error = std::fabs(decoded - static_cast<double>(values[c]));
-      if (error > stats.max_error_m) {
-        stats.max_error_m = error;
+      stored[c] = static_cast<std::int16_t>(q);
+    }
+    if (!in_range) {
+      // Written as a miss: all three coordinates and the intensity zero.
+      ++stats.clamped;
+      for (std::size_t c = 0; c < 3; ++c) {
+        stored[c] = 0;
+      }
+      intensities[i] = 0;
+    } else {
+      long long level = std::llround(static_cast<double>(p.intensity));
+      if (level < 0 || level > 255 || static_cast<float>(level) != p.intensity) {
+        ++stats.intensity_changed;
+        level = level < 0 ? 0 : (level > 255 ? 255 : level);
+      }
+      intensities[i] = static_cast<std::uint8_t>(level);
+      for (std::size_t c = 0; c < 3; ++c) {
+        const double decoded = static_cast<double>(stored[c]) * unit;
+        const double error = std::fabs(decoded - static_cast<double>(values[c]));
+        if (error > stats.max_error_m) {
+          stats.max_error_m = error;
+        }
       }
     }
-    long long level = std::llround(static_cast<double>(p.intensity));
-    if (level < 0 || level > 255 || static_cast<float>(level) != p.intensity) {
-      ++stats.intensity_changed;
-      level = level < 0 ? 0 : (level > 255 ? 255 : level);
+    for (std::size_t c = 0; c < 3; ++c) {
+      std::memcpy(coords + (c * count + i) * 2, &stored[c], sizeof(std::int16_t));
     }
-    intensities[i] = static_cast<std::uint8_t>(level);
     ++stats.points;
   }
 }

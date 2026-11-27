@@ -6,6 +6,7 @@
 
 #include "WebSession.hh"
 
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -124,11 +125,27 @@ const double *mslam_result_ptr() {
   return g_rows.data();
 }
 
+/// 1 when the map was cleared (pose graph: a loop correction) since the last mslam_clear_outputs():
+/// the caller drops its displayed map, then takes the increments that follow.
+int mslam_map_cleared() {
+  return g_session && g_session->replayer().output().cleared() ? 1 : 0;
+}
+
 void mslam_clear_outputs() {
   if (g_session) {
     g_session->replayer().output().clearMapIncrements();
+    g_session->replayer().output().clearFlags();
     g_session->replayer().clearResults();
   }
+}
+
+/// Published pose after the last advance (map frame once a loop closed): x y z roll pitch yaw.
+const double *mslam_pose_ptr() {
+  static std::array<double, 6> pose{};
+  if (g_session) {
+    pose = g_session->replayer().publishedPose();
+  }
+  return pose.data();
 }
 
 void mslam_shutdown() { g_session.reset(); }

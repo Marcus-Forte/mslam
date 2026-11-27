@@ -61,19 +61,27 @@ TEST(ChunkFormat, RoundTripQuantizesToTheUnitAndKeepsMissesAndIntensity) {
   EXPECT_LE(stats.max_error_m, 0.001 + 1e-9);
 }
 
-TEST(ChunkFormat, CoordinatesBeyondTheInt16RangeAreClampedAndCounted) {
+TEST(ChunkFormat, PointsBeyondTheInt16RangeAreWrittenAsMisses) {
   msensor::Scan3DI scan;
-  scan.points = {{70.0F, 0.0F, 0.0F, 10.0F}}; // Mid360 range, beyond 65.5 m at 2 mm
+  scan.points = {{70.0F, 0.0F, 0.0F, 10.0F}, {1.0F, 2.0F, 3.0F, 20.0F}}; // Mid360 range, beyond 65.5 m at 2 mm
   std::vector<std::uint8_t> bytes;
   mslam::chunk::appendChunkHeader(bytes);
   mslam::chunk::QuantStats stats;
   mslam::chunk::appendQuantizedScan(bytes, scan, mslam::chunk::kDefaultPointUnitUm, stats);
   EXPECT_EQ(stats.clamped, 1U);
+  EXPECT_EQ(stats.points, 2U);
 
   mslam::chunk::ChunkReader reader(bytes);
   mslam::flat::Record record;
   ASSERT_TRUE(reader.next(record));
-  EXPECT_NEAR(record.scan.points[0].x, 65.534F, 1e-3F);
+  ASSERT_EQ(record.scan.points.size(), 2U);
+  // The out-of-range point is a miss; the other one is kept.
+  EXPECT_EQ(record.scan.points[0].x, 0.0F);
+  EXPECT_EQ(record.scan.points[0].y, 0.0F);
+  EXPECT_EQ(record.scan.points[0].z, 0.0F);
+  EXPECT_EQ(record.scan.points[0].intensity, 0.0F);
+  EXPECT_NEAR(record.scan.points[1].x, 1.0F, 0.001F);
+  EXPECT_EQ(record.scan.points[1].intensity, 20.0F);
 }
 
 TEST(ChunkFormat, IntensityOutsideAByteIsRoundedAndCounted) {

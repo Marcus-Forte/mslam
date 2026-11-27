@@ -2,7 +2,10 @@
 // Native only: it links the protobuf reader. Writes chunk_NNNN.mslc files and manifest.json into the
 // output directory; wasm/precompress.sh then adds the .gz and .br copies and their sizes.
 //
-//   pbscan_to_chunks recording.pbscan out_dir [chunk_seconds]
+//   pbscan_to_chunks recording.pbscan out_dir [chunk_seconds [point_unit_um]]
+//
+// point_unit_um (default 2000, 2 mm) is the quantization step: int16 covers 32.767 steps in each
+// direction (65.5 m at 2 mm, 131 m at 4 mm). Points beyond it become misses and are counted.
 
 #include "ChunkFormat.hh"
 
@@ -41,11 +44,12 @@ void writeFile(const fs::path &file, const std::vector<std::uint8_t> &bytes) {
 } // namespace
 
 int main(int argc, char **argv) {
-  if (argc < 3 || argc > 4) {
-    std::fprintf(stderr, "usage: %s recording.pbscan out_dir [chunk_seconds]\n", argv[0]);
+  if (argc < 3 || argc > 5) {
+    std::fprintf(stderr, "usage: %s recording.pbscan out_dir [chunk_seconds [point_unit_um]]\n", argv[0]);
     return 1;
   }
-  const double chunk_seconds = argc == 4 ? std::stod(argv[3]) : 5.0;
+  const double chunk_seconds = argc >= 4 ? std::stod(argv[3]) : 5.0;
+  const auto point_unit_um = static_cast<std::uint32_t>(argc == 5 ? std::stoul(argv[4]) : mslam::chunk::kDefaultPointUnitUm);
   const auto chunk_span_ns = static_cast<std::uint64_t>(chunk_seconds * 1e9);
   const fs::path out_dir(argv[2]);
 
@@ -76,7 +80,7 @@ int main(int argc, char **argv) {
     };
     const auto openChunk = [&](std::uint64_t timestamp) {
       bytes.clear();
-      mslam::chunk::appendChunkHeader(bytes);
+      mslam::chunk::appendChunkHeader(bytes, point_unit_um);
       current = ChunkSummary{};
       char name[32];
       std::snprintf(name, sizeof name, "chunk_%04zu.mslc", chunks.size());
@@ -116,7 +120,7 @@ int main(int argc, char **argv) {
         ++current.imus;
         ++total_imus;
       } else {
-        mslam::chunk::appendQuantizedScan(bytes, scan, mslam::chunk::kDefaultPointUnitUm, quant);
+        mslam::chunk::appendQuantizedScan(bytes, scan, point_unit_um, quant);
         ++current.scans;
         ++total_scans;
       }
@@ -138,7 +142,7 @@ int main(int argc, char **argv) {
     manifest << std::setprecision(12);
     manifest << "{\n  \"format\": \"mslam-chunks\",\n  \"version\": 1,\n"
              << "  \"name\": \"" << fs::path(argv[1]).stem().string() << "\",\n"
-             << "  \"point_unit_um\": " << mslam::chunk::kDefaultPointUnitUm << ",\n"
+             << "  \"point_unit_um\": " << point_unit_um << ",\n"
              << "  \"chunk_seconds\": " << chunk_seconds << ",\n"
              << "  \"duration_s\": " << rel_s(last_ns) << ",\n"
              << "  \"scans\": " << total_scans << ",\n"

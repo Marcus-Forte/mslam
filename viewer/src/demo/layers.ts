@@ -116,7 +116,7 @@ export class TrailLayer {
   private count = 0;
 
   constructor() {
-    this.line = new Line(this.geometry, new LineBasicMaterial({ color: "#1d3557" }));
+    this.line = new Line(this.geometry, new LineBasicMaterial({ color: "#8ecae6" }));
     this.line.frustumCulled = false;
     this.geometry.setAttribute("position", this.attribute);
   }

@@ -22,6 +22,10 @@ import type { Frame, Manifest, Speed, WorkerCommand, WorkerEvent } from "./proto
 const MAX_PIXEL_RATIO = 2;
 const BASE_POINT_SIZE = 0.04;
 const SCAN_POINT_SIZE = 0.07;
+const BACKGROUND = "#111418";
+/** Ground grid: the centre lines a little brighter than the rest, both subtle on the dark background. */
+const GRID_CENTER = 0x4a5462;
+const GRID_LINES = 0x2b323d;
 
 type DemoState = {
   status: string;
@@ -93,7 +97,8 @@ class DemoApp {
 
   constructor() {
     const canvas = requireElement<HTMLCanvasElement>("view");
-    this.scene.background = new Color("#f6f1e8");
+    // Dark, not black: the EDL shading needs some depth contrast at the edges of the points.
+    this.scene.background = new Color(BACKGROUND);
     this.camera = new PerspectiveCamera(55, 1, 0.01, 500);
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(-4, -6, 4);
@@ -106,9 +111,11 @@ class DemoApp {
     this.controls.target.set(0, 0, 0);
     this.controls.addEventListener("change", () => this.requestRender());
 
-    const grid = new GridHelper(20, 40, 0x9f8b6d, 0xd6c8b4);
+    const grid = new GridHelper(20, 40, GRID_CENTER, GRID_LINES);
     grid.rotation.x = Math.PI * 0.5;
     grid.position.z = -0.001;
+    // Brighter than the default RGB on the dark background, so the x and z axes stay readable.
+    this.axes.setColors(0xff6b6b, 0x7ee787, 0x58a6ff);
     this.scene.add(grid, this.map.points, this.trail.line, this.scanLayer.points, this.axes);
 
     this.edl = new EdlPass(this.camera);

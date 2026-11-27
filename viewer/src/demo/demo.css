@@ -1,11 +1,26 @@
+/* Dark theme for the streaming demo. Panels are translucent so the scene stays visible behind. */
+
+:root {
+  --bg: #111418;
+  --panel: rgba(22, 26, 32, 0.86);
+  --panel-border: #2c333d;
+  --text: #e6e9ee;
+  --muted: #98a2b3;
+  --control: #1d232b;
+  --control-hover: #28303a;
+  --accent: #58a6ff;
+  --error: #ff8a80;
+}
+
 html,
 body {
   margin: 0;
   height: 100%;
   overflow: hidden;
   font-family: "Space Grotesk", "Segoe UI", sans-serif;
-  background: #f6f1e8;
-  color: #1c1d1f;
+  background: var(--bg);
+  color: var(--text);
+  color-scheme: dark;
 }
 
 #demo {
@@ -25,15 +40,17 @@ body {
   left: 16px;
   width: 260px;
   padding: 14px 16px;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid #d6c8b4;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
   border-radius: 10px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
 }
 
 .panel h1 {
   margin: 0 0 10px;
   font-size: 16px;
+  font-weight: 600;
 }
 
 .panel label {
@@ -47,11 +64,19 @@ body {
   font: inherit;
   font-size: 13px;
   margin-top: 4px;
+  color: var(--text);
+}
+
+.panel input[type="checkbox"] {
+  accent-color: var(--accent);
 }
 
 .panel select {
   width: 100%;
   padding: 4px;
+  background: var(--control);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
 }
 
 .buttons {
@@ -63,21 +88,26 @@ body {
 
 .buttons button {
   padding: 6px 0;
-  border: 1px solid #b9a88f;
+  border: 1px solid #3a4350;
   border-radius: 6px;
-  background: #fffdf8;
+  background: var(--control);
   cursor: pointer;
 }
 
+.buttons button:hover:not(:disabled) {
+  background: var(--control-hover);
+  border-color: var(--accent);
+}
+
 .buttons button:disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: default;
 }
 
 .hint {
   margin: 10px 0 0;
   font-size: 11px;
-  color: #6b6255;
+  color: var(--muted);
 }
 
 .stats {
@@ -86,9 +116,10 @@ body {
   bottom: 16px;
   min-width: 260px;
   padding: 10px 14px;
-  background: rgba(28, 29, 31, 0.82);
-  color: #f6f1e8;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
   border-radius: 10px;
+  color: var(--text);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
@@ -100,12 +131,14 @@ body {
   bottom: 16px;
   max-width: 60vw;
   padding: 6px 10px;
-  background: rgba(255, 255, 255, 0.9);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
   border-radius: 6px;
+  color: var(--text);
   font-size: 12px;
 }
 
 .status.error {
-  color: #a4161a;
+  color: var(--error);
   font-weight: 600;
 }

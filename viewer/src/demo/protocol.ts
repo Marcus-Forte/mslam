@@ -20,6 +20,8 @@ export type ChunkInfo = {
   last_s: number;
   scans: number;
   imus: number;
+  /** First 12 hex digits of the SHA-256 of the raw chunk (wasm/add_chunk_hashes.py); older manifests have none. */
+  hash?: string;
   gz_file?: string;
   gz_bytes?: number;
   br_file?: string;
@@ -192,7 +194,36 @@ export function parseManifest(json: unknown): Manifest {
     if (/[\\/]/.test(entry.file)) {
       throw new Error("manifest chunk name is not a plain file name");
     }
+    if (entry.hash !== undefined && (typeof entry.hash !== "string" || !/^[0-9a-f]{8,64}$/.test(entry.hash))) {
+      throw new Error("manifest chunk hash is not a hex string");
+    }
     return entry as unknown as ChunkInfo;
   });
   return { ...(json as unknown as Manifest), chunks };
+}
+
+/**
+ * Where a chunk is fetched from. The query carries the content hash: the path is what the server's caching and
+ * compression rules go by (unchanged), the query is what a browser keys its cache on, so a stale or broken copy
+ * cached under the plain name (immutable for a year) is never used. A manifest without hashes gets no query.
+ */
+export function chunkUrl(baseUrl: string, info: Pick<ChunkInfo, "file" | "hash">): string {
+  return info.hash ? `${baseUrl}${info.file}?v=${info.hash}` : `${baseUrl}${info.file}`;
+}
+
+/** The first bytes of every chunk (wasm/ChunkFormat.hh). */
+export const CHUNK_MAGIC = "MSCHUNK1";
+
+/**
+ * Why a fetched chunk cannot be used, or null when it looks right: the wrong size (an empty or cut body, or a
+ * body of another version) or the wrong magic. `bytes` is the decoded body, the size the manifest records.
+ */
+export function chunkProblem(bytes: Uint8Array, info: Pick<ChunkInfo, "file" | "bytes">): string | null {
+  if (bytes.length !== info.bytes) {
+    return `${bytes.length} bytes received, the manifest says ${info.bytes}`;
+  }
+  for (let i = 0; i < CHUNK_MAGIC.length; i += 1) {
+    if (bytes[i] !== CHUNK_MAGIC.charCodeAt(i)) return "not an mslam chunk (bad magic)";
+  }
+  return null;
 }

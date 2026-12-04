@@ -15,7 +15,7 @@ export type ReflectivityRange = "sensor" | "full";
 
 export const COLOR_MODES: readonly ColorMode[] = ["height", "reflectivity", "reflectivity-grey"];
 export const REFLECTIVITY_RANGES: readonly ReflectivityRange[] = ["sensor", "full"];
-export const DEFAULT_COLOR_MODE: ColorMode = "height";
+export const DEFAULT_COLOR_MODE: ColorMode = "reflectivity";
 export const DEFAULT_RANGE: ReflectivityRange = "sensor";
 
 /** Height range of the colour scale, metres (the floor and the ceilings of the test rooms). */

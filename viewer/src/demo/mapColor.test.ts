@@ -3,7 +3,7 @@ import { PointsMaterial, ShaderLib } from "three";
 import { describe, expect, it } from "vitest";
 import { rainbowInto } from "../colormap";
 import {
-  colorSetting, COLOR_GLSL, DIFFUSE_MAX, HEIGHT_MAX, HEIGHT_MIN, HIGHLIGHT_GREY, HIGHLIGHT_RAINBOW, legendFor, pointColor,
+  colorSetting, COLOR_GLSL, DEFAULT_COLOR_MODE, DEFAULT_RANGE, DIFFUSE_MAX, HEIGHT_MAX, HEIGHT_MIN, HIGHLIGHT_GREY, HIGHLIGHT_RAINBOW, legendFor, pointColor,
   referenceHeightColor, withMapColor, GREY_FLOOR,
 } from "./mapColor";
 import { MapLayer } from "./layers";
@@ -176,5 +176,28 @@ describe("legendFor", () => {
     expect(legendFor("reflectivity", "full").gradient).toContain("rgb(255, 0, 0) 0.0%");
     expect(legendFor("reflectivity", "full").gradient).toContain("rgb(255, 0, 255) 100.0%");
     expect(legendFor("height", "full").gradient).toContain("rgb(255, 0, 255) 0.0%");
+  });
+});
+
+describe("the default colouring", () => {
+  const html = readFileSync(new URL("../../demo.html", import.meta.url), "utf8");
+  const selected = (id: string): string | undefined => {
+    const select = new RegExp(`<select id="${id}">([\\s\\S]*?)</select>`).exec(html)?.[1] ?? "";
+    return /<option value="([^"]+)" selected>/.exec(select)?.[1];
+  };
+
+  it("is Reflectivity with the Sensor range", () => {
+    expect(DEFAULT_COLOR_MODE).toBe("reflectivity");
+    expect(DEFAULT_RANGE).toBe("sensor");
+  });
+
+  it("is what demo.html starts with, so the first paint shows the right menus before any script runs", () => {
+    expect(selected("color")).toBe(DEFAULT_COLOR_MODE);
+    expect(selected("range")).toBe(DEFAULT_RANGE);
+    expect(html).not.toMatch(/id="range-label"[^>]*hidden/);
+  });
+
+  it("keeps Height in the menu", () => {
+    expect(html).toContain('<option value="height">Height</option>');
   });
 });

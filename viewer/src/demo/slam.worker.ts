@@ -4,7 +4,10 @@
 // time follows the wall clock times the speed; "max" replays as fast as the chunks arrive.
 
 import { check, describeError, loadMslamModule, type MslamModule } from "./slamModule";
-import { parseManifest, type Frame, type Manifest, type Speed, type WorkerCommand, type WorkerEvent } from "./protocol";
+import {
+  chunkProblem, chunkUrl, parseManifest, type ChunkInfo, type Frame, type Manifest, type Speed, type WorkerCommand,
+  type WorkerEvent,
+} from "./protocol";
 
 type WorkerScope = {
   onmessage: ((event: MessageEvent<WorkerCommand>) => void) | null;
@@ -159,11 +162,17 @@ class Player {
     const manifest = this.manifest;
     if (!mod || !manifest) return;
     const info = manifest.chunks[this.nextChunk];
-    const url = `${this.baseUrl}${info.file}`;
-    const response = await fetch(url);
-    if (!response.ok || !response.body) throw new Error(`${info.file}: HTTP ${response.status}`);
-    const bytes = await readAll(response.body);
-    this.downloadedBytes += transferredBytes(url, bytes.length);
+    const url = chunkUrl(this.baseUrl, info);
+    let bytes = await this.fetchChunk(url, info, undefined);
+    let problem = chunkProblem(bytes, info);
+    if (problem !== null) {
+      // A cached copy can be broken (an empty body served once and kept for a year as immutable): ask the
+      // network, and replace the cached entry, once before giving up.
+      console.warn(`${info.file}: ${problem}; fetching it again, bypassing the browser cache`);
+      bytes = await this.fetchChunk(url, info, "reload");
+      problem = chunkProblem(bytes, info);
+      if (problem !== null) throw new Error(`${info.file}: ${problem}`);
+    }
 
     const pointer = mod._malloc(bytes.length);
     mod.HEAPU8.set(bytes, pointer);
@@ -177,6 +186,15 @@ class Player {
       mod._mslam_end_input();
       this.endSent = true;
     }
+  }
+
+  /** One fetch of a chunk's body (decoded), counted in the bytes downloaded. */
+  private async fetchChunk(url: string, info: ChunkInfo, cache: RequestCache | undefined): Promise<Uint8Array> {
+    const response = await fetch(url, cache ? { cache } : undefined);
+    if (!response.ok || !response.body) throw new Error(`${info.file}: HTTP ${response.status}`);
+    const bytes = await readAll(response.body);
+    this.downloadedBytes += transferredBytes(url, bytes.length);
+    return bytes;
   }
 
   /** Loads chunks while the replay is less than LOOKAHEAD_S seconds behind the data received. */

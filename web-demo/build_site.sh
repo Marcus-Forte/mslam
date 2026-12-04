@@ -64,6 +64,15 @@ for entry in "${recordings[@]}"; do
   fi
 done
 
+# The content hash of every chunk, in each manifest: the page asks for chunk_NNNN.mslc?v=<hash>, so a copy a
+# browser cached under an older or broken body of the same path (Caddy marks chunks immutable for a year)
+# is never used again. Always run: it is cheap, idempotent, and covers recordings converted before it existed.
+for entry in "${recordings[@]}"; do
+  IFS='|' read -r recording _ <<<"$entry"
+  [ -f "$data/$recording/manifest.json" ] || continue
+  python3 -I "$repo/wasm/add_chunk_hashes.py" "$data/$recording"
+done
+
 log "dependencies for the wasm build"
 if [ ! -d "$deps/share/eigen3/cmake" ]; then
   native "bash wasm/fetch_deps.sh /workspaces/tmp/wasm-deps"

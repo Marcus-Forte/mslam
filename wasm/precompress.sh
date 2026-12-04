@@ -6,6 +6,7 @@
 set -euo pipefail
 
 dir="${1:?usage: precompress.sh <chunk directory>}"
+here="$(cd "$(dirname "$0")" && pwd)"
 cd "$dir"
 # One process per chunk, in parallel (brotli -q 11 is about a minute per 7 MB chunk). A copy that is
 # already newer than its chunk is kept.
@@ -38,3 +39,6 @@ with open(path, "w") as f:
 print(f'{manifest["name"]}: {len(manifest["chunks"])} chunks, raw {manifest["raw_bytes"]} B, '
       f'gzip {totals["gz"]} B, brotli {totals["br"]} B')
 PY
+
+# The content hash of each chunk (the page requests chunk_NNNN.mslc?v=<hash>, see add_chunk_hashes.py).
+python3 -I "$here/add_chunk_hashes.py" .

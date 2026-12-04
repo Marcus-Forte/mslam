@@ -105,9 +105,12 @@ next selection starts a new module) rather than stopping silently.
   ratio (`viewer/src/demo/pointSize.ts`, injected after the attenuation in the points vertex shader), so the
   map reads as a fine cloud at every distance on every screen. Without it a followed camera, a few metres
   from the floor, drew points 20 to 40 px wide.
-- **Colours:** Height is the default: the rainbow over a fixed -0.5 to 2.5 m (the map-frame z of the point, so
-  following does not change it). The two reflectivity modes show the Mid360 reflectivity (0 to 255; diffuse
-  surfaces reach 150, retro-reflectors such as signs and tape are 151 to 255) and add a Range menu:
+- **Colours:** Reflectivity with the Sensor range is the default. The page's HTML starts in that state (the
+  selected options, the Range menu shown), and the legend stays invisible until the script has drawn it, so no other
+  legend flashes on load. A colour choice is kept by Reset and by switching the recording (those only reset the
+  follow mode). Height stays in the menu: the rainbow over a fixed -0.5 to 2.5 m (the map-frame z of the
+  point, so following does not change it). The two reflectivity modes show the Mid360 reflectivity (0 to 255;
+  diffuse surfaces reach 150, retro-reflectors such as signs and tape are 151 to 255) and add a Range menu:
   - **Sensor 0-150, reflectors highlighted** (the default range): 0 to 150 over the whole scale, everything above
     150 in one highlight colour, white over the rainbow and amber (#ffd23f, 255 210 63) over the grey ramp.
   - **Full 0-255 (as the SLAM viewer)**: `client/points.py` `intensity_to_colors`, to the last bit (below).
@@ -183,6 +186,30 @@ written as misses. The 4 mm alternative (no misses, max error 2 mm) moves the na
 as much as the 2 mm chunks differ from the float run, so the 2 mm chunks with misses are kept.
 
 Quantization changed no intensity and moved every coordinate by at most 1.0 mm (2.0 mm at 4 mm).
+
+Cache safety: Caddy sends the chunks with `Cache-Control: public, max-age=31536000, immutable`, so a browser that
+once received a broken body of a chunk keeps it for a year (it happened: an interrupted brotli run left an empty
+`chunk_0018.mslc.br` on the server for 40 minutes, and the page then failed with "not an mslam chunk (bad magic)"
+for every visitor who had fetched it, whatever a reload did). Two layers prevent it from coming back:
+
+- **Content-versioned URLs.** `wasm/add_chunk_hashes.py` (run by `precompress.sh` and on every `build_site.sh`)
+  writes `hash` into each chunk of `manifest.json`: the first 12 hex digits of the SHA-256 of the raw chunk file
+  (it refuses a chunk whose size differs from the manifest's, so an empty or cut file never gets a hash). The page
+  fetches `chunk_NNNN.mslc?v=<hash>`. The path is unchanged, so the server's rules need no change: the immutable
+  header (`path_regexp` on the path) and `precompressed br gzip` (file lookup by path) ignore the query. The
+  browser's cache key includes the query, so a copy cached under the plain name, or under an older body, is
+  never used again, and a changed chunk gets a new URL. `manifest.json` is `no-cache`, so new hashes reach
+  browsers on their next visit. A manifest without hashes (an old build) works, with plain URLs.
+- **A retry in the worker.** A fetched chunk is checked against the manifest (decoded size equals `bytes`, first
+  bytes `MSCHUNK1`). If it fails, the worker logs a console warning and fetches it once more with
+  `cache: "reload"` (which also replaces the cached entry); a second failure is the error as before, naming the
+  chunk and the reason.
+
+`web-demo/caddy_check.sh <site dir> <server Caddyfile>` runs the `slam.facanhaforte.com` block of the server's
+Caddyfile unchanged (address `:8090`) in `caddy:2.11.9-alpine` and checks a `?v=` chunk URL: status 200,
+`Content-Encoding: br` (or gzip when asked), the immutable `Cache-Control`, the size of the `.br` copy, the
+decoded body's hash, the copies' own names 404, and `manifest.json` `no-cache`. `browser_check.js` serves a broken
+body (empty, wrong magic) for the first request of two chunks and checks that the replay recovers.
 
 Serving: `web-demo/serve.py` mirrors Caddy's `precompressed br gzip`: a request for `X` gets `X.br`
 when the client accepts br, else `X.gz`. The demo does not change the Caddy configuration of the

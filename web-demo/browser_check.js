@@ -106,12 +106,13 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
       requestAnimationFrame(() => requestAnimationFrame(() => resolve({ handler, frames: performance.now() - t0 })));
     }), [id, value]);
     const baseline = [];
-    for (let k = 0; k < 3; k += 1) baseline.push((await timed("axes", null)).frames);
+    for (let k = 0; k < 5; k += 1) baseline.push((await timed("axes", null)).frames);
     const rows = [];
     for (const [id, value] of [["color", "reflectivity"], ["range", "full"], ["color", "reflectivity-grey"], ["range", "sensor"], ["color", "height"]]) {
       rows.push({ id, value, ...(await timed(id, value)) });
     }
-    const floor = Math.min(...baseline);
+    // The median: a single render-only sample is noisy (a frame can be cut short, 88 ms in one run, 286 in the next).
+    const floor = [...baseline].sort((a, b) => a - b)[2];
     console.log(`colour switching with ${mapPoints.toLocaleString("en-US")} map points (${label}): render-only baseline, 2 frames, ${baseline.map((v) => v.toFixed(0)).join("/")} ms; ` +
       rows.map((r) => `${r.id}=${r.value}: handler ${r.handler.toFixed(2)} ms, 2 frames ${r.frames.toFixed(0)} ms`).join("; "));
     check(rows.every((r) => r.handler < 5), `colour switching (${label}, ${mapPoints} points): the handler takes under 5 ms (max ${Math.max(...rows.map((r) => r.handler)).toFixed(2)} ms), no pass over the points`);
@@ -385,7 +386,15 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     // end, in a scrambled order so that no point sits right behind or under another on screen.
     const heightOf = (k) => 0.02 + (2.68 * ((k * 37) % 256)) / 255;
     console.log("colour readback at 1280x800 (a known map, SwiftShader; each of the 256 points is read at its own screen position):");
-    check((await page.inputValue("#color")) === "height" && !(await visible(page, "#range-label")), "colour: Height is the default and the Range menu is hidden");
+    // The default is Reflectivity with the Sensor range, drawn from the first load: the Range menu and the legend are
+    // there before anything is touched, and the served HTML itself starts in that state (no flash of another one).
+    const html = await (await fetch(`${base}/demo.html`)).text();
+    check(/<option value="reflectivity" selected>/.test(html) && /<option value="sensor" selected>/.test(html) && !/id="range-label"[^>]*hidden/.test(html),
+      "colour: the page's HTML starts in Reflectivity, Sensor range, with the Range menu shown");
+    const first = { mode: await page.inputValue("#color"), range: await page.inputValue("#range"), menu: await visible(page, "#range-label"),
+      min: await page.innerText("#legend-min"), max: await page.innerText("#legend-max"), highlight: await visible(page, "#legend-highlight"), legend: await visible(page, "#legend") };
+    check(first.mode === "reflectivity" && first.range === "sensor" && first.menu && first.legend && first.min === "0 dull" && first.max === "150 shiny" && first.highlight,
+      `colour: Reflectivity, Sensor 0-150 is the default from the first load, legend and Range menu shown (${JSON.stringify(first)})`);
 
     await place(flat, byIndex);
     for (const [mode, range, tolerance, label] of [
@@ -433,6 +442,15 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
       seen.push(l);
       console.log(`  legend ${mode}/${range}: ${l.min} .. ${l.max}, range menu ${l.range}, highlight ${l.highlight} ${l.highlight ? l.swatch : ""}`);
     }
+    // Reset and another recording keep the colour the visitor chose (they only reset the follow mode).
+    await choose("reflectivity-grey", "full");
+    await page.click("#reset");
+    await frames();
+    check((await page.inputValue("#color")) === "reflectivity-grey" && (await page.inputValue("#range")) === "full", "colour: Reset keeps the chosen colour mode and range");
+    await page.selectOption("#recording", "neighboorhood");
+    await page.waitForFunction(() => window.mslamDemo.status.startsWith("neighboorhood"), null, { timeout: 60000 });
+    check((await page.inputValue("#color")) === "reflectivity-grey" && (await page.inputValue("#range")) === "full" && (await legend()).min === "0 dull",
+      "colour: switching the recording keeps the chosen colour mode and range");
     check(seen[0].min === "-0.5 m" && seen[0].max === "2.5 m" && !seen[0].range && seen[0].highlight === null, "legend: Height shows -0.5 m to 2.5 m, no Range menu, no highlight");
     check(seen[1].max.startsWith("150") && seen[1].range && seen[1].highlight !== null && seen[1].swatch === "rgb(255, 255, 255)", "legend: Reflectivity Sensor shows 0 to 150 and the white reflector swatch");
     check(seen[2].max.startsWith("255") && seen[2].range && seen[2].highlight === null, "legend: Reflectivity Full shows 0 to 255 and no highlight");
@@ -443,6 +461,79 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     check(seen.every((l) => l.barWidth > 150), "legend: the bar is wide enough to read");
     await choose("height", "sensor");
     await context.close();
+  }
+
+  // ---- a broken chunk in the browser cache: the owner's case ("chunk_0018.mslc: not an mslam chunk (bad magic)") ----
+  if (runLayout) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const manifest = await (await fetch(`${base}/data/living_room_garden/manifest.json`)).json();
+    const problemsHere = [];
+    page.on("console", (m) => {
+      if (m.text().includes("GL Driver Message")) return;
+      if (m.type() === "error" || m.type() === "warning") problemsHere.push(`${m.type()}: ${m.text()}`);
+    });
+    page.on("pageerror", (e) => problemsHere.push(`pageerror: ${e.message}`));
+    const requested = [];
+    page.on("request", (r) => { if (/chunk_\d+\.mslc/.test(r.url())) requested.push(r.url()); });
+    // The first request of chunk 1 gets an empty body (what the Pi's empty .br gave, kept by the cache) and the first
+    // request of chunk 2 a body of the right size with the wrong magic; later requests go through.
+    const first = new Set();
+    await page.route(/chunk_000[12]\.mslc/, async (route) => {
+      const url = route.request().url();
+      if (first.has(url)) { await route.continue(); return; }
+      first.add(url);
+      if (url.includes("chunk_0001")) await route.fulfill({ status: 200, headers: { "content-type": "application/octet-stream" }, body: Buffer.alloc(0) });
+      else await route.fulfill({ status: 200, headers: { "content-type": "application/octet-stream" }, body: Buffer.alloc(manifest.chunks[2].bytes, 0x41) });
+    });
+    await page.goto(`${base}/demo.html?recording=living_room_garden&autoplay=max`);
+    await page.waitForFunction(() => window.mslamDemo && (window.mslamDemo.finished || window.mslamDemo.errors.length > 0), null, { timeout: 300000, polling: 250 });
+    const end = await state(page);
+    check(end.errors.length === 0 && end.finished && end.scansDone === end.scansTotal,
+      `broken chunks (empty chunk 1, wrong magic chunk 2) are refetched and the replay finishes (${end.scansDone} of ${end.scansTotal} scans, errors: ${JSON.stringify(end.errors)})`);
+    check(near(end.pose, LIVING_FINAL, POSE_TOLERANCE), `the replay after the retries ends at the usual final pose (${fmt(end.pose)})`);
+    const warnings = problemsHere.filter((p) => p.startsWith("warning"));
+    check(warnings.length === 2 && warnings.every((w) => /chunk_000[12]\.mslc/.test(w) && w.includes("fetching it again")) && problemsHere.length === 2,
+      `the retry logs one console warning per broken chunk and nothing else (${JSON.stringify(problemsHere)})`);
+    const count = (name) => requested.filter((u) => u.includes(name)).length;
+    check(count("chunk_0001.mslc") === 2 && count("chunk_0002.mslc") === 2 && count("chunk_0003.mslc") === 1,
+      `a broken chunk is requested twice and a good one once (chunk 1: ${count("chunk_0001.mslc")}, chunk 2: ${count("chunk_0002.mslc")}, chunk 3: ${count("chunk_0003.mslc")})`);
+    const byFile = new Map(manifest.chunks.map((c) => [c.file, c.hash]));
+    const wellFormed = requested.every((u) => {
+      const { pathname, search } = new URL(u);
+      return /^\/data\/living_room_garden\/chunk_\d+\.mslc$/.test(pathname) && search === `?v=${byFile.get(pathname.split("/").pop())}` && /^\?v=[0-9a-f]{12}$/.test(search);
+    });
+    check(requested.length > 0 && manifest.chunks.every((c) => /^[0-9a-f]{12}$/.test(c.hash)) && wellFormed,
+      `every chunk request is chunk_NNNN.mslc?v=<the manifest's hash> (${requested.length} requests, e.g. ${requested[0].split("/").pop()})`);
+    await context.close();
+
+    // An old manifest without hashes still plays: no query.
+    const old = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const oldPage = await old.newPage();
+    const oldRequests = [];
+    oldPage.on("request", (r) => { if (/chunk_\d+\.mslc/.test(r.url())) oldRequests.push(r.url()); });
+    await oldPage.route("**/data/living_room_garden/manifest.json", async (route) => {
+      const stripped = { ...manifest, chunks: manifest.chunks.map(({ hash, ...rest }) => rest) };
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(stripped) });
+    });
+    await oldPage.goto(`${base}/demo.html?recording=living_room_garden&autoplay=max`);
+    await oldPage.waitForFunction(() => window.mslamDemo && (window.mslamDemo.finished || window.mslamDemo.errors.length > 0), null, { timeout: 300000, polling: 250 });
+    const oldEnd = await state(oldPage);
+    check(oldEnd.finished && oldEnd.errors.length === 0 && near(oldEnd.pose, LIVING_FINAL, POSE_TOLERANCE) && oldRequests.length === manifest.chunks.length && oldRequests.every((u) => !u.includes("?")),
+      `a manifest without hashes plays to the usual final pose with plain chunk URLs (${oldRequests.length} requests, no query)`);
+    await old.close();
+
+    // A chunk that stays broken after the retry is an error that names it.
+    const broken = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const brokenPage = await broken.newPage();
+    let brokenRequests = 0;
+    await brokenPage.route(/chunk_0001\.mslc/, (route) => { brokenRequests += 1; return route.fulfill({ status: 200, body: Buffer.alloc(0) }); });
+    await brokenPage.goto(`${base}/demo.html?recording=living_room_garden&autoplay=max`);
+    await brokenPage.waitForFunction(() => window.mslamDemo && window.mslamDemo.errors.length > 0, null, { timeout: 120000, polling: 250 });
+    const shown = await brokenPage.innerText("#status");
+    check(brokenRequests === 2 && shown.startsWith("Error:") && shown.includes("chunk_0001.mslc"),
+      `a chunk that is still broken after one retry is reported, naming it (${JSON.stringify(shown)}, ${brokenRequests} requests)`);
+    await broken.close();
   }
 
   // Overlap sweep: the longest chip text (neighboorhood, desktop note) against the open stats and the expanded panel.
@@ -456,6 +547,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
       await loaded(page);
       if ((await page.getAttribute("#panel-toggle", "aria-expanded")) === "false") await page.click("#panel-toggle");
       if (await visible(page, "#stats-toggle")) await page.click("#stats-toggle");
+      await page.waitForTimeout(250); // the panel's height follows the stats through a ResizeObserver
       const status = await rect(page, "#status");
       const stats = await rect(page, "#stats");
       const panel = await rect(page, "#panel");

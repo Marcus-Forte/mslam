@@ -252,9 +252,14 @@ body {
 
 /* The colour bar under the Colour and Range menus. */
 .legend {
+  visibility: hidden; /* until main.ts has drawn it (data-ready) */
   margin: 4px 0 8px;
   font-size: 11px;
   color: var(--muted);
+}
+
+.legend[data-ready] {
+  visibility: visible;
 }
 
 .legend-bar {

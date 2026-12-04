@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { parseManifest, parseRecordings, parseSpeed, recordingLabel, SPEEDS } from "./protocol";
+import {
+  CHUNK_MAGIC, chunkProblem, chunkUrl, parseManifest, parseRecordings, parseSpeed, recordingLabel, SPEEDS,
+} from "./protocol";
 
 const chunk = { file: "chunk_0000.mslc", bytes: 10, first_s: 0, last_s: 4.9, scans: 100, imus: 1000 };
 
@@ -102,5 +104,56 @@ describe("parseSpeed", () => {
     for (const text of ["", "0", "0.3", "0.125", "3", "MAX", "1x"]) {
       expect(() => parseSpeed(text)).toThrow();
     }
+  });
+});
+
+describe("chunk hashes and URLs", () => {
+  const hashed = { ...chunk, hash: "0123456789ab" };
+
+  it("reads the hash of a chunk when the manifest has one, and none when it has not", () => {
+    const withHash = parseManifest(manifest({ chunks: [hashed, { ...chunk, file: "chunk_0001.mslc" }] }));
+    expect(withHash.chunks[0].hash).toBe("0123456789ab");
+    expect(withHash.chunks[1].hash).toBeUndefined();
+    expect(parseManifest(manifest()).chunks[0].hash).toBeUndefined();
+  });
+
+  it("rejects a hash that is not lowercase hex", () => {
+    for (const hash of ["", "XYZ", "0123456789AB", "../../x", 12, "123"]) {
+      expect(() => parseManifest(manifest({ chunks: [{ ...chunk, hash }] })), String(hash)).toThrow();
+    }
+  });
+
+  it("puts the hash in the query and leaves the path alone", () => {
+    expect(chunkUrl("/data/living_room_garden/", hashed)).toBe("/data/living_room_garden/chunk_0000.mslc?v=0123456789ab");
+  });
+
+  it("builds the plain URL for a manifest without hashes", () => {
+    expect(chunkUrl("/data/living_room_garden/", chunk)).toBe("/data/living_room_garden/chunk_0000.mslc");
+  });
+});
+
+describe("chunkProblem", () => {
+  const body = (size: number, magic = CHUNK_MAGIC): Uint8Array => {
+    const bytes = new Uint8Array(size);
+    for (let i = 0; i < magic.length && i < size; i += 1) bytes[i] = magic.charCodeAt(i);
+    return bytes;
+  };
+  const info = { file: "chunk_0018.mslc", bytes: 100 };
+
+  it("accepts a body of the recorded size that starts with the magic", () => {
+    expect(chunkProblem(body(100), info)).toBeNull();
+  });
+
+  it("refuses an empty body, as a broken cached copy gives", () => {
+    expect(chunkProblem(new Uint8Array(0), info)).toContain("0 bytes");
+  });
+
+  it("refuses a cut body and one of another size", () => {
+    expect(chunkProblem(body(60), info)).toContain("60 bytes");
+    expect(chunkProblem(body(101), info)).toContain("101 bytes");
+  });
+
+  it("refuses the right size with the wrong magic", () => {
+    expect(chunkProblem(body(100, "NOTCHUNK"), info)).toContain("bad magic");
   });
 });

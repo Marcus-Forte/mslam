@@ -373,6 +373,7 @@ class DemoApp {
       requireElement<HTMLSpanElement>("legend-swatch").style.background = legend.highlight.css;
       requireElement<HTMLSpanElement>("legend-highlight-label").textContent = legend.highlight.label;
     }
+    requireElement<HTMLDivElement>("legend").dataset.ready = "";
     requireElement<HTMLDivElement>("legend").setAttribute(
       "aria-label",
       `${legend.title}, ${legend.min} to ${legend.max}${legend.highlight ? `, ${legend.highlight.label} highlighted` : ""}`,

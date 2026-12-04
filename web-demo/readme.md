@@ -59,10 +59,12 @@ next selection starts a new module) rather than stopping silently.
 
 - **Controls:** Play / Pause, Step (one scan), Reset, speed 0.25x / 0.5x / 1x real time / 2x / 4x / Max, the
   recording selector, Follow (Off, Position, Position + yaw, Full pose), "Sensor axes", "EDL shading", Colour
-  (Height, Reflectivity, Reflectivity (grey)) with its Range and legend. A new start (page load, Reset, another recording) selects Position + yaw; the
+  (Height, Reflectivity, Reflectivity (grey)) with its Range and legend. A new start (page load, Reset, another recording) selects Position; the
   camera then starts behind and above the sensor, looking at it: 4 m back and 2.5 m up for `full-house`,
   9 m and 5 m for `neighboorhood` (`followCamera` of the entry in `data/recordings.json`, set in the table of
-  `build_site.sh`; 5 and 3 for an entry without one).
+  `build_site.sh`; 5 and 3 for an entry without one). "Behind" is relative to the sensor's heading at the first pose
+  (its x axis, horizontal); both recordings start at the identity pose, so that is looking along +x. Position then keeps
+  the view orientation, so the view does not turn when the sensor does (use Position + yaw for that).
 - **Settings panel:** the toggle in its header (a chevron, "Settings" when collapsed; `aria-expanded`,
   `aria-controls`, works with Enter and Space) collapses it to a bar with the short title "MSLAM", Play, Pause
   and the toggle, so a phone can start and stop without opening it. It starts collapsed on a small screen
@@ -85,7 +87,7 @@ next selection starts a new module) rather than stopping silently.
   and `follow.test.ts`): the whole scene sits under one root group, and following sets that root so the
   followed part of the sensor pose stays where it was when the mode was chosen. The camera is never
   moved by following, so orbit, pan, zoom and fly keep working, and switching modes does not jump.
-  Position keeps the view orientation; Position + yaw follows the heading only (roll and pitch do not
+  Position (the default) keeps the view orientation, so the camera stays where the first view put it, behind the first heading, and the sensor can turn away from it; Position + yaw follows the heading only (roll and pitch do not
   swing the view; the last heading is kept when the sensor's x axis is vertical); Full pose follows the
   whole attitude. The first view of a followed run places the camera (see Controls); later mode changes
   never move the camera.

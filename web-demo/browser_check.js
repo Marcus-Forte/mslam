@@ -8,7 +8,7 @@
 // against the native replay). Follow modes: switching never moves the sensor on screen or the camera;
 // following keeps the sensor where it was anchored. WASD moves the camera; keys typed into the dropdown
 // do not. Speeds below real time: sim time advances at the speed times wall time, and the lookahead keeps the
-// buffer and the downloads bounded. The default follow mode (Position + yaw) starts on load, with the camera
+// buffer and the downloads bounded. The default follow mode (Position) starts on load, with the camera
 // behind and above the sensor (the spot is per recording, in recordings.json). No console error or warning anywhere.
 // Layout (phone and desktop, the first section; `CHECK=layout` runs only it, in about a minute; `CHECK=legacy` skips it): at 375x812 with
 // touch emulation the settings panel starts collapsed, Play works from the collapsed bar, expanding shows every
@@ -447,11 +447,15 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     }
     // Reset and another recording keep the colour the visitor chose (they only reset the follow mode).
     await choose("reflectivity-grey", "full");
+    await page.selectOption("#follow", "full");
     await page.click("#reset");
     await frames();
+    check((await page.inputValue("#follow")) === "position", "follow: Reset restores the default (Position)");
     check((await page.inputValue("#color")) === "reflectivity-grey" && (await page.inputValue("#range")) === "full", "colour: Reset keeps the chosen colour mode and range");
+    await page.selectOption("#follow", "off");
     await page.selectOption("#recording", "neighboorhood");
     await page.waitForFunction(() => window.mslamDemo.status.startsWith("neighboorhood"), null, { timeout: 60000 });
+    check((await page.inputValue("#follow")) === "position", "follow: switching the recording restores the default (Position)");
     check((await page.inputValue("#color")) === "reflectivity-grey" && (await page.inputValue("#range")) === "full" && (await legend()).min === "0 dull",
       "colour: switching the recording keeps the chosen colour mode and range");
     check(seen[0].min === "-0.5 m" && seen[0].max === "2.5 m" && !seen[0].range && seen[0].highlight === null, "legend: Height shows -0.5 m to 2.5 m, no Range menu, no highlight");
@@ -582,13 +586,13 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   await page.click("#step");
   await page.waitForFunction(() => window.mslamDemo.scansDone === 1, null, { timeout: 120000 });
   check((await state(page)).scansDone === 1, "step processes one scan");
-  // Default follow: Position + yaw from the first pose, the camera 3 m behind and 1.5 m above the sensor.
+  // Default follow: Position from the first pose, the camera behind (along the first heading) and above the sensor.
   const first = await state(page);
   const cam = first.camera;
   const sensorAt = first.sensorOnScreen;
   const behind = Math.hypot(cam[0] - sensorAt[0], cam[1] - sensorAt[1]);
-  check(first.follow === "position-yaw" && (await page.inputValue("#follow")) === "position-yaw",
-    `default follow on load is Position + yaw (${first.follow})`);
+  check(first.follow === "position" && (await page.inputValue("#follow")) === "position",
+    `default follow on load is Position (${first.follow})`);
   const spot = (await (await fetch(`${base}/data/recordings.json`)).json()).find((r) => r.name === "full-house").followCamera;
   check(Math.abs(behind - spot.backM) < 0.05 && Math.abs(cam[2] - sensorAt[2] - spot.upM) < 0.05,
     `camera starts behind and above the sensor as recordings.json says (${behind.toFixed(2)} m horizontal of ${spot.backM}, ${(cam[2] - sensorAt[2]).toFixed(2)} m up of ${spot.upM})`);
@@ -606,7 +610,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   await page.click("#reset");
   await page.waitForTimeout(300);
   check((await state(page)).scansDone === 0, "reset returns to scan 0");
-  check((await page.inputValue("#follow")) === "position-yaw", "reset restores the default follow in the dropdown");
+  check((await page.inputValue("#follow")) === "position", "reset restores the default follow in the dropdown");
   if (shots) await page.screenshot({ path: `${shots}/browser-check-stepped.png` });
 
   const lookahead = await (await fetch(`${base}/data/full-house/manifest.json`)).json();
@@ -706,7 +710,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   check((await state(nb)).scansTotal === 5954, "neighboorhood loads (5954 scans)");
   await nb.click("#step");
   await nb.waitForFunction(() => window.mslamDemo.scansDone === 1, null, { timeout: 120000 });
-  check((await state(nb)).follow === "position-yaw", "neighboorhood starts in Position + yaw");
+  check((await state(nb)).follow === "position", "neighboorhood starts in Position");
   if (shots) await nb.screenshot({ path: `${shots}/browser-check-neighboorhood-first.png` });
   await nb.click("#reset");
   await nb.waitForTimeout(300);

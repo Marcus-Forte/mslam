@@ -162,7 +162,7 @@ describe("FollowView reset and default", () => {
     near(view.root.q, [1, 0, 0, 0], 1e-12);
   });
 
-  it("the default new start is Position + yaw", () => {
-    expect(DEFAULT_FOLLOW).toBe("position-yaw");
+  it("the default new start is Position", () => {
+    expect(DEFAULT_FOLLOW).toBe("position");
   });
 });

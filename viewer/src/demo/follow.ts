@@ -21,7 +21,7 @@ export type Transform = { q: Quat; p: Vec3 };
 export type FollowMode = "off" | "position" | "position-yaw" | "full";
 
 /** The mode a new start (load, reset, another recording) begins with. */
-export const DEFAULT_FOLLOW: FollowMode = "position-yaw";
+export const DEFAULT_FOLLOW: FollowMode = "position";
 
 export const FOLLOW_MODES: readonly { mode: FollowMode; label: string }[] = [
   { mode: "off", label: "Off" },

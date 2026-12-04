@@ -61,6 +61,18 @@ next selection starts a new module) rather than stopping silently.
   recording selector, Follow (Off, Position, Position + yaw, Full pose), "Sensor axes", "EDL shading", colour
   by height or intensity. A new start (page load, Reset, another recording) selects Position + yaw; the
   camera then starts 3 m behind and 1.5 m above the sensor, looking at it.
+- **Settings panel:** the toggle in its header (a chevron, "Settings" when collapsed; `aria-expanded`,
+  `aria-controls`, works with Enter and Space) collapses it to a bar with the short title "MSLAM", Play, Pause
+  and the toggle, so a phone can start and stop without opening it. It starts collapsed on a small screen
+  (`max-width: 700px` or `max-height: 500px`, so a phone in landscape too) or when the primary pointer is a
+  finger (`pointer: coarse`, which includes tablets), and expanded elsewhere. A choice made with the toggle
+  wins over that default and is remembered in `localStorage` (`mslam-demo-panel`). The decision is in
+  `viewer/src/demo/ui.ts` (tested in `ui.test.ts`). A tall panel scrolls and stops above the status chip and
+  the stats.
+- **Touch:** one finger drags to orbit; two fingers pinch to zoom and drag together to pan (OrbitControls'
+  default `touches`: `ONE: ROTATE`, `TWO: DOLLY_PAN`, three.js 0.180). The canvas has `touch-action: none`, so
+  the page does not scroll or zoom under the gestures. On a coarse pointer the hint says this instead of the
+  mouse and keyboard text; there is no fly on a phone (no keys), follow does the moving.
 - **Camera:** orbit with the mouse (drag), pan with right-drag, zoom with the wheel. Fly with
   **W / S** forward and back along the view, **A / D** strafe left and right, **E** up, **Q** down;
   hold **Shift** to go four times faster. The speed is per recording (3 m/s indoors, 12 m/s on the
@@ -83,7 +95,9 @@ next selection starts a new module) rather than stopping silently.
   map is shown in the corrected (map) frame; when an optimization moves it, the back end re-sends the
   map and the page drops the shown map before the re-sent increments (48 corrections in the run).
 - **Overlay:** scan i / N, recording time, SLAM ms per scan (last and mean), MB downloaded, seconds
-  of data buffered ahead of the replay, map points.
+  of data buffered ahead of the replay, map points. On a small screen it is one line (`scan 208/5954 · 9.9 s
+  · 17 ms`) that a tap opens into the full list. The status chip and the stats share one strip at the bottom
+  (stacked on a narrow screen, wrapping when they do not fit side by side), so they cannot overlap.
 - **Colours:** the map is coloured by height (fixed scale -0.5 to 2.5 m) or intensity (0 to 255);
   the last scan is red; the dark line is the sensor path.
 - **Timing:** at 1x the replay takes the recording's duration. At Max, `living_room_garden` takes about
@@ -106,6 +120,12 @@ docker exec mslam-claude bash -lc 'mkdir -p /workspaces/tmp/e2e && cd /workspace
 ```
 
 (The dev container has Debian's `chromium`: `apt-get install chromium`.)
+
+The first section of the check is the layout: a 375x812 touch-emulated phone (collapsed panel, Play from the
+bar, compact stats, touch hint, one-finger orbit and two-finger pinch and pan with real touch events through
+CDP, no page scroll or zoom), a 1280x800 desktop (expanded panel, full stats, keyboard toggle) and an overlap
+sweep of the status chip, stats and panel from 320 to 1280 px. `CHECK=layout node browser_check.js ...` runs
+only that section (about a minute).
 
 ## Format and sizes
 
@@ -148,7 +168,9 @@ server; deploying it is a separate step.
   1.84 M points. Nothing is bounded: that needs a choice in the SLAM configuration (`map.max_range` or
   `map.max_voxels` change the results and would need the same checks as before). Phones will not hold
   0.9 GB.
-- Tested in headless Chromium only (SwiftShader WebGL). Other browsers are unverified.
+- Tested in headless Chromium only (SwiftShader WebGL). Other browsers are unverified. The phone layout and
+  gestures are checked with Chromium's touch and mobile emulation, not on a device: iOS Safari (its dynamic
+  toolbar, `touch-action`, `100dvh`) and real memory limits are unverified.
 - The page shows the map increments and the scans the SLAM publishes; it does not show the
   raw points before deskew.
 - Quantization moves the final pose of `living_room_garden` by about 0.46 mm in x (native float flat

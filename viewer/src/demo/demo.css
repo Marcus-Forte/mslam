@@ -10,6 +10,12 @@
   --control-hover: #28303a;
   --accent: #58a6ff;
   --error: #ff8a80;
+  /* Screen margin of the floating panels, kept clear of notches and rounded corners. */
+  --edge: 16px;
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 html,
@@ -17,6 +23,8 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
+  /* No pull-to-refresh or scroll chaining while orbiting the map with a finger. */
+  overscroll-behavior: none;
   font-family: "Space Grotesk", "Segoe UI", sans-serif;
   background: var(--bg);
   color: var(--text);
@@ -32,25 +40,94 @@ body {
   display: block;
   width: 100%;
   height: 100%;
+  /* The canvas owns every touch gesture (OrbitControls sets the same): the page neither scrolls nor
+     pinch-zooms when the map is dragged or pinched. */
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
+
+/* ---- Settings panel. A grid: title, Play / Pause, toggle; the body spans the full width. ---- */
 
 .panel {
   position: absolute;
-  top: 16px;
-  left: 16px;
+  top: calc(var(--edge) + var(--safe-top));
+  left: calc(var(--edge) + var(--safe-left));
+  box-sizing: border-box;
   width: 260px;
+  /* Stops above the status chip and the stats (--hud-h, measured in main.ts); a tall panel scrolls instead. */
+  max-height: calc(100dvh - 3 * var(--edge) - var(--hud-h, 100px) - var(--safe-top) - var(--safe-bottom));
+  overflow-y: auto;
   padding: 14px 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title toggle"
+    "transport transport"
+    "body body";
+  align-items: center;
+  column-gap: 8px;
   background: var(--panel);
   border: 1px solid var(--panel-border);
   border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(6px);
+  touch-action: manipulation;
 }
 
 .panel h1 {
-  margin: 0 0 10px;
+  grid-area: title;
+  margin: 0;
   font-size: 16px;
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.title-short {
+  display: none;
+}
+
+.transport {
+  grid-area: transport;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  margin: 10px 0 0;
+}
+
+.panel-toggle {
+  grid-area: toggle;
+}
+
+.panel-body {
+  grid-area: body;
+}
+
+.panel-body[hidden] {
+  display: none;
+}
+
+/* Collapsed: one bar with the title, Play / Pause and the toggle. */
+.panel.collapsed {
+  width: auto;
+  max-width: calc(100vw - 2 * var(--edge) - var(--safe-left) - var(--safe-right));
+  padding: 8px 10px 8px 14px;
+  grid-template-columns: auto auto auto;
+  grid-template-areas: "title transport toggle";
+  column-gap: 10px;
+}
+
+.panel.collapsed .title-long {
+  display: none;
+}
+
+.panel.collapsed .title-short {
+  display: inline;
+}
+
+.panel.collapsed .transport {
+  margin: 0;
 }
 
 .panel label {
@@ -86,22 +163,85 @@ body {
   margin: 8px 0;
 }
 
-.buttons button {
-  padding: 6px 0;
+.buttons button,
+.transport button,
+.panel-toggle,
+.stats-toggle {
+  padding: 6px 10px;
   border: 1px solid #3a4350;
   border-radius: 6px;
   background: var(--control);
   cursor: pointer;
 }
 
-.buttons button:hover:not(:disabled) {
+.buttons button,
+.transport button {
+  padding: 6px 0;
+}
+
+.panel .transport button,
+.panel .panel-toggle {
+  margin-top: 0;
+}
+
+.buttons button:hover:not(:disabled),
+.transport button:hover:not(:disabled),
+.panel-toggle:hover,
+.stats-toggle:hover {
   background: var(--control-hover);
   border-color: var(--accent);
 }
 
-.buttons button:disabled {
+.buttons button:disabled,
+.transport button:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.panel-toggle:focus-visible,
+.stats-toggle:focus-visible,
+.panel button:focus-visible,
+.panel select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.panel-toggle,
+.stats-toggle,
+.panel button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.panel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* A chevron drawn with borders: down when it expands, up when it collapses. */
+.chevron {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 0.15s;
+}
+
+/* Expanded, the toggle is just the chevron (the label stays for screen readers): the title needs the room. */
+.panel:not(.collapsed) .panel-toggle .toggle-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.panel-toggle[aria-expanded="true"] .chevron {
+  transform: translateY(1px) rotate(-135deg);
 }
 
 .hint {
@@ -110,11 +250,63 @@ body {
   color: var(--muted);
 }
 
-.stats {
+/* Touch help instead of the mouse and keyboard text, on a screen whose primary pointer is a finger. */
+.hint-touch {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .hint-pointer {
+    display: none;
+  }
+
+  .hint-touch {
+    display: inline;
+  }
+
+  /* Finger-sized targets (44 px is the usual minimum). */
+  .panel select,
+  .panel button {
+    min-height: 40px;
+  }
+
+  .panel-toggle,
+  .transport button,
+  .buttons button,
+  .stats-toggle {
+    min-height: 40px;
+  }
+
+  .panel label {
+    margin: 12px 0;
+  }
+}
+
+/* ---- Status chip and stats: one container, so they cannot overlap at any width. ---- */
+
+.hud {
   position: absolute;
-  right: 16px;
-  bottom: 16px;
+  left: calc(var(--edge) + var(--safe-left));
+  right: calc(var(--edge) + var(--safe-right));
+  bottom: calc(var(--edge) + var(--safe-bottom));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  /* The empty part of the strip does not take touches from the map. */
+  pointer-events: none;
+}
+
+.hud > * {
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+.stats {
+  box-sizing: border-box;
   min-width: 260px;
+  margin-left: auto;
   padding: 10px 14px;
   background: var(--panel);
   border: 1px solid var(--panel-border);
@@ -126,10 +318,8 @@ body {
 }
 
 .status {
-  position: absolute;
-  left: 16px;
-  bottom: 16px;
-  max-width: 60vw;
+  box-sizing: border-box;
+  max-width: 100%;
   padding: 6px 10px;
   background: var(--panel);
   border: 1px solid var(--panel-border);
@@ -141,4 +331,59 @@ body {
 .status.error {
   color: var(--error);
   font-weight: 600;
+}
+
+/* The stats button (the one-line summary) only exists on a small screen. */
+.stats-toggle {
+  display: none;
+}
+
+.stats[data-compact="true"] {
+  min-width: 0;
+  padding: 4px;
+}
+
+.stats[data-compact="true"] .stats-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.stats[data-compact="true"] .chevron {
+  margin-left: auto;
+  transform: translateY(1px) rotate(-135deg);
+}
+
+.stats[data-compact="true"][data-open="true"] .chevron {
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.stats[data-compact="true"] .stats-body {
+  padding: 4px 8px 6px;
+}
+
+.stats[data-compact="true"][data-open="false"] .stats-body {
+  display: none;
+}
+
+/* A small screen: stats above the chip, each as wide as it needs. */
+@media (max-width: 700px) {
+  .hud {
+    flex-direction: column-reverse;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+  }
+
+  .stats {
+    margin-left: 0;
+  }
 }

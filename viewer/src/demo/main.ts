@@ -6,6 +6,10 @@
 // E up, hold Shift to go faster. Follow: the scene lives under one root group, and following sets that
 // root (follow.ts, ported from client/follow.py); the camera is never moved by following, so orbit,
 // pan, zoom and fly keep working. Open demo.html?autoplay=max to start a recording at full speed.
+//
+// Phones: one finger orbits, two fingers pinch to zoom and drag to pan (OrbitControls' default touch map).
+// The settings panel collapses to a bar with the title and Play / Pause; it starts collapsed on small and
+// touch screens (ui.ts), and the stats overlay is one line there that opens on a tap.
 
 import "./demo.css";
 
@@ -28,6 +32,10 @@ import {
   DEFAULT_FOLLOW, eulerToQuat, FOLLOW_MODES, FollowView, followCameraSpot, type FollowMode, type Transform,
 } from "./follow";
 import {
+  COARSE_POINTER_QUERY, compactStatsLine, parsePanelPreference, SMALL_SCREEN_QUERY, startsCollapsed,
+  type PanelPreference,
+} from "./ui";
+import {
   parseRecordings, parseSpeed, recordingLabel, type Frame, type Manifest, type RecordingEntry,
   type WorkerCommand, type WorkerEvent,
 } from "./protocol";
@@ -48,6 +56,8 @@ const FOLLOW_CAMERA_BACK_M = 3;
 const FOLLOW_CAMERA_UP_M = 1.5;
 
 const UP = new Vector3(0, 0, 1);
+/** localStorage key of the panel state the user chose. */
+const PANEL_STORAGE_KEY = "mslam-demo-panel";
 
 type DemoState = {
   status: string;
@@ -83,6 +93,22 @@ function requireElement<T extends HTMLElement>(id: string): T {
   return element as T;
 }
 
+function readPanelPreference(): PanelPreference | null {
+  try {
+    return parsePanelPreference(window.localStorage.getItem(PANEL_STORAGE_KEY));
+  } catch {
+    return null; // storage blocked (private mode, a policy): the default applies
+  }
+}
+
+function storePanelPreference(preference: PanelPreference): void {
+  try {
+    window.localStorage.setItem(PANEL_STORAGE_KEY, preference);
+  } catch {
+    // Not remembered; the toggle still works for this visit.
+  }
+}
+
 /** Keys typed into a form control belong to the control, not to the camera. */
 function typingInControl(): boolean {
   const tag = document.activeElement?.tagName ?? "";
@@ -105,6 +131,13 @@ class DemoApp {
   private readonly worker: Worker;
   private readonly keysDown = new Set<string>();
   private readonly statsEl = requireElement<HTMLDivElement>("stats");
+  private readonly statsBodyEl = requireElement<HTMLDivElement>("stats-body");
+  private readonly statsSummaryEl = requireElement<HTMLSpanElement>("stats-summary");
+  private readonly statsToggle = requireElement<HTMLButtonElement>("stats-toggle");
+  private readonly panelEl = requireElement<HTMLElement>("panel");
+  private readonly panelToggle = requireElement<HTMLButtonElement>("panel-toggle");
+  private readonly panelBody = requireElement<HTMLDivElement>("panel-body");
+  private readonly smallScreen = window.matchMedia(SMALL_SCREEN_QUERY);
   private readonly statusEl = requireElement<HTMLDivElement>("status");
   private readonly playButton = requireElement<HTMLButtonElement>("play");
   private readonly pauseButton = requireElement<HTMLButtonElement>("pause");
@@ -133,6 +166,8 @@ class DemoApp {
   private slamMsSum = 0;
   private slamMsCount = 0;
   private renderHandle: number | null = null;
+  /** The orbit controls moved the camera since the last frame: the published state follows. */
+  private orbited = false;
   private lastFrameTime: number | null = null;
   /** Speed to start with once the recording is loaded (`?autoplay=`), consumed by onLoaded. */
   private pendingAutoplay: string | null = null;
@@ -151,7 +186,10 @@ class DemoApp {
 
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.target.set(0, 0, 0);
-    this.controls.addEventListener("change", () => this.requestRender());
+    this.controls.addEventListener("change", () => {
+      this.orbited = true;
+      this.requestRender();
+    });
 
     const grid = new GridHelper(20, 40, GRID_CENTER, GRID_LINES);
     grid.rotation.x = Math.PI * 0.5;
@@ -174,6 +212,7 @@ class DemoApp {
     }));
     this.followSelect.value = DEFAULT_FOLLOW;
     this.bindControls();
+    this.bindChrome();
     window.addEventListener("resize", () => this.resize());
     window.addEventListener("blur", () => this.keysDown.clear());
     this.resize();
@@ -230,6 +269,48 @@ class DemoApp {
     }
     window.addEventListener("keydown", (event) => this.onKey(event, true));
     window.addEventListener("keyup", (event) => this.onKey(event, false));
+  }
+
+  /** The panel's collapse toggle and the stats overlay's compact mode. */
+  private bindChrome(): void {
+    const coarse = window.matchMedia(COARSE_POINTER_QUERY);
+    this.setPanelCollapsed(
+      startsCollapsed(readPanelPreference(), { smallScreen: this.smallScreen.matches, coarsePointer: coarse.matches }),
+    );
+    this.panelToggle.addEventListener("click", () => {
+      const collapsed = !this.panelEl.classList.contains("collapsed");
+      this.setPanelCollapsed(collapsed);
+      storePanelPreference(collapsed ? "collapsed" : "expanded");
+    });
+    // The panel stops above the status chip and the stats, whose height changes (a tap opens the list).
+    const hud = requireElement<HTMLElement>("hud");
+    new ResizeObserver(() => document.documentElement.style.setProperty("--hud-h", `${hud.offsetHeight}px`)).observe(hud);
+    // The overlay is one line on a small screen, the full list elsewhere; a tap opens the list.
+    this.setStatsCompact(this.smallScreen.matches);
+    this.smallScreen.addEventListener("change", () => this.setStatsCompact(this.smallScreen.matches));
+    this.statsToggle.addEventListener("click", () => {
+      this.setStatsOpen(this.statsEl.dataset.open !== "true");
+    });
+  }
+
+  /**
+   * The panel keeps the title and Play / Pause when collapsed. `hidden` takes the rest out of the tab order
+   * and the accessibility tree. The canvas is full window either way, so nothing is resized.
+   */
+  private setPanelCollapsed(collapsed: boolean): void {
+    this.panelEl.classList.toggle("collapsed", collapsed);
+    this.panelBody.hidden = collapsed;
+    this.panelToggle.setAttribute("aria-expanded", String(!collapsed));
+  }
+
+  private setStatsCompact(compact: boolean): void {
+    this.statsEl.dataset.compact = String(compact);
+    this.setStatsOpen(false);
+  }
+
+  private setStatsOpen(open: boolean): void {
+    this.statsEl.dataset.open = String(open);
+    this.statsToggle.setAttribute("aria-expanded", String(open));
   }
 
   private onKey(event: KeyboardEvent, down: boolean): void {
@@ -448,7 +529,10 @@ class DemoApp {
     const total = this.manifest?.scans ?? 0;
     const mean = this.slamMsCount > 0 ? this.slamMsSum / this.slamMsCount : 0;
     const duration = this.manifest?.duration_s ?? 0;
-    this.statsEl.innerHTML = [
+    this.statsSummaryEl.textContent = compactStatsLine({
+      scansDone: this.scansDone, scansTotal: total, simS: this.simS, slamMs: this.lastSlamMs,
+    });
+    this.statsBodyEl.innerHTML = [
       `scan ${this.scansDone} / ${total}`,
       `sim time ${this.simS.toFixed(2)} / ${duration.toFixed(2)} s`,
       `SLAM ${this.lastSlamMs.toFixed(1)} ms per scan (mean ${mean.toFixed(1)})`,
@@ -500,7 +584,8 @@ class DemoApp {
     this.lastFrameTime = now;
     const flying = this.fly(dt);
     this.controls.update();
-    if (flying) this.publish(); // the camera moved: the page state (and the browser check) follows
+    if (flying || this.orbited) this.publish(); // the camera moved: the page state (and the browser check) follows
+    this.orbited = false;
     this.edl.render(this.renderer, this.scene);
     if (this.playing || flying) this.requestRender();
     if (!flying) this.lastFrameTime = null; // the next key press starts a fresh frame clock

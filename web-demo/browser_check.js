@@ -10,6 +10,12 @@
 // do not. Speeds below real time: sim time advances at the speed times wall time, and the lookahead keeps the
 // buffer and the downloads bounded. The default follow mode (Position + yaw) starts on load, with the camera
 // behind and above the sensor. No console error or warning anywhere.
+// Layout (phone and desktop, the first section; `CHECK=layout` runs only it, in about a minute; `CHECK=legacy` skips it): at 375x812 with
+// touch emulation the settings panel starts collapsed, Play works from the collapsed bar, expanding shows every
+// control, the stats are one line that opens on a tap, the touch hint is shown, one finger orbits and two
+// fingers pinch and pan without scrolling or zooming the page; at 1280x800 the panel starts expanded and the
+// full stats show; the toggle works from the keyboard and is remembered; the status chip, the stats and the
+// panel never overlap, at widths from 320 to 1280 px.
 const fs = require("fs");
 const { chromium } = require("playwright-core");
 
@@ -44,6 +50,232 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   const state = (page) => page.evaluate(() => window.mslamDemo);
   const overlay = (page) => page.evaluate(() => document.getElementById("stats").innerText);
   const loaded = (page) => page.waitForFunction(() => window.mslamDemo && !document.getElementById("play").disabled, null, { timeout: 300000 });
+
+  // ---- layout: phone and desktop ----
+  const rect = (page, selector) => page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const shown = r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+    return shown ? { x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom } : null;
+  }, selector);
+  const visible = async (page, selector) => (await rect(page, selector)) !== null;
+  const overlap = (a, b) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.y, b.y));
+  const gapOf = (a, b) => Math.max(b.x - a.r, a.x - b.r, b.y - a.b, a.y - b.b);
+  const everyControl = ["#recording", "#play", "#pause", "#step", "#reset", "#speed", "#follow", "#axes", "#edl", "#color"];
+  const runLayout = process.env.CHECK !== "legacy"; // CHECK=legacy skips the layout section
+  const phoneOptions = { viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true };
+  if (shots) fs.mkdirSync(shots, { recursive: true });
+
+  if (runLayout) {
+    const context = await browser.newContext(phoneOptions);
+    const phone = await context.newPage();
+    watch(phone);
+    await phone.goto(`${base}/demo.html?recording=living_room_garden`);
+    await loaded(phone);
+    const coarse = await phone.evaluate(() => matchMedia("(pointer: coarse)").matches);
+    check(coarse, "touch emulation reports a coarse pointer");
+    check((await phone.getAttribute("#panel-toggle", "aria-expanded")) === "false", "phone: the settings panel starts collapsed");
+    check((await phone.getAttribute("#panel-toggle", "aria-controls")) === "panel-body", "phone: the toggle has aria-controls");
+    const bar = await rect(phone, "#panel");
+    check(bar && bar.h < 80 && bar.r <= 375, `phone: the collapsed panel is a compact bar (${bar && bar.w.toFixed(0)} x ${bar && bar.h.toFixed(0)} px)`);
+    check(await visible(phone, "#panel h1") && (await phone.innerText("#panel h1")) === "MSLAM", "phone: the collapsed bar shows the short title");
+    check(await visible(phone, "#play") && await visible(phone, "#pause") && await visible(phone, "#panel-toggle"),
+      "phone: the collapsed bar keeps Play, Pause and the toggle");
+    for (const id of ["#recording", "#step", "#reset", "#speed", "#follow", "#axes", "#edl", "#color", "#hint-touch"]) {
+      check(!(await visible(phone, id)), `phone: ${id} is hidden while collapsed`);
+    }
+    // The view gets every touch outside the bar: the element under a point in the middle is the canvas.
+    check(await phone.evaluate(() => document.elementFromPoint(187, 400)?.id === "view"), "phone: the canvas receives touches outside the bar");
+
+    // Play and Pause from the collapsed bar.
+    const stats0 = await phone.innerText("#stats");
+    check(/^scan 0\/1129 · 0\.0 s · 0\.0 ms$/.test(stats0), `phone: the stats are one line (${JSON.stringify(stats0)})`);
+    check(!(await visible(phone, "#stats-body")) && (await phone.getAttribute("#stats-toggle", "aria-expanded")) === "false",
+      "phone: the full stats list is closed");
+    await phone.tap("#play");
+    await phone.waitForFunction(() => window.mslamDemo.scansDone >= 30, null, { timeout: 120000 });
+    check((await state(phone)).playing, "phone: Play from the collapsed bar plays");
+    check(await phone.isEnabled("#pause"), "phone: Pause is enabled while playing");
+    const line = await phone.innerText("#stats");
+    check(/^scan \d+\/1129 · \d+\.\d s · \d+(\.\d)? ms$/.test(line), `phone: the compact line follows the replay (${JSON.stringify(line)})`);
+    const hud = { status: await rect(phone, "#status"), stats: await rect(phone, "#stats") };
+    const collapsedOverlap = overlap(hud.status, hud.stats);
+    console.log(`phone, stats closed: status ${JSON.stringify(hud.status)}, stats ${JSON.stringify(hud.stats)}, gap ${gapOf(hud.status, hud.stats).toFixed(1)} px`);
+    check(collapsedOverlap === 0, `phone: the status chip and the stats do not overlap (overlap ${collapsedOverlap} px^2, gap ${gapOf(hud.status, hud.stats).toFixed(1)} px)`);
+    if (shots) await phone.screenshot({ path: `${shots}/phone-collapsed-playing.png` });
+    await phone.tap("#pause");
+    await phone.waitForFunction(() => !window.mslamDemo.playing);
+    check(!(await state(phone)).playing, "phone: Pause from the collapsed bar stops the replay");
+
+    // Stats: tap opens the list, tap closes it.
+    await phone.tap("#stats-toggle");
+    const open = { status: await rect(phone, "#status"), stats: await rect(phone, "#stats") };
+    const openText = await phone.innerText("#stats-body");
+    check(await visible(phone, "#stats-body") && openText.split("\n").length === 7 && openText.includes("map ") && openText.includes("SLAM heap"),
+      "phone: a tap on the stats line opens the full list (7 lines)");
+    check((await phone.getAttribute("#stats-toggle", "aria-expanded")) === "true", "phone: the stats toggle reports aria-expanded=true");
+    check(overlap(open.status, open.stats) === 0 && open.stats.y >= 0 && open.stats.r <= 375,
+      `phone: open stats do not overlap the chip and stay on screen (gap ${gapOf(open.status, open.stats).toFixed(1)} px, top ${open.stats.y.toFixed(0)})`);
+    console.log(`phone, stats open: status ${JSON.stringify(open.status)}, stats ${JSON.stringify(open.stats)}`);
+    await phone.tap("#stats-toggle");
+    check(!(await visible(phone, "#stats-body")), "phone: a second tap closes the list");
+
+    // Gestures on the canvas, with real touch events (CDP): one finger orbits, a pinch zooms, two fingers pan.
+    const cdp = await context.newCDPSession(phone);
+    const touch = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+    const gesture = async (from, to, steps = 12) => {
+      await touch("touchStart", from);
+      for (let i = 1; i <= steps; i += 1) {
+        await touch("touchMove", from.map(([x, y], k) => [x + ((to[k][0] - x) * i) / steps, y + ((to[k][1] - y) * i) / steps]));
+        await phone.waitForTimeout(16);
+      }
+      await touch("touchEnd", []);
+      await phone.waitForTimeout(250);
+    };
+    const view = async () => {
+      const st = await state(phone);
+      const d = st.camera.map((v, i) => v - st.target[i]);
+      return { dist: Math.hypot(...d), azimuth: Math.atan2(d[1], d[0]), target: st.target };
+    };
+    const v0 = await view();
+    await gesture([[130, 420]], [[250, 420]]);
+    const v1 = await view();
+    check(Math.abs(v1.azimuth - v0.azimuth) > 0.1 && Math.abs(v1.dist - v0.dist) < 1e-3,
+      `phone: a one-finger drag orbits (azimuth ${v0.azimuth.toFixed(2)} -> ${v1.azimuth.toFixed(2)} rad, distance ${v0.dist.toFixed(3)} -> ${v1.dist.toFixed(3)} m)`);
+    await gesture([[137, 450], [237, 450]], [[87, 450], [287, 450]]);
+    const v2 = await view();
+    check(v2.dist < v1.dist * 0.8, `phone: pinching out zooms in (distance ${v1.dist.toFixed(2)} -> ${v2.dist.toFixed(2)} m)`);
+    await gesture([[137, 450], [237, 450]], [[137, 520], [237, 520]]);
+    const v3 = await view();
+    const panned = Math.hypot(...v3.target.map((v, i) => v - v2.target[i]));
+    check(panned > 0.05 && Math.abs(v3.dist - v2.dist) < 0.05 * v2.dist, `phone: a two-finger drag pans (orbit centre moved ${panned.toFixed(2)} m)`);
+    const page0 = await phone.evaluate(() => ({ scale: visualViewport.scale, x: scrollX, y: scrollY, sw: document.documentElement.scrollWidth, sh: document.documentElement.scrollHeight, iw: innerWidth, ih: innerHeight, ta: getComputedStyle(document.getElementById("view")).touchAction }));
+    check(page0.scale === 1 && page0.x === 0 && page0.y === 0 && page0.sw <= page0.iw && page0.sh <= page0.ih && page0.ta === "none",
+      `phone: the gestures neither zoomed nor scrolled the page (scale ${page0.scale}, scroll ${page0.x},${page0.y}, canvas touch-action ${page0.ta})`);
+
+    // Expanded: every control, the touch hint, and the speed list.
+    await phone.tap("#panel-toggle");
+    check((await phone.getAttribute("#panel-toggle", "aria-expanded")) === "true", "phone: the toggle expands the panel (aria-expanded=true)");
+    for (const id of everyControl) check(await visible(phone, id), `phone: ${id} is visible when expanded`);
+    check(await visible(phone, "#hint-touch") && !(await visible(phone, "#hint-pointer")), "phone: the touch hint replaces the mouse and keyboard hint");
+    const touchHint = await phone.innerText("#hint-touch");
+    console.log(`touch hint: ${JSON.stringify(touchHint)}`);
+    check(/one finger/i.test(touchHint) && /pinch/i.test(touchHint) && /two fingers/i.test(touchHint), "phone: the touch hint names one-finger orbit, pinch zoom and two-finger pan");
+    check(!/wheel|right-drag|W \/ S/.test(touchHint), "phone: the touch hint has no mouse or keyboard words");
+    const speeds = await phone.$$eval("#speed option", (o) => o.map((x) => x.textContent));
+    check(speeds.join("|") === "0.25x|0.5x|1x real time|2x|4x|Max", `phone: the speed list is intact (${speeds.join(", ")})`);
+    check(await phone.evaluate(() => { const h = document.querySelector("#panel h1"); return h.scrollWidth <= h.clientWidth; }),
+      "phone: the expanded title is not clipped by the toggle");
+    const toggleBox = await rect(phone, "#panel-toggle");
+    check(toggleBox.w < 60, `phone: the expanded toggle is just the chevron (${toggleBox.w.toFixed(0)} px wide)`);
+    // Stats open and panel expanded together: the panel gives way (it scrolls) rather than lying under the stats.
+    await phone.tap("#stats-toggle");
+    await phone.waitForTimeout(200); // the panel's height follows the stats through a ResizeObserver
+    const panel = await rect(phone, "#panel");
+    const hudOpen = { status: await rect(phone, "#status"), stats: await rect(phone, "#stats") };
+    check(panel.b <= hudOpen.stats.y && panel.b <= hudOpen.status.y && panel.r <= 375,
+      `phone: the expanded panel (bottom ${panel.b.toFixed(0)} px) stays above the open stats (top ${hudOpen.stats.y.toFixed(0)} px) and the chip`);
+    await phone.tap("#stats-toggle");
+    await phone.waitForTimeout(200);
+    const panelClosed = await rect(phone, "#panel");
+    check(panelClosed.h > panel.h, `phone: the panel grows back when the stats close (${panel.h.toFixed(0)} -> ${panelClosed.h.toFixed(0)} px)`);
+    await phone.tap("#step");
+    const stepped = (await state(phone)).scansDone;
+    await phone.waitForFunction((n) => window.mslamDemo.scansDone > n, stepped, { timeout: 60000 });
+    check(true, "phone: Step works from the expanded panel");
+    if (shots) await phone.screenshot({ path: `${shots}/phone-expanded.png` });
+    await phone.tap("#stats-toggle");
+    await phone.waitForTimeout(200);
+    if (shots) await phone.screenshot({ path: `${shots}/phone-expanded-stats-open.png` });
+    await phone.tap("#stats-toggle");
+    await phone.waitForTimeout(200);
+
+    // A choice of the user wins over the default and is remembered.
+    await phone.reload();
+    await loaded(phone);
+    check((await phone.getAttribute("#panel-toggle", "aria-expanded")) === "true", "phone: the expanded choice is remembered after a reload");
+    await phone.tap("#panel-toggle");
+    check(!(await visible(phone, "#recording")) && await visible(phone, "#play"), "phone: collapsing again keeps only the bar");
+    await context.close();
+  }
+
+  if (runLayout) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const desk = await context.newPage();
+    watch(desk);
+    await desk.goto(`${base}/demo.html?recording=living_room_garden`);
+    await loaded(desk);
+    check(!(await desk.evaluate(() => matchMedia("(pointer: coarse)").matches)), "desktop: the pointer is fine");
+    check((await desk.getAttribute("#panel-toggle", "aria-expanded")) === "true", "desktop: the settings panel starts expanded");
+    for (const id of everyControl) check(await visible(desk, id), `desktop: ${id} is visible`);
+    check(await desk.evaluate(() => { const h = document.querySelector("#panel h1"); return h.scrollWidth <= h.clientWidth; }),
+      "desktop: the title is not clipped by the toggle");
+    check(await visible(desk, "#hint-pointer") && !(await visible(desk, "#hint-touch")), "desktop: the mouse and keyboard hint stays");
+    check((await desk.innerText("#hint-pointer")).includes("W / S"), "desktop: the hint still describes W A S D");
+    check(await visible(desk, "#stats-body") && !(await visible(desk, "#stats-toggle")), "desktop: the full stats show, with no compact line");
+    const lines = (await desk.innerText("#stats")).split("\n");
+    check(lines.length === 7 && lines[0].startsWith("scan ") && lines[6].startsWith("map "), `desktop: the stats keep their ${lines.length} lines`);
+    const ds = { status: await rect(desk, "#status"), stats: await rect(desk, "#stats") };
+    check(overlap(ds.status, ds.stats) === 0, `desktop: the status chip and the stats do not overlap (gap ${gapOf(ds.status, ds.stats).toFixed(0)} px)`);
+    if (shots) await desk.screenshot({ path: `${shots}/desktop.png` });
+    // The toggle from the keyboard: focus, Enter, Space.
+    await desk.focus("#panel-toggle");
+    await desk.keyboard.press("Enter");
+    check((await desk.getAttribute("#panel-toggle", "aria-expanded")) === "false" && !(await visible(desk, "#recording")), "desktop: Enter on the focused toggle collapses the panel");
+    await desk.keyboard.press("Space");
+    check((await desk.getAttribute("#panel-toggle", "aria-expanded")) === "true" && await visible(desk, "#recording"), "desktop: Space on the focused toggle expands it again");
+    // Keys: W flies while the toggle (a button) has the focus; a dropdown keeps its keys.
+    await desk.selectOption("#follow", "off");
+    const k0 = (await state(desk)).camera;
+    await desk.focus("#panel-toggle");
+    await desk.keyboard.down("KeyW");
+    await desk.waitForTimeout(500);
+    await desk.keyboard.up("KeyW");
+    await desk.waitForTimeout(200);
+    check(Math.hypot(...(await state(desk)).camera.map((v, i) => v - k0[i])) > 0.05, "desktop: W flies after the toggle was used");
+    await desk.keyboard.press("Enter");
+    await desk.waitForTimeout(300); // the chevron's turn
+    if (shots) await desk.screenshot({ path: `${shots}/desktop-collapsed.png` });
+    await desk.reload();
+    await loaded(desk);
+    check((await desk.getAttribute("#panel-toggle", "aria-expanded")) === "false", "desktop: the collapsed choice is remembered after a reload");
+    await context.close();
+  }
+
+  // Overlap sweep: the longest chip text (neighboorhood, desktop note) against the open stats and the expanded panel.
+  if (runLayout) {
+    const rows = [];
+    for (const width of [320, 375, 414, 600, 700, 701, 768, 1024, 1280]) {
+      const context = await browser.newContext({ viewport: { width, height: width < 700 ? 812 : 800 } });
+      const page = await context.newPage();
+      watch(page);
+      await page.goto(`${base}/demo.html?recording=neighboorhood`);
+      await loaded(page);
+      if ((await page.getAttribute("#panel-toggle", "aria-expanded")) === "false") await page.click("#panel-toggle");
+      if (await visible(page, "#stats-toggle")) await page.click("#stats-toggle");
+      const status = await rect(page, "#status");
+      const stats = await rect(page, "#stats");
+      const panel = await rect(page, "#panel");
+      const inside = (b) => b.x >= 0 && b.y >= 0 && b.r <= width && b.b <= (width < 700 ? 812 : 800);
+      const worst = Math.max(overlap(status, stats), overlap(status, panel), overlap(stats, panel));
+      rows.push(`${width}: chip ${status.w.toFixed(0)}x${status.h.toFixed(0)}@${status.x.toFixed(0)},${status.y.toFixed(0)} stats ${stats.w.toFixed(0)}x${stats.h.toFixed(0)}@${stats.x.toFixed(0)},${stats.y.toFixed(0)} panel bottom ${panel.b.toFixed(0)} overlap ${worst}`);
+      check(worst === 0 && inside(status) && inside(stats) && inside(panel), `width ${width}: chip, open stats and expanded panel do not overlap and stay on screen`);
+      await context.close();
+    }
+    console.log("overlap sweep (px; boxes are w x h @ x,y):\n  " + rows.join("\n  "));
+  }
+  if (process.env.CHECK === "layout") {
+    check(problems.length === 0, `no console errors or warnings (${problems.length})`);
+    for (const p of problems) console.log("   " + p);
+    await browser.close();
+    if (failures.length > 0) {
+      console.log(`${failures.length} check(s) failed`);
+      process.exit(1);
+    }
+    console.log("all checks passed");
+    return;
+  }
 
   // ---- living_room_garden: step, play, pause, reset, max ----
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });

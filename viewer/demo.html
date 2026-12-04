@@ -2,57 +2,76 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>MSLAM in the browser</title>
     <link rel="icon" href="data:," />
   </head>
   <body>
     <div id="demo">
       <canvas id="view"></canvas>
-      <section class="panel">
-        <h1>MSLAM in the browser</h1>
-        <label>Recording
-          <select id="recording"></select>
-        </label>
-        <div class="buttons">
+      <section id="panel" class="panel" aria-label="Demo settings">
+        <h1><span class="title-long">MSLAM in the browser</span><span class="title-short">MSLAM</span></h1>
+        <div class="transport">
           <button id="play" type="button" disabled>Play</button>
           <button id="pause" type="button" disabled>Pause</button>
-          <button id="step" type="button" disabled>Step (1 scan)</button>
-          <button id="reset" type="button">Reset</button>
         </div>
-        <label>Speed
-          <select id="speed">
-            <option value="0.25">0.25x</option>
-            <option value="0.5">0.5x</option>
-            <option value="1" selected>1x real time</option>
-            <option value="2">2x</option>
-            <option value="4">4x</option>
-            <option value="max">Max</option>
-          </select>
-        </label>
-        <label>Follow
-          <select id="follow">
-            <option value="off">Off</option>
-            <option value="position">Position</option>
-            <option value="position-yaw" selected>Position + yaw</option>
-            <option value="full">Full pose</option>
-          </select>
-        </label>
-        <label><input id="axes" type="checkbox" checked /> Sensor axes</label>
-        <label><input id="edl" type="checkbox" checked /> EDL shading</label>
-        <label>Colour
-          <select id="color">
-            <option value="height" selected>height</option>
-            <option value="intensity">intensity</option>
-          </select>
-        </label>
-        <p class="hint">Orbit: drag. Pan: right-drag. Zoom: wheel.<br>
-          Fly: W / S forward and back, A / D left and right, E up, Q down; hold Shift to go faster.
-          Keys are ignored while a dropdown has focus.<br>
-          The map is accumulated from the SLAM's map increments; red is the last scan.</p>
+        <button id="panel-toggle" class="panel-toggle" type="button" aria-expanded="true" aria-controls="panel-body">
+          <span class="chevron" aria-hidden="true"></span><span class="toggle-label">Settings</span>
+        </button>
+        <div id="panel-body" class="panel-body">
+          <label>Recording
+            <select id="recording"></select>
+          </label>
+          <div class="buttons">
+            <button id="step" type="button" disabled>Step (1 scan)</button>
+            <button id="reset" type="button">Reset</button>
+          </div>
+          <label>Speed
+            <select id="speed">
+              <option value="0.25">0.25x</option>
+              <option value="0.5">0.5x</option>
+              <option value="1" selected>1x real time</option>
+              <option value="2">2x</option>
+              <option value="4">4x</option>
+              <option value="max">Max</option>
+            </select>
+          </label>
+          <label>Follow
+            <select id="follow">
+              <option value="off">Off</option>
+              <option value="position">Position</option>
+              <option value="position-yaw" selected>Position + yaw</option>
+              <option value="full">Full pose</option>
+            </select>
+          </label>
+          <label><input id="axes" type="checkbox" checked /> Sensor axes</label>
+          <label><input id="edl" type="checkbox" checked /> EDL shading</label>
+          <label>Colour
+            <select id="color">
+              <option value="height" selected>height</option>
+              <option value="intensity">intensity</option>
+            </select>
+          </label>
+          <!-- Which of the two camera hints shows is a media query (pointer: coarse) in demo.css. -->
+          <p class="hint">
+            <span id="hint-pointer" class="hint-pointer">Orbit: drag. Pan: right-drag. Zoom: wheel.<br>
+              Fly: W / S forward and back, A / D left and right, E up, Q down; hold Shift to go faster.
+              Keys are ignored while a dropdown has focus.</span>
+            <span id="hint-touch" class="hint-touch">Orbit: drag with one finger.<br>
+              Zoom: pinch with two fingers. Pan: drag with two fingers.</span><br>
+            The map is accumulated from the SLAM's map increments; red is the last scan.</p>
+        </div>
       </section>
-      <div id="stats" class="stats"></div>
-      <div id="status" class="status">starting</div>
+      <!-- One container for the status chip and the stats, so they never overlap (see demo.css). -->
+      <div id="hud" class="hud">
+        <div id="status" class="status">starting</div>
+        <div id="stats" class="stats" data-compact="false" data-open="false">
+          <button id="stats-toggle" class="stats-toggle" type="button" aria-expanded="false" aria-controls="stats-body">
+            <span id="stats-summary"></span><span class="chevron" aria-hidden="true"></span>
+          </button>
+          <div id="stats-body" class="stats-body"></div>
+        </div>
+      </div>
     </div>
     <script type="module" src="/src/demo/main.ts"></script>
   </body>

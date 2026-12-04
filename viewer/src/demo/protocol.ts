@@ -60,7 +60,15 @@ export type RecordingEntry = {
   memoryMB?: number;
   /** The SLAM needs a desktop browser for this recording. */
   desktopOnly?: boolean;
+  /** Where a followed run starts the camera: this far behind the sensor (horizontally) and above it, in m.
+   *  Scales with the scene (a room against a street); the page has a default for entries without it. */
+  followCamera?: FollowCamera;
 };
+
+export type FollowCamera = { backM: number; upM: number };
+
+/** The camera spot of a recording without `followCamera`: a room-sized scene. */
+export const DEFAULT_FOLLOW_CAMERA: FollowCamera = { backM: 5, upM: 3 };
 
 /** The selector text of a recording, from its fields: name, then setting, download, memory and the
  *  desktop note, in brackets. */
@@ -102,6 +110,14 @@ export function parseRecordings(json: unknown): RecordingEntry[] {
     if (entry.desktopOnly !== undefined) {
       if (typeof entry.desktopOnly !== "boolean") throw new Error("recording desktopOnly must be a boolean");
       parsed.desktopOnly = entry.desktopOnly;
+    }
+    if (entry.followCamera !== undefined) {
+      const spot = entry.followCamera;
+      if (!isObject(spot) || typeof spot.backM !== "number" || typeof spot.upM !== "number" ||
+          !Number.isFinite(spot.backM) || !Number.isFinite(spot.upM) || spot.backM < 0 || spot.upM < 0) {
+        throw new Error("recording followCamera needs non-negative backM and upM");
+      }
+      parsed.followCamera = { backM: spot.backM, upM: spot.upM };
     }
     return parsed;
   });

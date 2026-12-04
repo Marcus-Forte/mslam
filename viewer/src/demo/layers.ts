@@ -11,6 +11,7 @@ import {
   PointsMaterial,
 } from "three";
 import { rainbowInto } from "../colormap";
+import type { PointSizeLimits } from "./pointSize";
 
 export type ColorMode = "height" | "intensity";
 
@@ -33,11 +34,11 @@ export class MapLayer {
   private positionAttribute = new BufferAttribute(this.positions, 3);
   private colorAttribute = new BufferAttribute(this.colors, 3, true);
 
-  constructor(size: number) {
-    this.points = new Points(
-      this.geometry,
-      new PointsMaterial({ size, vertexColors: true, sizeAttenuation: true }),
-    );
+  /** `size` is the world size (m) of a point, attenuated with distance and clamped by `limits` on screen. */
+  constructor(size: number, limits: PointSizeLimits) {
+    const material = new PointsMaterial({ size, vertexColors: true, sizeAttenuation: true });
+    limits.apply(material);
+    this.points = new Points(this.geometry, material);
     this.points.frustumCulled = false;
     this.useArrays();
   }
@@ -148,8 +149,10 @@ export class ScanLayer {
   readonly points: Points<BufferGeometry, PointsMaterial>;
   private readonly geometry = new BufferGeometry();
 
-  constructor(size: number, color: string) {
-    this.points = new Points(this.geometry, new PointsMaterial({ size, color, sizeAttenuation: true }));
+  constructor(size: number, color: string, limits: PointSizeLimits) {
+    const material = new PointsMaterial({ size, color, sizeAttenuation: true });
+    limits.apply(material);
+    this.points = new Points(this.geometry, material);
     this.points.frustumCulled = false;
   }
 

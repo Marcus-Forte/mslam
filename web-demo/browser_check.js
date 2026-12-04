@@ -9,7 +9,7 @@
 // following keeps the sensor where it was anchored. WASD moves the camera; keys typed into the dropdown
 // do not. Speeds below real time: sim time advances at the speed times wall time, and the lookahead keeps the
 // buffer and the downloads bounded. The default follow mode (Position + yaw) starts on load, with the camera
-// behind and above the sensor. No console error or warning anywhere.
+// behind and above the sensor (the spot is per recording, in recordings.json). No console error or warning anywhere.
 // Layout (phone and desktop, the first section; `CHECK=layout` runs only it, in about a minute; `CHECK=legacy` skips it): at 375x812 with
 // touch emulation the settings panel starts collapsed, Play works from the collapsed bar, expanding shows every
 // control, the stats are one line that opens on a tap, the touch hint is shown, one finger orbits and two
@@ -292,8 +292,9 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   const behind = Math.hypot(cam[0] - sensorAt[0], cam[1] - sensorAt[1]);
   check(first.follow === "position-yaw" && (await page.inputValue("#follow")) === "position-yaw",
     `default follow on load is Position + yaw (${first.follow})`);
-  check(Math.abs(behind - 3) < 0.05 && Math.abs(cam[2] - sensorAt[2] - 1.5) < 0.05,
-    `camera starts behind and above the sensor (${behind.toFixed(2)} m horizontal, ${(cam[2] - sensorAt[2]).toFixed(2)} m up)`);
+  const spot = (await (await fetch(`${base}/data/recordings.json`)).json()).find((r) => r.name === "living_room_garden").followCamera;
+  check(Math.abs(behind - spot.backM) < 0.05 && Math.abs(cam[2] - sensorAt[2] - spot.upM) < 0.05,
+    `camera starts behind and above the sensor as recordings.json says (${behind.toFixed(2)} m horizontal of ${spot.backM}, ${(cam[2] - sensorAt[2]).toFixed(2)} m up of ${spot.upM})`);
   if (shots) await page.screenshot({ path: `${shots}/browser-check-default-follow.png` });
   await page.selectOption("#speed", "4");
   await page.click("#play");
@@ -311,6 +312,8 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   check((await page.inputValue("#follow")) === "position-yaw", "reset restores the default follow in the dropdown");
   if (shots) await page.screenshot({ path: `${shots}/browser-check-stepped.png` });
 
+  const lookahead = await (await fetch(`${base}/data/living_room_garden/manifest.json`)).json();
+
   // ---- speeds below real time: sim time follows wall time times the speed; the buffer stays bounded ----
   for (const speed of ["0.25", "0.5"]) {
     await page.selectOption("#speed", speed);
@@ -327,8 +330,14 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
       `rate ${rate.toFixed(4)}, buffered ${b.buffered.toFixed(2)} s, downloaded ${(downloaded / 1e6).toFixed(2)} MB`);
     check(Math.abs(rate - Number(speed)) < 0.03 * Number(speed), `${speed}x advances sim time at ${speed} of wall time (measured ${rate.toFixed(4)})`);
     check(b.buffered < 16, `${speed}x keeps the buffer bounded (${b.buffered.toFixed(1)} s ahead of the replay)`);
-    // The 10 s lookahead needs the chunks up to about 11 s of replay: 3 of the 11 chunks (about 10 MB).
-    check(downloaded < 12e6, `${speed}x downloads only the chunks in the lookahead (${(downloaded / 1e6).toFixed(2)} MB of 36 MB)`);
+    // The worker reads chunks while the data it has ends less than LOOKAHEAD_S (10 s, slam.worker.ts) after the
+    // replay, so up to the first chunk that ends at or after sim time + 10 s. The browser reports the bytes
+    // that crossed the network: the gzip copies when the Chromium does not accept br (the dev container's
+    // does not), the brotli ones otherwise. The limit is the larger of the two per chunk, from the manifest.
+    const needed = lookahead.chunks.findIndex((c) => c.last_s >= b.simS + 10) + 1;
+    const limit = lookahead.chunks.slice(0, needed).reduce((sum, c) => sum + Math.max(c.gz_bytes || 0, c.br_bytes || 0, 0), 0);
+    check(needed > 0 && needed < lookahead.chunks.length && downloaded <= limit * 1.01,
+      `${speed}x downloads only the chunks in the lookahead (${(downloaded / 1e6).toFixed(2)} MB; ${needed} of ${lookahead.chunks.length} chunks need at most ${(limit / 1e6).toFixed(2)} MB)`);
     await page.click("#reset");
     await page.waitForTimeout(200);
   }

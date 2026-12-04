@@ -27,6 +27,7 @@ import {
 } from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { EdlPass } from "../EdlPass";
+import { MAP_POINT_PX, PointSizeLimits, SCAN_POINT_PX } from "./pointSize";
 import { MapLayer, ScanLayer, TrailLayer, type ColorMode } from "./layers";
 import {
   DEFAULT_FOLLOW, eulerToQuat, FOLLOW_MODES, FollowView, followCameraSpot, type FollowMode, type Transform,
@@ -36,7 +37,7 @@ import {
   type PanelPreference,
 } from "./ui";
 import {
-  parseRecordings, parseSpeed, recordingLabel, type Frame, type Manifest, type RecordingEntry,
+  DEFAULT_FOLLOW_CAMERA, parseRecordings, parseSpeed, recordingLabel, type Frame, type Manifest, type RecordingEntry,
   type WorkerCommand, type WorkerEvent,
 } from "./protocol";
 
@@ -51,9 +52,6 @@ const GRID_LINES = 0x2b323d;
 const SHIFT_SPEED_FACTOR = 4;
 /** Frames longer than this (a background tab, a stall) do not teleport the camera. */
 const MAX_FRAME_S = 0.1;
-/** Where a followed view starts: the camera this far behind (horizontally) and above the sensor, in m. */
-const FOLLOW_CAMERA_BACK_M = 3;
-const FOLLOW_CAMERA_UP_M = 1.5;
 
 const UP = new Vector3(0, 0, 1);
 /** localStorage key of the panel state the user chose. */
@@ -123,9 +121,12 @@ class DemoApp {
   private readonly renderer: WebGLRenderer;
   private readonly controls: OrbitControls;
   private readonly edl: EdlPass;
-  private readonly map = new MapLayer(BASE_POINT_SIZE);
+  /** On-screen size bounds of the map and scan points (CSS px, scaled by the pixel ratio in resize). */
+  private readonly mapPointLimits = new PointSizeLimits(MAP_POINT_PX);
+  private readonly scanPointLimits = new PointSizeLimits(SCAN_POINT_PX);
+  private readonly map = new MapLayer(BASE_POINT_SIZE, this.mapPointLimits);
   private readonly trail = new TrailLayer();
-  private readonly scanLayer = new ScanLayer(SCAN_POINT_SIZE, "#e63946");
+  private readonly scanLayer = new ScanLayer(SCAN_POINT_SIZE, "#e63946", this.scanPointLimits);
   private readonly axes = new AxesHelper(0.5);
   private readonly follow = new FollowView();
   private readonly worker: Worker;
@@ -462,7 +463,9 @@ class DemoApp {
    * (the first pose after load, reset or a new recording), so a mode change never moves the camera.
    */
   private placeCameraBehind(sensor: Transform): void {
-    const spot = followCameraSpot(sensor, FOLLOW_CAMERA_BACK_M, FOLLOW_CAMERA_UP_M);
+    // Behind and above enough to see the room round the sensor; the recording says how far (recordings.json).
+    const { backM, upM } = this.recording?.followCamera ?? DEFAULT_FOLLOW_CAMERA;
+    const spot = followCameraSpot(sensor, backM, upM);
     this.camera.position.set(spot.camera[0], spot.camera[1], spot.camera[2]);
     this.controls.target.set(spot.target[0], spot.target[1], spot.target[2]);
   }
@@ -567,6 +570,8 @@ class DemoApp {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
     const dpr = this.renderer.getPixelRatio();
+    this.mapPointLimits.setPixelRatio(dpr);
+    this.scanPointLimits.setPixelRatio(dpr);
     this.edl.resize(Math.floor(width * dpr), Math.floor(height * dpr));
     this.requestRender();
   }

@@ -60,7 +60,9 @@ next selection starts a new module) rather than stopping silently.
 - **Controls:** Play / Pause, Step (one scan), Reset, speed 0.25x / 0.5x / 1x real time / 2x / 4x / Max, the
   recording selector, Follow (Off, Position, Position + yaw, Full pose), "Sensor axes", "EDL shading", colour
   by height or intensity. A new start (page load, Reset, another recording) selects Position + yaw; the
-  camera then starts 3 m behind and 1.5 m above the sensor, looking at it.
+  camera then starts behind and above the sensor, looking at it: 5 m back and 3 m up for `living_room_garden`,
+  9 m and 5 m for `neighboorhood` (`followCamera` of the entry in `data/recordings.json`, set in the table of
+  `build_site.sh`; 5 and 3 for an entry without one).
 - **Settings panel:** the toggle in its header (a chevron, "Settings" when collapsed; `aria-expanded`,
   `aria-controls`, works with Enter and Space) collapses it to a bar with the short title "MSLAM", Play, Pause
   and the toggle, so a phone can start and stop without opening it. It starts collapsed on a small screen
@@ -98,6 +100,11 @@ next selection starts a new module) rather than stopping silently.
   of data buffered ahead of the replay, map points. On a small screen it is one line (`scan 208/5954 · 9.9 s
   · 17 ms`) that a tap opens into the full list. The status chip and the stats share one strip at the bottom
   (stacked on a narrow screen, wrapping when they do not fit side by side), so they cannot overlap.
+- **Point size:** points keep three's size attenuation (nearer is bigger) but the rendered size is clamped in
+  screen space to 1.25 to 3.5 CSS px for the map and 2 to 5 CSS px for the red scan, times the renderer's pixel
+  ratio (`viewer/src/demo/pointSize.ts`, injected after the attenuation in the points vertex shader), so the
+  map reads as a fine cloud at every distance on every screen. Without it a followed camera, a few metres
+  from the floor, drew points 20 to 40 px wide.
 - **Colours:** the map is coloured by height (fixed scale -0.5 to 2.5 m) or intensity (0 to 255);
   the last scan is red; the dark line is the sensor path.
 - **Timing:** at 1x the replay takes the recording's duration. At Max, `living_room_garden` takes about

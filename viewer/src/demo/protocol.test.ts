@@ -69,6 +69,17 @@ describe("parseRecordings and recordingLabel", () => {
     expect(recordingLabel(entry)).toBe("x (~1.2 GB memory)");
   });
 
+  it("reads the optional camera spot of a followed start", () => {
+    const [entry, plain] = parseRecordings([
+      { name: "x", config: "c", flySpeed: 1, followCamera: { backM: 8, upM: 5 } },
+      { name: "y", config: "c", flySpeed: 1 },
+    ]);
+    expect(entry.followCamera).toEqual({ backM: 8, upM: 5 });
+    expect(plain.followCamera).toBeUndefined();
+    expect(() => parseRecordings([{ name: "x", config: "c", flySpeed: 1, followCamera: { backM: -1, upM: 2 } }])).toThrow();
+    expect(() => parseRecordings([{ name: "x", config: "c", flySpeed: 1, followCamera: { backM: 1 } }])).toThrow();
+  });
+
   it("rejects malformed entries", () => {
     expect(() => parseRecordings({})).toThrow();
     expect(() => parseRecordings([{ name: "x", config: "c", flySpeed: 0 }])).toThrow();

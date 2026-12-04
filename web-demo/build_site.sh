@@ -23,10 +23,11 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 work="${MSLAM_WORK_DIR:-$(cd "$repo/../.." && pwd)/tmp}"
 # The recordings, in the order of the selector (the first one is the default). Fields:
 #   name | configuration (the repository's file; the browser runs num_threads 1) | fly speed m/s |
-#   setting | measured peak SLAM memory in MB (empty: not measured) | desktop only (1/0)
+#   setting | measured peak SLAM memory in MB (empty: not measured) | desktop only (1/0) |
+#   where a followed start puts the camera: metres behind the sensor | metres above it
 recordings=(
-  "living_room_garden|test/integration/mslam.jsonc|3|indoor|52|0"
-  "neighboorhood|test/integration/mslam_neighborhood.jsonc|12|outdoor, 214 m walk|919|1"
+  "living_room_garden|test/integration/mslam.jsonc|3|indoor|52|0|5|3"
+  "neighboorhood|test/integration/mslam_neighborhood.jsonc|12|outdoor, 214 m walk|919|1|9|5"
 )
 native_image="mdnf1992/cpp-dev"
 emsdk_image="emscripten/emsdk:7.0.1@sha256:73aece2e0ab748487945ad117b79fc4d277e9f656e54fc800a9b1a0a6562715b"
@@ -93,19 +94,19 @@ empty=$(find "$data" \( -name '*.br' -o -name '*.gz' \) -size 0 | wc -l | tr -d 
 [ "$empty" -eq 0 ] || { echo "$empty empty compressed copies in $data: delete them and rerun wasm/precompress.sh" >&2; exit 1; }
 
 for entry in "${recordings[@]}"; do
-  IFS='|' read -r recording config _ _ _ _ <<<"$entry"
+  IFS='|' read -r recording config _ <<<"$entry"
   [ -f "$data/$recording/manifest.json" ] || continue
   cp -R "$data/$recording" "$out/data/$recording"
   sed 's/"num_threads": [0-9]*/"num_threads": 1/' "$repo/$config" > "$out/config/$recording.jsonc"
 done
 # The table, as lines the python step reads (a line per recording, fields separated by tabs).
-table="$(for entry in "${recordings[@]}"; do IFS='|' read -r n _ f s m d <<<"$entry"; printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$f" "$s" "$m" "$d"; done)"
+table="$(for entry in "${recordings[@]}"; do IFS='|' read -r n _ f s m d b u <<<"$entry"; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$f" "$s" "$m" "$d" "$b" "$u"; done)"
 python3 -I - "$out/data" "$table" <<'PY'
 import json, os, sys
 root, table = sys.argv[1], sys.argv[2]
 entries = []
 for line in table.splitlines():
-    name, fly, setting, memory, desktop = line.split("\t")
+    name, fly, setting, memory, desktop, back, up = line.split("\t")
     manifest_path = os.path.join(root, name, "manifest.json")
     if not os.path.isfile(manifest_path):
         continue
@@ -120,6 +121,7 @@ for line in table.splitlines():
         "setting": setting,
         "downloadMB": round(download / 1e6),
         "desktopOnly": desktop == "1",
+        "followCamera": {"backM": float(back), "upM": float(up)},
     }
     if memory:
         entry["memoryMB"] = int(memory)

@@ -1,9 +1,10 @@
 #pragma once
 
-// Feeds recorded records to SlamPipeline in recording order, with the same calls as the live loop
-// and test/bench_slam.cc: IMU samples are pushed as they come, and each scan waits in a queue until
-// the IMU stream covers its end (or the recording ends). Shared by the native replay, the node replay
-// and the browser API, so they cannot drift apart.
+// Feeds recorded records to SlamPipeline in recording order, with the same
+// calls as the live loop and test/bench_slam.cc: IMU samples are pushed as they
+// come, and each scan waits in a queue until the IMU stream covers its end (or
+// the recording ends). Shared by the native replay, the node replay and the
+// browser API, so they cannot drift apart.
 
 #include "FlatRecording.hh"
 
@@ -23,23 +24,29 @@
 
 namespace mslam::replay {
 
-/// What one processed scan produced: the pose after it and what the SLAM spent on it.
+/// What one processed scan produced: the pose after it and what the SLAM spent
+/// on it.
 struct ScanResult {
   std::uint64_t timestamp_ns = 0;
-  std::array<double, 6> pose{}; ///< x y z roll pitch yaw: the published pose (map frame with pose graph)
+  std::array<double, 6> pose{}; ///< x y z roll pitch yaw: the published pose
+                                ///< (map frame with pose graph)
   double slam_ms = 0.0;
 };
 
-/// Keeps what the pipeline publishes for the caller, which reads it and clears it. Single-threaded.
+/// Keeps what the pipeline publishes for the caller, which reads it and clears
+/// it. Single-threaded.
 class CollectingOutput final : public ISlamOutput {
 public:
   void updatePose(const Pose3D &) override {}
-  /// The back end moved the map: the caller drops what it shows and takes the re-sent map.
+  /// The back end moved the map: the caller drops what it shows and takes the
+  /// re-sent map.
   void clearMap() override {
     map_.clear();
     cleared_ = true;
   }
-  void updateTransformedScan(PointCloud scan) override { scan_ = std::move(scan); }
+  void updateTransformedScan(PointCloud scan) override {
+    scan_ = std::move(scan);
+  }
   using ISlamOutput::updateMapIncrement;
   void updateMapIncrement(PointCloud increment) override {
     map_.insert(map_.end(), increment.begin(), increment.end());
@@ -55,7 +62,8 @@ public:
   void clearMapIncrements() { map_.clear(); }
   /// The last scan, in the map frame.
   const PointCloud &scan() const noexcept { return scan_; }
-  /// True once the map was cleared (clearMap() or reset()) since the last clearFlags().
+  /// True once the map was cleared (clearMap() or reset()) since the last
+  /// clearFlags().
   bool cleared() const noexcept { return cleared_; }
   void clearFlags() noexcept { cleared_ = false; }
 
@@ -71,9 +79,11 @@ public:
   Replayer(const Replayer &) = delete;
   Replayer &operator=(const Replayer &) = delete;
 
-  /// The next record of the recording. Processes every scan the IMU stream now covers.
+  /// The next record of the recording. Processes every scan the IMU stream now
+  /// covers.
   void push(flat::Record &&record);
-  /// End of the recording: processes the scans still waiting, then closes the pipeline.
+  /// End of the recording: processes the scans still waiting, then closes the
+  /// pipeline.
   void finish();
 
   /// Scans processed so far.
@@ -82,7 +92,8 @@ public:
   const std::vector<ScanResult> &results() const noexcept { return results_; }
   void clearResults() { results_.clear(); }
 
-  /// The pose the output gets now (map frame once a loop closed): x y z roll pitch yaw.
+  /// The pose the output gets now (map frame once a loop closed): x y z roll
+  /// pitch yaw.
   std::array<double, 6> publishedPose() const;
   /// The odometry pose: Slam::getPose(), before any loop correction.
   std::array<double, 6> odometryPose() const;

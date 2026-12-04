@@ -1,8 +1,9 @@
-// Browser API of the replay (WebSession.hh), called from a Web Worker (viewer/src/demo). Plain C
-// functions, so the JavaScript side needs no embind. Times are seconds since the first record of the
-// recording. A failing call returns -1 (or 0 for the non-counting ones) and mslam_error() holds the
-// message. Output arrays are read through the module heap and stay valid until the next call that
-// writes them; read them, then mslam_clear_outputs().
+// Browser API of the replay (WebSession.hh), called from a Web Worker
+// (viewer/src/demo). Plain C functions, so the JavaScript side needs no embind.
+// Times are seconds since the first record of the recording. A failing call
+// returns -1 (or 0 for the non-counting ones) and mslam_error() holds the
+// message. Output arrays are read through the module heap and stay valid until
+// the next call that writes them; read them, then mslam_clear_outputs().
 
 #include "WebSession.hh"
 
@@ -55,7 +56,8 @@ void buildRows() {
 
 extern "C" {
 
-/// Starts a session with the configuration file at `config_path` (in the module file system).
+/// Starts a session with the configuration file at `config_path` (in the module
+/// file system).
 int mslam_init(const char *config_path) {
   return guarded(-1, [&] {
     g_session.reset();
@@ -82,8 +84,9 @@ void mslam_end_input() {
   }
 }
 
-/// Processes the records up to `until_s` seconds (a huge value means no limit), stopping after
-/// `max_scans` scans (0 = no limit). Returns the scans processed, or -1.
+/// Processes the records up to `until_s` seconds (a huge value means no limit),
+/// stopping after `max_scans` scans (0 = no limit). Returns the scans
+/// processed, or -1.
 int mslam_advance(double until_s, std::uint32_t max_scans) {
   return guarded(-1, [&] {
     return static_cast<int>(session().advance(until_s, max_scans));
@@ -93,29 +96,38 @@ int mslam_advance(double until_s, std::uint32_t max_scans) {
 int mslam_finished() { return g_session && g_session->finished() ? 1 : 0; }
 
 std::uint32_t mslam_scans() {
-  return g_session ? static_cast<std::uint32_t>(g_session->replayer().scans()) : 0U;
+  return g_session ? static_cast<std::uint32_t>(g_session->replayer().scans())
+                   : 0U;
 }
 
-/// Map points (msensor Point3I: x y z intensity, 4 floats) gained since the last mslam_clear_outputs().
+/// Map points (msensor Point3I: x y z intensity, 4 floats) gained since the
+/// last mslam_clear_outputs().
 std::uint32_t mslam_map_count() {
-  return g_session ? static_cast<std::uint32_t>(g_session->replayer().output().mapIncrements().size())
+  return g_session ? static_cast<std::uint32_t>(
+                         g_session->replayer().output().mapIncrements().size())
                    : 0U;
 }
 const void *mslam_map_ptr() {
-  return g_session ? g_session->replayer().output().mapIncrements().data() : nullptr;
+  return g_session ? g_session->replayer().output().mapIncrements().data()
+                   : nullptr;
 }
 
 /// The last processed scan in the map frame (4 floats per point).
 std::uint32_t mslam_scan_count() {
-  return g_session ? static_cast<std::uint32_t>(g_session->replayer().output().scan().size()) : 0U;
+  return g_session ? static_cast<std::uint32_t>(
+                         g_session->replayer().output().scan().size())
+                   : 0U;
 }
 const void *mslam_scan_ptr() {
   return g_session ? g_session->replayer().output().scan().data() : nullptr;
 }
 
-/// Scans processed since the last mslam_clear_outputs(): one row of 8 doubles each (see buildRows).
+/// Scans processed since the last mslam_clear_outputs(): one row of 8 doubles
+/// each (see buildRows).
 std::uint32_t mslam_result_count() {
-  return g_session ? static_cast<std::uint32_t>(g_session->replayer().results().size()) : 0U;
+  return g_session ? static_cast<std::uint32_t>(
+                         g_session->replayer().results().size())
+                   : 0U;
 }
 const double *mslam_result_ptr() {
   if (!g_session) {
@@ -125,8 +137,9 @@ const double *mslam_result_ptr() {
   return g_rows.data();
 }
 
-/// 1 when the map was cleared (pose graph: a loop correction) since the last mslam_clear_outputs():
-/// the caller drops its displayed map, then takes the increments that follow.
+/// 1 when the map was cleared (pose graph: a loop correction) since the last
+/// mslam_clear_outputs(): the caller drops its displayed map, then takes the
+/// increments that follow.
 int mslam_map_cleared() {
   return g_session && g_session->replayer().output().cleared() ? 1 : 0;
 }
@@ -139,7 +152,8 @@ void mslam_clear_outputs() {
   }
 }
 
-/// Published pose after the last advance (map frame once a loop closed): x y z roll pitch yaw.
+/// Published pose after the last advance (map frame once a loop closed): x y z
+/// roll pitch yaw.
 const double *mslam_pose_ptr() {
   static std::array<double, 6> pose{};
   if (g_session) {

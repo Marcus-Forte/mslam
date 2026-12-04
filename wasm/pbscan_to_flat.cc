@@ -1,5 +1,6 @@
-// Converts a msensor .pbscan recording to the flat format of FlatRecording.hh, so that the
-// WebAssembly replay (wasm/replay.cc) needs no protobuf. Native only: it links the protobuf reader.
+// Converts a msensor .pbscan recording to the flat format of FlatRecording.hh,
+// so that the WebAssembly replay (wasm/replay.cc) needs no protobuf. Native
+// only: it links the protobuf reader.
 //
 //   pbscan_to_flat recording.pbscan out.flat
 
@@ -60,6 +61,7 @@ int main(int argc, char **argv) {
     std::fclose(out);
     return 1;
   }
-  std::printf("%s: %zu imu samples, %zu scans, %zu points\n", argv[2], imus, scans, points);
+  std::printf("%s: %zu imu samples, %zu scans, %zu points\n", argv[2], imus,
+              scans, points);
   return 0;
 }

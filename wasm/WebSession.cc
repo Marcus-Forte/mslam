@@ -14,7 +14,9 @@ namespace {
 
 constexpr std::uint64_t kNoLimit = std::numeric_limits<std::uint64_t>::max();
 
-std::uint64_t timestampOfRecord(const flat::Record &record) { return flat::timestampOf(record); }
+std::uint64_t timestampOfRecord(const flat::Record &record) {
+  return flat::timestampOf(record);
+}
 
 } // namespace
 
@@ -34,7 +36,8 @@ double WebSession::secondsOf(std::uint64_t timestamp_ns) const noexcept {
   if (!base_ns_) {
     return 0.0;
   }
-  const std::uint64_t relative = timestamp_ns >= *base_ns_ ? timestamp_ns - *base_ns_ : 0;
+  const std::uint64_t relative =
+      timestamp_ns >= *base_ns_ ? timestamp_ns - *base_ns_ : 0;
   return static_cast<double>(relative) * 1e-9;
 }
 

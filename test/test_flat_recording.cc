@@ -1,4 +1,5 @@
-// Round trip and error handling of the flat recording format (wasm/FlatRecording.hh).
+// Round trip and error handling of the flat recording format
+// (wasm/FlatRecording.hh).
 
 #include "../wasm/FlatRecording.hh"
 
@@ -19,7 +20,8 @@ FilePtr fileWith(const std::vector<std::uint8_t> &bytes) {
   FilePtr file(std::tmpfile(), &std::fclose);
   EXPECT_NE(file, nullptr);
   if (!bytes.empty()) {
-    EXPECT_EQ(std::fwrite(bytes.data(), 1, bytes.size(), file.get()), bytes.size());
+    EXPECT_EQ(std::fwrite(bytes.data(), 1, bytes.size(), file.get()),
+              bytes.size());
   }
   std::rewind(file.get());
   return file;
@@ -94,7 +96,8 @@ TEST(FlatRecording, HeaderOnlyIsAnEmptyRecording) {
 }
 
 TEST(FlatRecording, BadMagicIsRejected) {
-  const auto file = fileWith({'N', 'O', 'P', 'E', 'N', 'O', 'P', 'E', 1, 0, 0, 0});
+  const auto file =
+      fileWith({'N', 'O', 'P', 'E', 'N', 'O', 'P', 'E', 1, 0, 0, 0});
   EXPECT_THROW({ mslam::flat::Reader reader(file.get()); }, std::runtime_error);
 }
 

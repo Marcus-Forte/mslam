@@ -1,6 +1,7 @@
-// The replay session that the browser drives (wasm/WebSession.hh): time-gated advance, step,
-// flush at the end, and a corrupt chunk. Uses the integration configuration and a small synthetic
-// recording (a wall in front of a static sensor), so the test is fast and needs no data files.
+// The replay session that the browser drives (wasm/WebSession.hh): time-gated
+// advance, step, flush at the end, and a corrupt chunk. Uses the integration
+// configuration and a small synthetic recording (a wall in front of a static
+// sensor), so the test is fast and needs no data files.
 
 #include "WebSession.hh"
 
@@ -15,7 +16,8 @@
 
 namespace {
 
-constexpr std::uint64_t kStartNs = 1791122987742198740ULL; // the recordings' clock magnitude
+constexpr std::uint64_t kStartNs =
+    1791122987742198740ULL; // the recordings' clock magnitude
 
 /// One record of the synthetic recording, in time order.
 struct Event {
@@ -31,8 +33,9 @@ std::vector<Event> recordingEvents() {
   for (int i = 1; i <= 15; ++i) { // scans at 10 Hz, the last one at 1.5 s
     events.push_back({i * 0.1, true});
   }
-  std::stable_sort(events.begin(), events.end(),
-                   [](const Event &a, const Event &b) { return a.time_s < b.time_s; });
+  std::stable_sort(
+      events.begin(), events.end(),
+      [](const Event &a, const Event &b) { return a.time_s < b.time_s; });
   return events;
 }
 
@@ -41,16 +44,19 @@ std::vector<std::uint8_t> chunkOf(const std::vector<Event> &events) {
   mslam::chunk::appendChunkHeader(bytes);
   mslam::chunk::QuantStats stats;
   for (const auto &event : events) {
-    const auto timestamp = kStartNs + static_cast<std::uint64_t>(std::llround(event.time_s * 1e9));
+    const auto timestamp =
+        kStartNs + static_cast<std::uint64_t>(std::llround(event.time_s * 1e9));
     if (event.is_scan) {
       msensor::Scan3DI scan;
       scan.header = {timestamp, 0};
       for (int k = 0; k < 400; ++k) {
         const double angle = 0.02 * k;
         scan.points.push_back({5.0F, static_cast<float>(4.0 * std::sin(angle)),
-                               static_cast<float>(2.0 * std::cos(angle)), 100.0F});
+                               static_cast<float>(2.0 * std::cos(angle)),
+                               100.0F});
       }
-      mslam::chunk::appendQuantizedScan(bytes, scan, mslam::chunk::kDefaultPointUnitUm, stats);
+      mslam::chunk::appendQuantizedScan(
+          bytes, scan, mslam::chunk::kDefaultPointUnitUm, stats);
     } else {
       msensor::IMUData imu{};
       imu.header = {timestamp, 0};
@@ -61,7 +67,9 @@ std::vector<std::uint8_t> chunkOf(const std::vector<Event> &events) {
   return bytes;
 }
 
-std::string configPath() { return std::string(MSLAM_SOURCE_DIR) + "/test/integration/mslam.jsonc"; }
+std::string configPath() {
+  return std::string(MSLAM_SOURCE_DIR) + "/test/integration/mslam.jsonc";
+}
 
 std::size_t scanCount(const std::vector<Event> &events) {
   std::size_t count = 0;
@@ -75,7 +83,8 @@ std::size_t scanCount(const std::vector<Event> &events) {
 
 TEST(WebSession, AdvanceIsGatedByTimeAndFlushesAtTheEnd) {
   const auto events = recordingEvents();
-  // Two chunks, split at 0.75 s: the session must not need the second one for the first part.
+  // Two chunks, split at 0.75 s: the session must not need the second one for
+  // the first part.
   std::vector<Event> first;
   std::vector<Event> second;
   for (const auto &event : events) {
@@ -120,5 +129,6 @@ TEST(WebSession, CorruptChunkIsReportedNotSkipped) {
 }
 
 TEST(WebSession, MissingConfigThrows) {
-  EXPECT_THROW(mslam::replay::WebSession("/nonexistent/config.jsonc"), std::exception);
+  EXPECT_THROW(mslam::replay::WebSession("/nonexistent/config.jsonc"),
+               std::exception);
 }

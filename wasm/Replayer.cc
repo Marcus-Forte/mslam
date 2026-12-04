@@ -7,19 +7,19 @@ namespace mslam::replay {
 namespace {
 
 std::shared_ptr<VoxelHashMap> makeMap(const SlamConfiguration &config) {
-  auto map = std::make_shared<VoxelHashMap>(config.map_parameters.resolution,
-                                            config.map_parameters.max_points_per_voxel);
+  auto map = std::make_shared<VoxelHashMap>(
+      config.map_parameters.resolution,
+      config.map_parameters.max_points_per_voxel);
   map->setNumAdjacentVoxelSearch(config.map_parameters.search_radius);
   return map;
 }
 
 } // namespace
 
-Replayer::Replayer(SlamConfiguration config, std::shared_ptr<spdlog::logger> logger)
-    : config_(std::move(config)),
-      logger_(std::move(logger)),
-      map_(makeMap(config_)),
-      slam_(logger_, config_, map_),
+Replayer::Replayer(SlamConfiguration config,
+                   std::shared_ptr<spdlog::logger> logger)
+    : config_(std::move(config)), logger_(std::move(logger)),
+      map_(makeMap(config_)), slam_(logger_, config_, map_),
       pipeline_(slam_, config_, logger_, output_) {}
 
 void Replayer::push(flat::Record &&record) {
@@ -39,7 +39,8 @@ void Replayer::finish() {
 }
 
 void Replayer::drain(bool flush) {
-  while (!pending_.empty() && (flush || pipeline_.imuCovers(pending_.front()))) {
+  while (!pending_.empty() &&
+         (flush || pipeline_.imuCovers(pending_.front()))) {
     processFront();
   }
 }
@@ -66,7 +67,8 @@ void Replayer::processFront() {
   using Clock = std::chrono::steady_clock;
   const auto start = Clock::now();
   pipeline_.processSyncedScan(pending_.front());
-  const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - start);
+  const auto elapsed =
+      std::chrono::duration<double, std::milli>(Clock::now() - start);
 
   ScanResult result;
   result.timestamp_ns = pending_.front().header.timestamp;

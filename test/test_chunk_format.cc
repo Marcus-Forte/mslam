@@ -1,4 +1,5 @@
-// Quantized chunks (wasm/ChunkFormat.hh): what survives the round trip and what is rejected.
+// Quantized chunks (wasm/ChunkFormat.hh): what survives the round trip and what
+// is rejected.
 
 #include "ChunkFormat.hh"
 
@@ -15,8 +16,8 @@ msensor::Scan3DI sampleScan() {
   msensor::Scan3DI scan;
   scan.header = {1'000'000'000ULL, 3};
   scan.points = {
-      {0.0F, 0.0F, 0.0F, 0.0F},          // a miss stays a miss
-      {12.345F, -3.217F, 0.5F, 50.0F},   // ordinary return
+      {0.0F, 0.0F, 0.0F, 0.0F},        // a miss stays a miss
+      {12.345F, -3.217F, 0.5F, 50.0F}, // ordinary return
       {-20.001F, 7.9996F, -1.2344F, 255.0F},
       {0.0F, 0.0F, 0.0F, 0.0F},
   };
@@ -30,7 +31,8 @@ TEST(ChunkFormat, RoundTripQuantizesToTheUnitAndKeepsMissesAndIntensity) {
   std::vector<std::uint8_t> bytes;
   mslam::chunk::appendChunkHeader(bytes);
   mslam::chunk::QuantStats stats;
-  mslam::chunk::appendQuantizedScan(bytes, scan, mslam::chunk::kDefaultPointUnitUm, stats);
+  mslam::chunk::appendQuantizedScan(bytes, scan,
+                                    mslam::chunk::kDefaultPointUnitUm, stats);
 
   mslam::chunk::ChunkReader reader(bytes);
   EXPECT_EQ(reader.pointUnitUm(), 2000U);
@@ -63,11 +65,14 @@ TEST(ChunkFormat, RoundTripQuantizesToTheUnitAndKeepsMissesAndIntensity) {
 
 TEST(ChunkFormat, PointsBeyondTheInt16RangeAreWrittenAsMisses) {
   msensor::Scan3DI scan;
-  scan.points = {{70.0F, 0.0F, 0.0F, 10.0F}, {1.0F, 2.0F, 3.0F, 20.0F}}; // Mid360 range, beyond 65.5 m at 2 mm
+  scan.points = {
+      {70.0F, 0.0F, 0.0F, 10.0F},
+      {1.0F, 2.0F, 3.0F, 20.0F}}; // Mid360 range, beyond 65.5 m at 2 mm
   std::vector<std::uint8_t> bytes;
   mslam::chunk::appendChunkHeader(bytes);
   mslam::chunk::QuantStats stats;
-  mslam::chunk::appendQuantizedScan(bytes, scan, mslam::chunk::kDefaultPointUnitUm, stats);
+  mslam::chunk::appendQuantizedScan(bytes, scan,
+                                    mslam::chunk::kDefaultPointUnitUm, stats);
   EXPECT_EQ(stats.clamped, 1U);
   EXPECT_EQ(stats.points, 2U);
 
@@ -90,7 +95,8 @@ TEST(ChunkFormat, IntensityOutsideAByteIsRoundedAndCounted) {
   std::vector<std::uint8_t> bytes;
   mslam::chunk::appendChunkHeader(bytes);
   mslam::chunk::QuantStats stats;
-  mslam::chunk::appendQuantizedScan(bytes, scan, mslam::chunk::kDefaultPointUnitUm, stats);
+  mslam::chunk::appendQuantizedScan(bytes, scan,
+                                    mslam::chunk::kDefaultPointUnitUm, stats);
   EXPECT_EQ(stats.intensity_changed, 2U);
 
   mslam::chunk::ChunkReader reader(bytes);
@@ -118,12 +124,14 @@ TEST(ChunkFormat, ImuSamplesAreExact) {
 }
 
 TEST(ChunkFormat, RejectsBadHeaderAndTruncation) {
-  EXPECT_THROW(mslam::chunk::ChunkReader(std::vector<std::uint8_t>(16, 0)), std::runtime_error);
+  EXPECT_THROW(mslam::chunk::ChunkReader(std::vector<std::uint8_t>(16, 0)),
+               std::runtime_error);
 
   std::vector<std::uint8_t> bytes;
   mslam::chunk::appendChunkHeader(bytes);
   mslam::chunk::QuantStats stats;
-  mslam::chunk::appendQuantizedScan(bytes, sampleScan(), mslam::chunk::kDefaultPointUnitUm, stats);
+  mslam::chunk::appendQuantizedScan(bytes, sampleScan(),
+                                    mslam::chunk::kDefaultPointUnitUm, stats);
   bytes.resize(bytes.size() - 3);
   mslam::chunk::ChunkReader reader(bytes);
   mslam::flat::Record record;

@@ -1,22 +1,27 @@
 #pragma once
 
-// Chunked, quantized form of a msensor recording, for streaming into the browser. A chunk is
-// self-contained (its own header, timestamps absolute) and holds the records of about five seconds
-// of the recording, in recording order, so IMU samples and scans interleave as in the .pbscan.
+// Chunked, quantized form of a msensor recording, for streaming into the
+// browser. A chunk is self-contained (its own header, timestamps absolute) and
+// holds the records of about five seconds of the recording, in recording order,
+// so IMU samples and scans interleave as in the .pbscan.
 //
-//   chunk  := magic[8] "MSCHUNK1", uint32 version (1), uint32 point_unit_um, record*
-//   record := uint8 kind (1 IMU, 2 scan), payload
-//   imu    := uint64 timestamp_ns, uint32 sequence, float ax ay az gx gy gz   (as FlatRecording.hh)
-//   scan   := uint64 timestamp_ns, uint32 sequence, uint32 count,
-//             count x int16 x, count x int16 y, count x int16 z, count x uint8 intensity
+//   chunk  := magic[8] "MSCHUNK1", uint32 version (1), uint32 point_unit_um,
+//   record* record := uint8 kind (1 IMU, 2 scan), payload imu    := uint64
+//   timestamp_ns, uint32 sequence, float ax ay az gx gy gz   (as
+//   FlatRecording.hh) scan   := uint64 timestamp_ns, uint32 sequence, uint32
+//   count,
+//             count x int16 x, count x int16 y, count x int16 z, count x uint8
+//             intensity
 //
-// A point coordinate is stored as an integer multiple of point_unit_um (2 mm by default: int16 covers
-// +-65.5 m, the Mid360 range is 70 m) and decodes to q * unit. A quantized zero decodes to exactly
-// 0.0f, so a miss (0,0,0) stays a miss. The intensity of the recordings is an integer 0..255, so it is
-// stored exactly; other values are rounded and clamped, and counted in QuantStats. A point with a
-// coordinate beyond the int16 range is written as a miss (all zero, intensity 0) and counted: clamping
-// it to the range edge would put it at a wrong place, and a miss is dropped by the range filter like
-// the sensor's own misses.
+// A point coordinate is stored as an integer multiple of point_unit_um (2 mm by
+// default: int16 covers
+// +-65.5 m, the Mid360 range is 70 m) and decodes to q * unit. A quantized zero
+// decodes to exactly 0.0f, so a miss (0,0,0) stays a miss. The intensity of the
+// recordings is an integer 0..255, so it is stored exactly; other values are
+// rounded and clamped, and counted in QuantStats. A point with a coordinate
+// beyond the int16 range is written as a miss (all zero, intensity 0) and
+// counted: clamping it to the range edge would put it at a wrong place, and a
+// miss is dropped by the range filter like the sensor's own misses.
 
 #include "FlatRecording.hh"
 
@@ -31,16 +36,18 @@
 
 namespace mslam::chunk {
 
-inline constexpr std::array<char, 8> kMagic{'M', 'S', 'C', 'H', 'U', 'N', 'K', '1'};
+inline constexpr std::array<char, 8> kMagic{'M', 'S', 'C', 'H',
+                                            'U', 'N', 'K', '1'};
 inline constexpr std::uint32_t kVersion = 1;
 inline constexpr std::uint32_t kDefaultPointUnitUm = 2000;
 
 /// What the quantization did to the points of the scans written so far.
 struct QuantStats {
   std::uint64_t points = 0;
-  std::uint64_t clamped = 0;           ///< points with a coordinate outside the int16 range, written as misses
+  std::uint64_t clamped = 0; ///< points with a coordinate outside the int16
+                             ///< range, written as misses
   std::uint64_t intensity_changed = 0; ///< intensities not an integer in 0..255
-  double max_error_m = 0.0;            ///< largest |original - decoded| over coordinates
+  double max_error_m = 0.0; ///< largest |original - decoded| over coordinates
 };
 
 namespace detail {
@@ -51,28 +58,33 @@ template <typename T> void put(std::vector<std::uint8_t> &out, T value) {
   std::memcpy(out.data() + old_size, &value, sizeof(T));
 }
 
-/// The unit a decoder multiplies a quantized coordinate by. Same expression in writer and reader.
+/// The unit a decoder multiplies a quantized coordinate by. Same expression in
+/// writer and reader.
 inline float unitMetres(std::uint32_t point_unit_um) {
   return static_cast<float>(point_unit_um) * 1e-6F;
 }
 
 } // namespace detail
 
-inline void appendChunkHeader(std::vector<std::uint8_t> &out,
-                              std::uint32_t point_unit_um = kDefaultPointUnitUm) {
+inline void
+appendChunkHeader(std::vector<std::uint8_t> &out,
+                  std::uint32_t point_unit_um = kDefaultPointUnitUm) {
   out.insert(out.end(), kMagic.begin(), kMagic.end());
   detail::put<std::uint32_t>(out, kVersion);
   detail::put<std::uint32_t>(out, point_unit_um);
 }
 
 /// IMU samples are not quantized: they are already float and small.
-inline void appendImu(std::vector<std::uint8_t> &out, const msensor::IMUData &imu) {
+inline void appendImu(std::vector<std::uint8_t> &out,
+                      const msensor::IMUData &imu) {
   flat::appendImu(out, imu);
 }
 
 /// Appends a scan with quantized points. Updates `stats`.
-inline void appendQuantizedScan(std::vector<std::uint8_t> &out, const msensor::Scan3DI &scan,
-                                std::uint32_t point_unit_um, QuantStats &stats) {
+inline void appendQuantizedScan(std::vector<std::uint8_t> &out,
+                                const msensor::Scan3DI &scan,
+                                std::uint32_t point_unit_um,
+                                QuantStats &stats) {
   const std::size_t count = scan.points.size();
   if (count > UINT32_MAX) {
     throw std::runtime_error("chunk: scan has too many points");
@@ -109,31 +121,35 @@ inline void appendQuantizedScan(std::vector<std::uint8_t> &out, const msensor::S
       intensities[i] = 0;
     } else {
       long long level = std::llround(static_cast<double>(p.intensity));
-      if (level < 0 || level > 255 || static_cast<float>(level) != p.intensity) {
+      if (level < 0 || level > 255 ||
+          static_cast<float>(level) != p.intensity) {
         ++stats.intensity_changed;
         level = level < 0 ? 0 : (level > 255 ? 255 : level);
       }
       intensities[i] = static_cast<std::uint8_t>(level);
       for (std::size_t c = 0; c < 3; ++c) {
         const double decoded = static_cast<double>(stored[c]) * unit;
-        const double error = std::fabs(decoded - static_cast<double>(values[c]));
+        const double error =
+            std::fabs(decoded - static_cast<double>(values[c]));
         if (error > stats.max_error_m) {
           stats.max_error_m = error;
         }
       }
     }
     for (std::size_t c = 0; c < 3; ++c) {
-      std::memcpy(coords + (c * count + i) * 2, &stored[c], sizeof(std::int16_t));
+      std::memcpy(coords + (c * count + i) * 2, &stored[c],
+                  sizeof(std::int16_t));
     }
     ++stats.points;
   }
 }
 
-/// Decodes one chunk held in memory. Reads records in order; throws std::runtime_error on a bad
-/// header or a truncated record.
+/// Decodes one chunk held in memory. Reads records in order; throws
+/// std::runtime_error on a bad header or a truncated record.
 class ChunkReader {
 public:
-  explicit ChunkReader(std::vector<std::uint8_t> bytes) : bytes_(std::move(bytes)) {
+  explicit ChunkReader(std::vector<std::uint8_t> bytes)
+      : bytes_(std::move(bytes)) {
     if (bytes_.size() < kMagic.size() + 8 ||
         std::memcmp(bytes_.data(), kMagic.data(), kMagic.size()) != 0) {
       throw std::runtime_error("not an mslam chunk (bad magic)");
@@ -178,7 +194,8 @@ public:
       }
       out.scan.points.resize(count);
       const std::uint8_t *coords = bytes_.data() + pos_;
-      const std::uint8_t *intensities = coords + 6 * static_cast<std::size_t>(count);
+      const std::uint8_t *intensities =
+          coords + 6 * static_cast<std::size_t>(count);
       for (std::size_t i = 0; i < count; ++i) {
         float xyz[3];
         for (std::size_t c = 0; c < 3; ++c) {
@@ -186,13 +203,15 @@ public:
           std::memcpy(&q, coords + (c * count + i) * 2, sizeof q);
           xyz[c] = static_cast<float>(q) * unit_;
         }
-        out.scan.points[i] = {xyz[0], xyz[1], xyz[2], static_cast<float>(intensities[i])};
+        out.scan.points[i] = {xyz[0], xyz[1], xyz[2],
+                              static_cast<float>(intensities[i])};
       }
       pos_ += bytes_needed;
       return true;
     }
     }
-    throw std::runtime_error("chunk: unknown record kind " + std::to_string(kind));
+    throw std::runtime_error("chunk: unknown record kind " +
+                             std::to_string(kind));
   }
 
   std::uint32_t pointUnitUm() const noexcept { return point_unit_um_; }

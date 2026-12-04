@@ -87,6 +87,11 @@ cp "$wasm_build/wasm/mslam_web.js" "$wasm_build/wasm/mslam_web.wasm" "$out/wasm/
 # Each recording's configuration: the repository's file, with num_threads 1 (the browser replay is
 # single-threaded; the results do not depend on the thread count). A configuration without the key
 # already runs one thread (the default).
+# An empty copy (left by an interrupted compression) is served as a valid encoding of nothing, and the
+# replay then fails on the chunk: refuse it here, before anything is copied.
+empty=$(find "$data" \( -name '*.br' -o -name '*.gz' \) -size 0 | wc -l | tr -d ' ')
+[ "$empty" -eq 0 ] || { echo "$empty empty compressed copies in $data: delete them and rerun wasm/precompress.sh" >&2; exit 1; }
+
 for entry in "${recordings[@]}"; do
   IFS='|' read -r recording config _ _ _ _ <<<"$entry"
   [ -f "$data/$recording/manifest.json" ] || continue

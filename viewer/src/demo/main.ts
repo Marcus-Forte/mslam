@@ -25,10 +25,10 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { EdlPass } from "../EdlPass";
 import { MapLayer, ScanLayer, TrailLayer, type ColorMode } from "./layers";
 import {
-  eulerToQuat, FOLLOW_MODES, FollowView, type FollowMode, type Transform,
+  DEFAULT_FOLLOW, eulerToQuat, FOLLOW_MODES, FollowView, followCameraSpot, type FollowMode, type Transform,
 } from "./follow";
 import {
-  parseRecordings, recordingLabel, type Frame, type Manifest, type RecordingEntry, type Speed,
+  parseRecordings, parseSpeed, recordingLabel, type Frame, type Manifest, type RecordingEntry,
   type WorkerCommand, type WorkerEvent,
 } from "./protocol";
 
@@ -43,6 +43,9 @@ const GRID_LINES = 0x2b323d;
 const SHIFT_SPEED_FACTOR = 4;
 /** Frames longer than this (a background tab, a stall) do not teleport the camera. */
 const MAX_FRAME_S = 0.1;
+/** Where a followed view starts: the camera this far behind (horizontally) and above the sensor, in m. */
+const FOLLOW_CAMERA_BACK_M = 3;
+const FOLLOW_CAMERA_UP_M = 1.5;
 
 const UP = new Vector3(0, 0, 1);
 
@@ -53,6 +56,9 @@ type DemoState = {
   scansDone: number;
   scansTotal: number;
   simS: number;
+  /** Replay time received but not yet played (the lookahead), in s. */
+  bufferedS: number;
+  downloadedBytes: number;
   pose: number[] | null;
   mapPoints: number;
   follow: FollowMode;
@@ -166,6 +172,7 @@ class DemoApp {
       option.textContent = label;
       return option;
     }));
+    this.followSelect.value = DEFAULT_FOLLOW;
     this.bindControls();
     window.addEventListener("resize", () => this.resize());
     window.addEventListener("blur", () => this.keysDown.clear());
@@ -268,6 +275,13 @@ class DemoApp {
     this.slamMsCount = 0;
     this.finished = false;
     this.axes.visible = false;
+    // A new start (load, reset, another recording) begins with the default follow, anchored at the first
+    // pose. The world goes back to where it is without following, so the anchor is the same as before.
+    this.followSelect.value = DEFAULT_FOLLOW;
+    this.follow.reset();
+    this.world.position.set(0, 0, 0);
+    this.world.quaternion.identity();
+    this.followPending = true;
     this.publish();
     this.requestRender();
   }
@@ -301,6 +315,7 @@ class DemoApp {
     this.updateButtons();
     // The worker only accepts play after the load has finished, so autoplay waits for it.
     if (this.pendingAutoplay !== null) {
+      this.speedSelect.value = this.pendingAutoplay;
       this.send({ type: "speed", speed: parseSpeed(this.pendingAutoplay) });
       this.send({ type: "play" });
       this.pendingAutoplay = null;
@@ -348,7 +363,9 @@ class DemoApp {
     const sensor = poseTransform(this.pose);
     if (this.followPending) {
       this.followPending = false;
-      this.follow.setMode(this.followSelect.value as FollowMode, sensor);
+      const mode = this.followSelect.value as FollowMode;
+      this.follow.setMode(mode, sensor);
+      if (mode !== "off") this.placeCameraBehind(sensor);
     }
     const root = this.follow.update(sensor);
     this.world.position.set(root.p[0], root.p[1], root.p[2]);
@@ -357,6 +374,16 @@ class DemoApp {
     this.axes.position.set(this.pose[0], this.pose[1], this.pose[2]);
     // mslam's Euler angles R = Rx Ry Rz are three's "XYZ" order.
     this.axes.rotation.copy(new Euler(this.pose[3], this.pose[4], this.pose[5], "XYZ"));
+  }
+
+  /**
+   * The first view of a followed run: the camera behind and above the sensor, looking at it. Only at a start
+   * (the first pose after load, reset or a new recording), so a mode change never moves the camera.
+   */
+  private placeCameraBehind(sensor: Transform): void {
+    const spot = followCameraSpot(sensor, FOLLOW_CAMERA_BACK_M, FOLLOW_CAMERA_UP_M);
+    this.camera.position.set(spot.camera[0], spot.camera[1], spot.camera[2]);
+    this.controls.target.set(spot.target[0], spot.target[1], spot.target[2]);
   }
 
   /** Mode change: anchored at the current pose, so nothing moves on screen. */
@@ -437,6 +464,8 @@ class DemoApp {
       scansDone: this.scansDone,
       scansTotal: total,
       simS: this.simS,
+      bufferedS: this.bufferedS,
+      downloadedBytes: this.downloadedBytes,
       pose: this.pose,
       mapPoints: this.map.pointCount,
       follow: this.follow.mode,
@@ -486,13 +515,6 @@ function poseTransform(pose: readonly number[]): Transform {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function parseSpeed(text: string): Speed {
-  if (text === "max") return "max";
-  const value = Number(text);
-  if (value === 1 || value === 2 || value === 4) return value;
-  throw new Error(`unknown speed ${text}`);
 }
 
 const app = new DemoApp();

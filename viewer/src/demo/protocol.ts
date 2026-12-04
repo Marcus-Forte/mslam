@@ -1,7 +1,17 @@
 // Messages between the demo page and its SLAM worker (slam.worker.ts), and the manifest of a
 // recording (written by wasm/pbscan_to_chunks.cc and wasm/precompress.sh).
 
-export type Speed = 1 | 2 | 4 | "max";
+/** The speeds of the demo's dropdown: multiples of real time, or as fast as the chunks arrive ("max"). */
+export const SPEEDS = [0.25, 0.5, 1, 2, 4, "max"] as const;
+export type Speed = (typeof SPEEDS)[number];
+
+/** Parses a dropdown value or an `?autoplay=` value; anything else is an error. */
+export function parseSpeed(text: string): Speed {
+  for (const speed of SPEEDS) {
+    if (String(speed) === text) return speed;
+  }
+  throw new Error(`unknown speed ${text}`);
+}
 
 export type ChunkInfo = {
   file: string;

@@ -7,7 +7,9 @@
 // final map pose (against the node replay of the same chunks, when the reference file is given, and
 // against the native replay). Follow modes: switching never moves the sensor on screen or the camera;
 // following keeps the sensor where it was anchored. WASD moves the camera; keys typed into the dropdown
-// do not. No console error or warning anywhere.
+// do not. Speeds below real time: sim time advances at the speed times wall time, and the lookahead keeps the
+// buffer and the downloads bounded. The default follow mode (Position + yaw) starts on load, with the camera
+// behind and above the sensor. No console error or warning anywhere.
 const fs = require("fs");
 const { chromium } = require("playwright-core");
 
@@ -31,7 +33,12 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   });
   const problems = [];
   const watch = (page) => {
-    page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") problems.push(`${m.type()}: ${m.text()}`); });
+    page.on("console", (m) => {
+      // Chrome's GL driver notes on a headless Mac ("GPU stall due to ReadPixels"): the same on the build
+      // before the speed and follow changes, so they are not the demo's. Everything else counts.
+      if (m.text().includes("GL Driver Message")) return;
+      if (m.type() === "error" || m.type() === "warning") problems.push(`${m.type()}: ${m.text()}`);
+    });
     page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
   };
   const state = (page) => page.evaluate(() => window.mslamDemo);
@@ -46,6 +53,16 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   await page.click("#step");
   await page.waitForFunction(() => window.mslamDemo.scansDone === 1, null, { timeout: 120000 });
   check((await state(page)).scansDone === 1, "step processes one scan");
+  // Default follow: Position + yaw from the first pose, the camera 3 m behind and 1.5 m above the sensor.
+  const first = await state(page);
+  const cam = first.camera;
+  const sensorAt = first.sensorOnScreen;
+  const behind = Math.hypot(cam[0] - sensorAt[0], cam[1] - sensorAt[1]);
+  check(first.follow === "position-yaw" && (await page.inputValue("#follow")) === "position-yaw",
+    `default follow on load is Position + yaw (${first.follow})`);
+  check(Math.abs(behind - 3) < 0.05 && Math.abs(cam[2] - sensorAt[2] - 1.5) < 0.05,
+    `camera starts behind and above the sensor (${behind.toFixed(2)} m horizontal, ${(cam[2] - sensorAt[2]).toFixed(2)} m up)`);
+  if (shots) await page.screenshot({ path: `${shots}/browser-check-default-follow.png` });
   await page.selectOption("#speed", "4");
   await page.click("#play");
   await page.waitForTimeout(2000);
@@ -59,7 +76,30 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   await page.click("#reset");
   await page.waitForTimeout(300);
   check((await state(page)).scansDone === 0, "reset returns to scan 0");
+  check((await page.inputValue("#follow")) === "position-yaw", "reset restores the default follow in the dropdown");
   if (shots) await page.screenshot({ path: `${shots}/browser-check-stepped.png` });
+
+  // ---- speeds below real time: sim time follows wall time times the speed; the buffer stays bounded ----
+  for (const speed of ["0.25", "0.5"]) {
+    await page.selectOption("#speed", speed);
+    await page.click("#play");
+    await page.waitForTimeout(500);
+    const clock = () => page.evaluate(() => ({ simS: window.mslamDemo.simS, ms: performance.now(), buffered: window.mslamDemo.bufferedS }));
+    const a = await clock();
+    await page.waitForTimeout(4000);
+    const b = await clock();
+    await page.click("#pause");
+    const rate = (b.simS - a.simS) / ((b.ms - a.ms) / 1000);
+    const downloaded = (await state(page)).downloadedBytes;
+    console.log(`${speed}x: sim ${a.simS.toFixed(3)} -> ${b.simS.toFixed(3)} s in ${((b.ms - a.ms) / 1000).toFixed(2)} s wall, ` +
+      `rate ${rate.toFixed(4)}, buffered ${b.buffered.toFixed(2)} s, downloaded ${(downloaded / 1e6).toFixed(2)} MB`);
+    check(Math.abs(rate - Number(speed)) < 0.03 * Number(speed), `${speed}x advances sim time at ${speed} of wall time (measured ${rate.toFixed(4)})`);
+    check(b.buffered < 16, `${speed}x keeps the buffer bounded (${b.buffered.toFixed(1)} s ahead of the replay)`);
+    // The 10 s lookahead needs the chunks up to about 11 s of replay: 3 of the 11 chunks (about 10 MB).
+    check(downloaded < 12e6, `${speed}x downloads only the chunks in the lookahead (${(downloaded / 1e6).toFixed(2)} MB of 36 MB)`);
+    await page.click("#reset");
+    await page.waitForTimeout(200);
+  }
 
   // ---- follow modes and WASD on living_room_garden (paused, so the sensor is still) ----
   await page.selectOption("#speed", "1");
@@ -125,6 +165,12 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   await nb.goto(`${base}/demo.html?recording=neighboorhood`);
   await loaded(nb);
   check((await state(nb)).scansTotal === 5954, "neighboorhood loads (5954 scans)");
+  await nb.click("#step");
+  await nb.waitForFunction(() => window.mslamDemo.scansDone === 1, null, { timeout: 120000 });
+  check((await state(nb)).follow === "position-yaw", "neighboorhood starts in Position + yaw");
+  if (shots) await nb.screenshot({ path: `${shots}/browser-check-neighboorhood-first.png` });
+  await nb.click("#reset");
+  await nb.waitForTimeout(300);
   await nb.selectOption("#speed", "1");
   await nb.click("#play");
   const playStart = Date.now();

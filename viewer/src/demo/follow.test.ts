@@ -2,7 +2,8 @@
 // nothing jumps when the mode changes.
 import { describe, expect, it } from "vitest";
 import {
-  apply, compose, eulerToQuat, FollowView, heading, inverse, qrot, type Quat, type Transform, type Vec3,
+  apply, compose, DEFAULT_FOLLOW, eulerToQuat, FollowView, followCameraSpot, heading, inverse, qrot, type Quat,
+  type Transform, type Vec3,
 } from "./follow";
 
 function pose(x: number, y: number, z: number, roll = 0, pitch = 0, yaw = 0): Transform {
@@ -133,5 +134,35 @@ describe("quaternion helpers", () => {
     const q: Quat = eulerToQuat(0, 0, Math.PI / 2);
     near(qrot(q, [1, 0, 0]), [0, 1, 0], 1e-12);
     near(qrot(eulerToQuat(Math.PI / 2, 0, 0), [0, 1, 0]), [0, 0, 1], 1e-12);
+  });
+});
+
+describe("followCameraSpot", () => {
+  it("puts the camera behind the heading and above the sensor, looking at it", () => {
+    const sensor = pose(1, 2, 0.5, 0, 0, Math.PI / 2); // x axis along +y
+    const spot = followCameraSpot(sensor, 3, 1.5);
+    near(spot.target, [1, 2, 0.5], 1e-12);
+    near(spot.camera, [1, 2 - 3, 0.5 + 1.5], 1e-12);
+  });
+
+  it("is 3 m back and 1.5 m up for a sensor heading along +x", () => {
+    const spot = followCameraSpot(pose(0, 0, 0), 3, 1.5);
+    near(spot.camera, [-3, 0, 1.5], 1e-12);
+  });
+});
+
+describe("FollowView reset and default", () => {
+  it("reset returns to Off with the world at its own place", () => {
+    const view = new FollowView();
+    view.setMode("full", wiggle(0));
+    view.update(wiggle(30));
+    view.reset();
+    expect(view.mode).toBe("off");
+    near(view.root.p, [0, 0, 0], 1e-12);
+    near(view.root.q, [1, 0, 0, 0], 1e-12);
+  });
+
+  it("the default new start is Position + yaw", () => {
+    expect(DEFAULT_FOLLOW).toBe("position-yaw");
   });
 });

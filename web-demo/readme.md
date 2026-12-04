@@ -57,9 +57,10 @@ next selection starts a new module) rather than stopping silently.
 
 ## What to expect
 
-- **Controls:** Play / Pause, Step (one scan), Reset, speed 1x / 2x / 4x / Max, the recording
-  selector, Follow (Off, Position, Position + yaw, Full pose), "Sensor axes", "EDL shading", colour by
-  height or intensity.
+- **Controls:** Play / Pause, Step (one scan), Reset, speed 0.25x / 0.5x / 1x real time / 2x / 4x / Max, the
+  recording selector, Follow (Off, Position, Position + yaw, Full pose), "Sensor axes", "EDL shading", colour
+  by height or intensity. A new start (page load, Reset, another recording) selects Position + yaw; the
+  camera then starts 3 m behind and 1.5 m above the sensor, looking at it.
 - **Camera:** orbit with the mouse (drag), pan with right-drag, zoom with the wheel. Fly with
   **W / S** forward and back along the view, **A / D** strafe left and right, **E** up, **Q** down;
   hold **Shift** to go four times faster. The speed is per recording (3 m/s indoors, 12 m/s on the
@@ -72,7 +73,12 @@ next selection starts a new module) rather than stopping silently.
   moved by following, so orbit, pan, zoom and fly keep working, and switching modes does not jump.
   Position keeps the view orientation; Position + yaw follows the heading only (roll and pitch do not
   swing the view; the last heading is kept when the sensor's x axis is vertical); Full pose follows the
-  whole attitude.
+  whole attitude. The first view of a followed run places the camera (see Controls); later mode changes
+  never move the camera.
+- **Speeds below real time:** the replay time follows the wall clock times the speed, so 0.25x advances
+  one second of recording in four seconds. The worker reads a chunk only while the replay is less than
+  10 s behind the data it has, so the buffer stays at 10 to 15 s and the page downloads no more than that
+  ahead of the replay (about 10 MB of the 36 MB of the living room after 4 s at 0.25x).
 - **Pose graph (neighboorhood):** the loop closures are applied as the back end publishes them. The
   map is shown in the corrected (map) frame; when an optimization moves it, the back end re-sends the
   map and the page drops the shown map before the re-sent increments (48 corrections in the run).

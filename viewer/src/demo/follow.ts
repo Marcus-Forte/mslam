@@ -20,6 +20,9 @@ export type Transform = { q: Quat; p: Vec3 };
 
 export type FollowMode = "off" | "position" | "position-yaw" | "full";
 
+/** The mode a new start (load, reset, another recording) begins with. */
+export const DEFAULT_FOLLOW: FollowMode = "position-yaw";
+
 export const FOLLOW_MODES: readonly { mode: FollowMode; label: string }[] = [
   { mode: "off", label: "Off" },
   { mode: "position", label: "Position" },
@@ -101,6 +104,19 @@ export function yawQuat(yaw: number): Quat {
   return [Math.cos(0.5 * yaw), 0, 0, Math.sin(0.5 * yaw)];
 }
 
+/**
+ * Camera for a first view of a followed sensor: `back` metres behind its heading (the x axis, horizontal)
+ * and `up` metres above it, looking at it. When x is vertical the heading is taken as 0.
+ */
+export function followCameraSpot(sensor: Transform, back: number, up: number): { camera: Vec3; target: Vec3 } {
+  const yaw = heading(sensor.q) ?? 0;
+  const [x, y, z] = sensor.p;
+  return {
+    camera: [x - back * Math.cos(yaw), y - back * Math.sin(yaw), z + up],
+    target: [x, y, z],
+  };
+}
+
 /** The root transform for a stream of sensor poses and mode changes. */
 export class FollowView {
   mode: FollowMode = "off";
@@ -116,6 +132,14 @@ export class FollowView {
       return { q: yawQuat(this.yaw), p: pose.p };
     }
     return { q: qnorm(pose.q), p: pose.p };
+  }
+
+  /** Back to the start: Off, with the world at its own place. */
+  reset(): void {
+    this.mode = "off";
+    this.root = IDENTITY;
+    this.anchor = IDENTITY;
+    this.yaw = 0;
   }
 
   /** Switches mode at `pose` without moving anything on screen. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseManifest, parseRecordings, recordingLabel } from "./protocol";
+import { parseManifest, parseRecordings, parseSpeed, recordingLabel, SPEEDS } from "./protocol";
 
 const chunk = { file: "chunk_0000.mslc", bytes: 10, first_s: 0, last_s: 4.9, scans: 100, imus: 1000 };
 
@@ -75,5 +75,21 @@ describe("parseRecordings and recordingLabel", () => {
     expect(() => parseRecordings([{ name: "x", config: "c", flySpeed: 1, desktopOnly: "yes" }])).toThrow();
     expect(() => parseRecordings([{ name: "x", config: "c", flySpeed: 1, memoryMB: -5 }])).toThrow();
     expect(() => parseRecordings([{ name: "../x", config: "c", flySpeed: 1 }])).toThrow();
+  });
+});
+
+describe("parseSpeed", () => {
+  it("lists the dropdown speeds from slowest to fastest", () => {
+    expect(SPEEDS).toEqual([0.25, 0.5, 1, 2, 4, "max"]);
+  });
+
+  it("parses every dropdown value to its speed", () => {
+    for (const speed of SPEEDS) expect(parseSpeed(String(speed))).toBe(speed);
+  });
+
+  it("rejects anything else", () => {
+    for (const text of ["", "0", "0.3", "0.125", "3", "MAX", "1x"]) {
+      expect(() => parseSpeed(text)).toThrow();
+    }
   });
 });

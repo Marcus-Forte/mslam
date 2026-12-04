@@ -45,12 +45,15 @@ export class PointSizeLimits {
     this.max.value = bounds.max;
   }
 
-  /** Clamps the size of the points drawn with `material` (vertex colours and attenuation are untouched). */
+  /** Adds the clamp to a points shader being compiled (for a material that has other changes to make too). */
+  install(shader: WebGLProgramParametersWithUniforms): void {
+    shader.uniforms.uMinPointPx = this.min;
+    shader.uniforms.uMaxPointPx = this.max;
+    shader.vertexShader = withPointSizeClamp(shader.vertexShader);
+  }
+
+  /** Clamps the size of the points drawn with `material` (colours and attenuation are untouched). */
   apply(material: PointsMaterial): void {
-    material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => {
-      shader.uniforms.uMinPointPx = this.min;
-      shader.uniforms.uMaxPointPx = this.max;
-      shader.vertexShader = withPointSizeClamp(shader.vertexShader);
-    };
+    material.onBeforeCompile = (shader: WebGLProgramParametersWithUniforms) => this.install(shader);
   }
 }

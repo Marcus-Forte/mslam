@@ -28,7 +28,11 @@ import {
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { EdlPass } from "../EdlPass";
 import { MAP_POINT_PX, PointSizeLimits, SCAN_POINT_PX } from "./pointSize";
-import { MapLayer, ScanLayer, TrailLayer, type ColorMode } from "./layers";
+import { MapLayer, ScanLayer, TrailLayer } from "./layers";
+import {
+  COLOR_MODES, DEFAULT_COLOR_MODE, DEFAULT_RANGE, legendFor, REFLECTIVITY_RANGES, type ColorMode,
+  type ReflectivityRange,
+} from "./mapColor";
 import {
   DEFAULT_FOLLOW, eulerToQuat, FOLLOW_MODES, FollowView, followCameraSpot, type FollowMode, type Transform,
 } from "./follow";
@@ -78,8 +82,19 @@ type DemoState = {
   errors: string[];
 };
 
+/** Hooks for the browser check (only with `?testhooks=1`): a known map to read the colours back from. */
+type TestHooks = {
+  /** Replaces the map with points given as x, y, z, intensity (4 numbers each), in map-frame metres. */
+  setMapPoints(xyzi: number[]): void;
+  /** Moves the scene root like a follow mode does: a translation and a rotation about z (rad). */
+  setWorldPose(position: [number, number, number], yaw: number): void;
+  /** Where a map-frame point is on screen, in CSS pixels. */
+  screenOf(point: [number, number, number]): [number, number];
+};
+
 declare global {
   interface Window {
+    mslamTest?: TestHooks;
     /** Read-only state of the page, for the browser check (web-demo/browser_check.js). */
     mslamDemo?: DemoState;
   }
@@ -149,6 +164,8 @@ class DemoApp {
   private readonly axesBox = requireElement<HTMLInputElement>("axes");
   private readonly edlBox = requireElement<HTMLInputElement>("edl");
   private readonly colorSelect = requireElement<HTMLSelectElement>("color");
+  private readonly rangeSelect = requireElement<HTMLSelectElement>("range");
+  private readonly rangeLabel = requireElement<HTMLLabelElement>("range-label");
   private recordings: RecordingEntry[] = [];
   private recording: RecordingEntry | null = null;
   private manifest: Manifest | null = null;
@@ -212,13 +229,37 @@ class DemoApp {
       return option;
     }));
     this.followSelect.value = DEFAULT_FOLLOW;
+    this.colorSelect.value = DEFAULT_COLOR_MODE;
+    this.rangeSelect.value = DEFAULT_RANGE;
     this.bindControls();
+    this.applyColor();
     this.bindChrome();
     window.addEventListener("resize", () => this.resize());
     window.addEventListener("blur", () => this.keysDown.clear());
     this.resize();
     this.publish();
     this.requestRender();
+    if (new URLSearchParams(window.location.search).has("testhooks")) window.mslamTest = this.testHooks();
+  }
+
+  private testHooks(): TestHooks {
+    return {
+      setMapPoints: (xyzi) => {
+        this.map.clear();
+        this.map.append(Float32Array.from(xyzi));
+        this.requestRender();
+      },
+      setWorldPose: (position, yaw) => {
+        this.world.position.set(position[0], position[1], position[2]);
+        this.world.quaternion.setFromAxisAngle(UP, yaw);
+        this.requestRender();
+      },
+      screenOf: (point) => {
+        this.world.updateMatrixWorld(true);
+        const v = new Vector3(point[0], point[1], point[2]).applyMatrix4(this.world.matrixWorld).project(this.camera);
+        return [((v.x + 1) / 2) * window.innerWidth, ((1 - v.y) / 2) * window.innerHeight];
+      },
+    };
   }
 
   async start(): Promise<void> {
@@ -254,7 +295,8 @@ class DemoApp {
     this.recordingSelect.addEventListener("change", () => {
       void this.load(this.recordingSelect.value, null).catch((error: unknown) => this.fail(messageOf(error)));
     });
-    this.colorSelect.addEventListener("change", () => this.map.setMode(this.colorSelect.value as ColorMode));
+    this.colorSelect.addEventListener("change", () => this.applyColor());
+    this.rangeSelect.addEventListener("change", () => this.applyColor());
     this.axesBox.addEventListener("change", () => this.requestRender());
     this.edlBox.addEventListener("change", () => {
       this.edl.enabled = this.edlBox.checked;
@@ -265,7 +307,7 @@ class DemoApp {
     });
     // After a choice from a dropdown, the focus leaves it: the next key flies the camera rather than
     // going to the control (keys are ignored while a control has the focus).
-    for (const control of [this.speedSelect, this.recordingSelect, this.colorSelect, this.followSelect]) {
+    for (const control of [this.speedSelect, this.recordingSelect, this.colorSelect, this.rangeSelect, this.followSelect]) {
       control.addEventListener("change", () => control.blur());
     }
     window.addEventListener("keydown", (event) => this.onKey(event, true));
@@ -312,6 +354,30 @@ class DemoApp {
   private setStatsOpen(open: boolean): void {
     this.statsEl.dataset.open = String(open);
     this.statsToggle.setAttribute("aria-expanded", String(open));
+  }
+
+  /** Colour mode and range from the menus: a uniform change on the GPU (MapLayer.setColor) and the legend. */
+  private applyColor(): void {
+    const mode = this.colorSelect.value as ColorMode;
+    const range = this.rangeSelect.value as ReflectivityRange;
+    if (!COLOR_MODES.includes(mode) || !REFLECTIVITY_RANGES.includes(range)) return;
+    this.rangeLabel.hidden = mode === "height";
+    this.map.setColor(mode, range);
+    const legend = legendFor(mode, range);
+    requireElement<HTMLDivElement>("legend-bar").style.background = legend.gradient;
+    requireElement<HTMLSpanElement>("legend-min").textContent = legend.min;
+    requireElement<HTMLSpanElement>("legend-max").textContent = legend.max;
+    const highlight = requireElement<HTMLDivElement>("legend-highlight");
+    highlight.hidden = legend.highlight === null;
+    if (legend.highlight) {
+      requireElement<HTMLSpanElement>("legend-swatch").style.background = legend.highlight.css;
+      requireElement<HTMLSpanElement>("legend-highlight-label").textContent = legend.highlight.label;
+    }
+    requireElement<HTMLDivElement>("legend").setAttribute(
+      "aria-label",
+      `${legend.title}, ${legend.min} to ${legend.max}${legend.highlight ? `, ${legend.highlight.label} highlighted` : ""}`,
+    );
+    this.requestRender();
   }
 
   private onKey(event: KeyboardEvent, down: boolean): void {

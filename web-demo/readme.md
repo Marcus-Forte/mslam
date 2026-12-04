@@ -58,8 +58,8 @@ next selection starts a new module) rather than stopping silently.
 ## What to expect
 
 - **Controls:** Play / Pause, Step (one scan), Reset, speed 0.25x / 0.5x / 1x real time / 2x / 4x / Max, the
-  recording selector, Follow (Off, Position, Position + yaw, Full pose), "Sensor axes", "EDL shading", colour
-  by height or intensity. A new start (page load, Reset, another recording) selects Position + yaw; the
+  recording selector, Follow (Off, Position, Position + yaw, Full pose), "Sensor axes", "EDL shading", Colour
+  (Height, Reflectivity, Reflectivity (grey)) with its Range and legend. A new start (page load, Reset, another recording) selects Position + yaw; the
   camera then starts behind and above the sensor, looking at it: 5 m back and 3 m up for `living_room_garden`,
   9 m and 5 m for `neighboorhood` (`followCamera` of the entry in `data/recordings.json`, set in the table of
   `build_site.sh`; 5 and 3 for an entry without one).
@@ -105,8 +105,31 @@ next selection starts a new module) rather than stopping silently.
   ratio (`viewer/src/demo/pointSize.ts`, injected after the attenuation in the points vertex shader), so the
   map reads as a fine cloud at every distance on every screen. Without it a followed camera, a few metres
   from the floor, drew points 20 to 40 px wide.
-- **Colours:** the map is coloured by height (fixed scale -0.5 to 2.5 m) or intensity (0 to 255);
-  the last scan is red; the dark line is the sensor path.
+- **Colours:** Height is the default: the rainbow over a fixed -0.5 to 2.5 m (the map-frame z of the point, so
+  following does not change it). The two reflectivity modes show the Mid360 reflectivity (0 to 255; diffuse
+  surfaces reach 150, retro-reflectors such as signs and tape are 151 to 255) and add a Range menu:
+  - **Sensor 0-150, reflectors highlighted** (the default range): 0 to 150 over the whole scale, everything above
+    150 in one highlight colour, white over the rainbow and amber (#ffd23f, 255 210 63) over the grey ramp.
+  - **Full 0-255 (as the SLAM viewer)**: `client/points.py` `intensity_to_colors`, to the last bit (below).
+  - **Reflectivity** is the rainbow of `client/colormap.py` in the SLAM viewer's direction, inverted: `1 - i / max`,
+    so dull surfaces are red and yellow and shiny ones blue and magenta. **Reflectivity (grey)** is a grey ramp over
+    the same range, dull dark (20 % brightness, black would vanish on the dark background) to shiny white.
+  - A colour bar under the menus shows the scale, its end labels and the highlight swatch.
+  - The colour is computed on the GPU. A map point is a position (3 floats) and its reflectivity as one normalized
+    byte; the vertex shader (`viewer/src/demo/mapColor.ts`, one `onBeforeCompile` hook together with the
+    point-size clamp) turns them into a colour from uniforms (mode, range, height bounds), so switching mode or
+    range is a uniform change and no pass over the points (1.8 M on the walk). The per-point RGB and float
+    intensity arrays are gone: 13 bytes per point in the CPU array and in the GPU buffer instead of 19 and 15, 8
+    bytes less per point (14.7 MB for the 1.84 M points of the walk, 16.8 MB with the buffer's doubling).
+  - The same arithmetic exists in three forms that the tests compare: the GLSL, `pointColor` (JS in float32,
+    written like the GLSL) and `rainbowInto`. `mapColor.test.ts` checks `pointColor` against a table produced by
+    `client/colormap.py` (`fixtures/python_reflectivity_full.json`, all 256 values, exact: the shader truncates to
+    8 bits like numpy's `astype(uint8)`, where `rainbowInto` rounds, a difference of one level at most), and
+    `browser_check.js` reads the real rendering back from the screen (256 points, one per reflectivity, in each
+    mode and range, with the EDL shading on and off, with the scene root moved) with `?testhooks=1`.
+  - The colours are sRGB bytes; the points material drops three's colour-space conversion so they appear as they
+    are with and without the EDL shading.
+  The last scan is red; the dark line is the sensor path.
 - **Timing:** at 1x the replay takes the recording's duration. At Max, `living_room_garden` takes about
   3.5 s after load (all 1129 scans, about 2.4 ms SLAM per scan), and `neighboorhood` about 118 s (all
   5954 scans, about 19 ms per scan on average, 17 ms at 1x). Measured in headless Chromium on a 11-core
@@ -131,7 +154,9 @@ docker exec mslam-claude bash -lc 'mkdir -p /workspaces/tmp/e2e && cd /workspace
 The first section of the check is the layout: a 375x812 touch-emulated phone (collapsed panel, Play from the
 bar, compact stats, touch hint, one-finger orbit and two-finger pinch and pan with real touch events through
 CDP, no page scroll or zoom), a 1280x800 desktop (expanded panel, full stats, keyboard toggle) and an overlap
-sweep of the status chip, stats and panel from 320 to 1280 px. `CHECK=layout node browser_check.js ...` runs
+sweep of the status chip, stats and panel from 320 to 1280 px. It also reads the map colours back from the screen (the check copies Python's table from
+`viewer/src/demo/fixtures/`: run it with `FIXTURE_DIR=/workspaces/mslam/viewer/src/demo` when the script is
+copied elsewhere), and times a colour switch on the finished recordings in the second part. `CHECK=layout node browser_check.js ...` runs
 only that section (about a minute).
 
 ## Format and sizes

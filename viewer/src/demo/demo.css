@@ -55,7 +55,8 @@ body {
   top: calc(var(--edge) + var(--safe-top));
   left: calc(var(--edge) + var(--safe-left));
   box-sizing: border-box;
-  width: 260px;
+  /* Wide enough for the longest Range option. */
+  width: min(300px, calc(100vw - 2 * var(--edge) - var(--safe-left) - var(--safe-right)));
   /* Stops above the status chip and the stats (--hud-h, measured in main.ts); a tall panel scrolls instead. */
   max-height: calc(100dvh - 3 * var(--edge) - var(--hud-h, 100px) - var(--safe-top) - var(--safe-bottom));
   overflow-y: auto;
@@ -134,6 +135,11 @@ body {
   display: block;
   margin: 8px 0;
   font-size: 13px;
+}
+
+.panel label[hidden],
+.legend-highlight[hidden] {
+  display: none;
 }
 
 .panel select,
@@ -242,6 +248,41 @@ body {
 
 .panel-toggle[aria-expanded="true"] .chevron {
   transform: translateY(1px) rotate(-135deg);
+}
+
+/* The colour bar under the Colour and Range menus. */
+.legend {
+  margin: 4px 0 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.legend-bar {
+  height: 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 3px;
+}
+
+.legend-labels {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.legend-highlight {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.legend-swatch {
+  flex: none;
+  width: 14px;
+  height: 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 3px;
 }
 
 .hint {

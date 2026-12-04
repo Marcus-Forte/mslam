@@ -48,10 +48,25 @@
           <label><input id="edl" type="checkbox" checked /> EDL shading</label>
           <label>Colour
             <select id="color">
-              <option value="height" selected>height</option>
-              <option value="intensity">intensity</option>
+              <option value="height" selected>Height</option>
+              <option value="reflectivity">Reflectivity</option>
+              <option value="reflectivity-grey">Reflectivity (grey)</option>
             </select>
           </label>
+          <label id="range-label" hidden>Range
+            <select id="range">
+              <option value="sensor" selected>Sensor 0–150, reflectors highlighted</option>
+              <option value="full">Full 0–255 (as the SLAM viewer)</option>
+            </select>
+          </label>
+          <!-- The colour bar of the selected mode and range (filled in by main.ts from mapColor.ts). -->
+          <div id="legend" class="legend" role="img">
+            <div id="legend-bar" class="legend-bar"></div>
+            <div class="legend-labels"><span id="legend-min"></span><span id="legend-max"></span></div>
+            <div id="legend-highlight" class="legend-highlight" hidden>
+              <span id="legend-swatch" class="legend-swatch"></span><span id="legend-highlight-label"></span>
+            </div>
+          </div>
           <!-- Which of the two camera hints shows is a media query (pointer: coarse) in demo.css. -->
           <p class="hint">
             <span id="hint-pointer" class="hint-pointer">Orbit: drag. Pan: right-drag. Zoom: wheel.<br>

@@ -9,37 +9,54 @@ import {
   LineBasicMaterial,
   Points,
   PointsMaterial,
+  Vector3,
 } from "three";
-import { rainbowInto } from "../colormap";
+import {
+  colorSetting, DEFAULT_COLOR_MODE, DEFAULT_RANGE, GREY_FLOOR, HEIGHT_MAX, HEIGHT_MIN, NO_HIGHLIGHT, withMapColor,
+  type ColorMode, type ReflectivityRange,
+} from "./mapColor";
 import type { PointSizeLimits } from "./pointSize";
-
-export type ColorMode = "height" | "intensity";
 
 type Floats = Float32Array<ArrayBuffer>;
 type Bytes = Uint8Array<ArrayBuffer>;
 
-/** Height range of the colour scale, metres (the floor and the ceilings of the test rooms). */
-const HEIGHT_MIN = -0.5;
-const HEIGHT_MAX = 2.5;
-
-/** Map points with a per-point colour that can be recomputed when the colour mode changes. */
+/**
+ * Map points: position (3 floats) and reflectivity (one normalized byte) per point, 13 bytes. The colour is
+ * computed by the vertex shader (mapColor.ts) from the mode and range uniforms, so changing them touches
+ * no point.
+ */
 export class MapLayer {
   readonly points: Points<BufferGeometry, PointsMaterial>;
   private readonly geometry = new BufferGeometry();
+  private readonly colorUniforms = {
+    uColorMode: { value: 0 },
+    uRangeMax: { value: 255 },
+    uHighlightAbove: { value: NO_HIGHLIGHT },
+    uHighlight: { value: new Vector3(255, 255, 255) },
+    uHeightMin: { value: HEIGHT_MIN },
+    uHeightMax: { value: HEIGHT_MAX },
+    uGreyFloor: { value: GREY_FLOOR },
+  };
   private positions: Floats = new Float32Array(0);
-  private colors: Bytes = new Uint8Array(0);
-  private intensities: Floats = new Float32Array(0);
+  private reflectivities: Bytes = new Uint8Array(0);
   private count = 0;
-  private mode: ColorMode = "height";
   private positionAttribute = new BufferAttribute(this.positions, 3);
-  private colorAttribute = new BufferAttribute(this.colors, 3, true);
+  private reflectivityAttribute = new BufferAttribute(this.reflectivities, 1, true);
 
   /** `size` is the world size (m) of a point, attenuated with distance and clamped by `limits` on screen. */
   constructor(size: number, limits: PointSizeLimits) {
-    const material = new PointsMaterial({ size, vertexColors: true, sizeAttenuation: true });
-    limits.apply(material);
+    const material = new PointsMaterial({ size, sizeAttenuation: true });
+    // One hook for both: the screen-space size clamp and the colour.
+    material.onBeforeCompile = (shader) => {
+      limits.install(shader);
+      Object.assign(shader.uniforms, this.colorUniforms);
+      const colored = withMapColor(shader.vertexShader, shader.fragmentShader);
+      shader.vertexShader = colored.vertex;
+      shader.fragmentShader = colored.fragment;
+    };
     this.points = new Points(this.geometry, material);
     this.points.frustumCulled = false;
+    this.setColor(DEFAULT_COLOR_MODE, DEFAULT_RANGE);
     this.useArrays();
   }
 
@@ -47,10 +64,13 @@ export class MapLayer {
     return this.count;
   }
 
-  setMode(mode: ColorMode): void {
-    this.mode = mode;
-    for (let i = 0; i < this.count; i += 1) this.colorize(i);
-    this.colorAttribute.needsUpdate = true;
+  /** A uniform change: no point is visited. */
+  setColor(mode: ColorMode, range: ReflectivityRange): void {
+    const setting = colorSetting(mode, range);
+    this.colorUniforms.uColorMode.value = setting.mode;
+    this.colorUniforms.uRangeMax.value = setting.rangeMax;
+    this.colorUniforms.uHighlightAbove.value = setting.highlightAbove;
+    this.colorUniforms.uHighlight.value.set(setting.highlight[0], setting.highlight[1], setting.highlight[2]);
   }
 
   /** Appends points given as x, y, z, intensity (4 floats each). */
@@ -58,20 +78,19 @@ export class MapLayer {
     const added = xyzi.length / 4;
     if (added === 0) return;
     const needed = this.count + added;
-    const grown = needed > this.intensities.length;
+    const grown = needed > this.reflectivities.length;
     if (grown) {
-      const capacity = Math.max(needed, this.intensities.length * 2, 1024);
+      const capacity = Math.max(needed, this.reflectivities.length * 2, 1024);
       this.positions = grow(this.positions, capacity * 3);
-      this.colors = grow(this.colors, capacity * 3);
-      this.intensities = grow(this.intensities, capacity);
+      this.reflectivities = grow(this.reflectivities, capacity);
     }
     for (let i = 0; i < added; i += 1) {
       const index = this.count + i;
       this.positions[index * 3] = xyzi[i * 4];
       this.positions[index * 3 + 1] = xyzi[i * 4 + 1];
       this.positions[index * 3 + 2] = xyzi[i * 4 + 2];
-      this.intensities[index] = xyzi[i * 4 + 3];
-      this.colorize(index);
+      // The Mid360 reports 0 to 255 (an integer; a voxel average is rounded). Stored as one byte.
+      this.reflectivities[index] = Math.round(Math.max(0, Math.min(255, xyzi[i * 4 + 3])));
     }
     const first = this.count;
     this.count = needed;
@@ -79,10 +98,10 @@ export class MapLayer {
       this.useArrays();
     } else {
       this.positionAttribute.addUpdateRange(first * 3, added * 3);
-      this.colorAttribute.addUpdateRange(first * 3, added * 3);
+      this.reflectivityAttribute.addUpdateRange(first, added);
     }
     this.positionAttribute.needsUpdate = true;
-    this.colorAttribute.needsUpdate = true;
+    this.reflectivityAttribute.needsUpdate = true;
     this.geometry.setDrawRange(0, this.count);
   }
 
@@ -91,19 +110,12 @@ export class MapLayer {
     this.geometry.setDrawRange(0, 0);
   }
 
-  private colorize(index: number): void {
-    const value = this.mode === "height"
-      ? (this.positions[index * 3 + 2] - HEIGHT_MIN) / (HEIGHT_MAX - HEIGHT_MIN)
-      : this.intensities[index] / 255;
-    rainbowInto(Number.isFinite(value) ? value : 0, this.colors, index * 3);
-  }
-
   /** Hands the (possibly reallocated) arrays to new GPU attributes. */
   private useArrays(): void {
     this.positionAttribute = new BufferAttribute(this.positions, 3);
-    this.colorAttribute = new BufferAttribute(this.colors, 3, true);
+    this.reflectivityAttribute = new BufferAttribute(this.reflectivities, 1, true);
     this.geometry.setAttribute("position", this.positionAttribute);
-    this.geometry.setAttribute("color", this.colorAttribute);
+    this.geometry.setAttribute("reflectivity", this.reflectivityAttribute);
     this.geometry.setDrawRange(0, this.count);
   }
 }

@@ -17,12 +17,53 @@
 // full stats show; the toggle works from the keyboard and is remembered; the status chip, the stats and the
 // panel never overlap, at widths from 320 to 1280 px.
 const fs = require("fs");
+const path = require("path");
 const { chromium } = require("playwright-core");
 
 const LIVING_FINAL = [0.042952313, -0.000577927, 0.001069972, -0.003671951, 0.002157509, 0.487196007];
 // Native replay of the same 2 mm chunks with pose graph (wasm/replay.cc, the web config): map frame.
 const NEIGHBOR_NATIVE_MAP = [-0.281880660, 0.839457862, -0.145943188, 0.069684151, 0.140787590, 1.267686392];
 const POSE_TOLERANCE = 1e-6;
+
+// Python's colours for reflectivity 0..255 (client/points.py intensity_to_colors): a fixture of the viewer's tests.
+const FIXTURE_DIR = process.env.FIXTURE_DIR || path.join(__dirname, "..", "viewer", "src", "demo");
+const PYTHON_FULL = JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, "fixtures", "python_reflectivity_full.json"), "utf8")).colors;
+
+/** The viewer's rainbow (colormap.ts rainbowInto), in doubles, rounded to 8 bits. */
+function rainbow(value) {
+  const v = Math.max(0, Math.min(1, value));
+  const h = v * 5 + 1;
+  const i = Math.floor(h);
+  let f = h - i;
+  if ((i & 1) === 0) f = 1 - f;
+  const n = 1 - f;
+  const c = i <= 1 ? [n, 0, 1] : i === 2 ? [0, n, 1] : i === 3 ? [0, 1, n] : i === 4 ? [n, 1, 0] : [1, n, 0];
+  return c.map((x) => Math.round(x * 255));
+}
+/** The same in float32 with numpy's truncation, as client/colormap.py computes it (float32 arrays). */
+function rainbowFloat32(value) {
+  const f32 = Math.fround;
+  const v = f32(Math.max(0, Math.min(1, value)));
+  const h = f32(f32(v * 5) + 1);
+  const i = Math.floor(h);
+  let f = f32(h - i);
+  if ((i & 1) === 0) f = f32(1 - f);
+  const n = f32(1 - f);
+  const c = i <= 1 ? [n, 0, 1] : i === 2 ? [0, n, 1] : i === 3 ? [0, 1, n] : i === 4 ? [n, 1, 0] : [1, n, 0];
+  return c.map((x) => Math.floor(f32(x * 255)));
+}
+const WHITE = [255, 255, 255];
+const AMBER = [255, 210, 63];
+const GREY_FLOOR = 0.2;
+/** The colour a map point should have, from the spec (not from the viewer's code). */
+function expectedColor(mode, range, z, intensity) {
+  if (mode === "height") return rainbow((z + 0.5) / 3);
+  if (range === "sensor" && intensity > 150) return mode === "reflectivity" ? WHITE : AMBER;
+  const t = Math.min(1, intensity / (range === "sensor" ? 150 : 255));
+  if (mode === "reflectivity") return range === "full" ? PYTHON_FULL[intensity] : rainbowFloat32(Math.fround(1 - Math.fround(intensity / 150)));
+  const g = Math.round(255 * (GREY_FLOOR + (1 - GREY_FLOOR) * t));
+  return [g, g, g];
+}
 
 const base = process.argv[2] || "http://localhost:8080";
 const shots = process.argv[3];
@@ -50,6 +91,32 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   const state = (page) => page.evaluate(() => window.mslamDemo);
   const overlay = (page) => page.evaluate(() => document.getElementById("stats").innerText);
   const loaded = (page) => page.waitForFunction(() => window.mslamDemo && !document.getElementById("play").disabled, null, { timeout: 300000 });
+
+  /** Time to switch the colour mode and range with the map on screen: the handler (uniforms only) and the render. */
+  const colorSwitchTiming = async (page, label) => {
+    const mapPoints = (await state(page)).mapPoints;
+    // One timed step: set a control and fire its change event, then wait for two frames (the first one draws the
+    // change). `value` null fires the event of the "Sensor axes" box, which only asks for a render: the baseline.
+    const timed = (id, value) => page.evaluate(([control, v]) => new Promise((resolve) => {
+      const el = document.getElementById(control);
+      if (v !== null) el.value = v;
+      const t0 = performance.now();
+      el.dispatchEvent(new Event("change"));
+      const handler = performance.now() - t0;
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve({ handler, frames: performance.now() - t0 })));
+    }), [id, value]);
+    const baseline = [];
+    for (let k = 0; k < 3; k += 1) baseline.push((await timed("axes", null)).frames);
+    const rows = [];
+    for (const [id, value] of [["color", "reflectivity"], ["range", "full"], ["color", "reflectivity-grey"], ["range", "sensor"], ["color", "height"]]) {
+      rows.push({ id, value, ...(await timed(id, value)) });
+    }
+    const floor = Math.min(...baseline);
+    console.log(`colour switching with ${mapPoints.toLocaleString("en-US")} map points (${label}): render-only baseline, 2 frames, ${baseline.map((v) => v.toFixed(0)).join("/")} ms; ` +
+      rows.map((r) => `${r.id}=${r.value}: handler ${r.handler.toFixed(2)} ms, 2 frames ${r.frames.toFixed(0)} ms`).join("; "));
+    check(rows.every((r) => r.handler < 5), `colour switching (${label}, ${mapPoints} points): the handler takes under 5 ms (max ${Math.max(...rows.map((r) => r.handler)).toFixed(2)} ms), no pass over the points`);
+    check(rows.every((r) => r.frames < floor * 1.5 + 50), `colour switching (${label}): a switch costs one render like any other redraw (max ${Math.max(...rows.map((r) => r.frames)).toFixed(0)} ms for 2 frames, render-only baseline ${floor.toFixed(0)} ms)`);
+  };
 
   // ---- layout: phone and desktop ----
   const rect = (page, selector) => page.evaluate((sel) => {
@@ -163,6 +230,17 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     console.log(`touch hint: ${JSON.stringify(touchHint)}`);
     check(/one finger/i.test(touchHint) && /pinch/i.test(touchHint) && /two fingers/i.test(touchHint), "phone: the touch hint names one-finger orbit, pinch zoom and two-finger pan");
     check(!/wheel|right-drag|W \/ S/.test(touchHint), "phone: the touch hint has no mouse or keyboard words");
+    await phone.selectOption("#color", "reflectivity");
+    await phone.waitForTimeout(250);
+    const legendBox = await rect(phone, "#legend");
+    const panelBox = await rect(phone, "#panel");
+    check(legendBox !== null && legendBox.x >= panelBox.x && legendBox.r <= panelBox.r && await visible(phone, "#range-label") && await visible(phone, "#legend-highlight"),
+      `phone: the legend (${legendBox && legendBox.w.toFixed(0)} px wide) and the Range menu fit the panel at 375 px`);
+    check(await phone.evaluate(() => { const p = document.getElementById("panel"); return p.scrollWidth <= p.clientWidth; }), "phone: the panel has no horizontal overflow with the legend");
+    await phone.evaluate(() => document.getElementById("legend").scrollIntoView({ block: "nearest" }));
+    if (shots) await phone.screenshot({ path: `${shots}/colors-phone-reflectivity-legend.png` });
+    await phone.selectOption("#color", "height");
+    await phone.evaluate(() => document.getElementById("panel").scrollTo(0, 0));
     const speeds = await phone.$$eval("#speed option", (o) => o.map((x) => x.textContent));
     check(speeds.join("|") === "0.25x|0.5x|1x real time|2x|4x|Max", `phone: the speed list is intact (${speeds.join(", ")})`);
     check(await phone.evaluate(() => { const h = document.querySelector("#panel h1"); return h.scrollWidth <= h.clientWidth; }),
@@ -240,6 +318,130 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     await desk.reload();
     await loaded(desk);
     check((await desk.getAttribute("#panel-toggle", "aria-expanded")) === "false", "desktop: the collapsed choice is remembered after a reload");
+    await context.close();
+  }
+
+  // ---- colours: the GPU colouring read back from the screen, and the legend ----
+  if (runLayout) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    watch(page);
+    await page.goto(`${base}/demo.html?recording=living_room_garden&testhooks=1`);
+    await loaded(page);
+    await page.waitForFunction(() => window.mslamTest);
+    const frames = (count = 2) => page.evaluate((n) => new Promise((resolve) => {
+      const step = (left) => (left === 0 ? resolve() : requestAnimationFrame(() => step(left - 1)));
+      step(n);
+    }), count);
+    // 256 points on a 16 x 16 grid of the plane z = 0.05 (or at other heights), spaced 0.3 m apart.
+    const gridXY = (k) => [((k % 16) - 7.5) * 0.3, (Math.floor(k / 16) - 7.5) * 0.3];
+    const place = async (zOf, intensityOf) => {
+      const xyzi = [];
+      for (let k = 0; k < 256; k += 1) xyzi.push(...gridXY(k), zOf(k), intensityOf(k));
+      await page.evaluate((points) => window.mslamTest.setMapPoints(points), xyzi);
+      await frames();
+    };
+    const readBack = async (zOf) => {
+      const spots = await page.evaluate((pts) => pts.map((p) => window.mslamTest.screenOf(p)),
+        Array.from({ length: 256 }, (_, k) => [...gridXY(k), zOf(k)]));
+      const data = (await page.screenshot()).toString("base64");
+      const pixels = await page.evaluate(async ({ png, points }) => {
+        const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob(), { colorSpaceConversion: "none" });
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const g = canvas.getContext("2d", { willReadFrequently: true });
+        g.drawImage(bitmap, 0, 0);
+        return points.map(([x, y]) => Array.from(g.getImageData(Math.floor(x), Math.floor(y), 1, 1).data.slice(0, 3)));
+      }, { png: data, points: spots });
+      // A point within 4 px of another one is ambiguous (the nearer one is drawn over it): not compared.
+      // Nor is one under the panel, the stats or the status chip (translucent, with a shadow of about 40 px).
+      const covers = [await rect(page, "#panel"), await rect(page, "#stats"), await rect(page, "#status")].filter(Boolean);
+      const alone = spots.map((a, i) => spots.every((b, j) => i === j || Math.hypot(a[0] - b[0], a[1] - b[1]) > 4) &&
+        covers.every((r) => a[0] < r.x - 40 || a[0] > r.r + 40 || a[1] < r.y - 40 || a[1] > r.b + 40));
+      return { pixels, alone, spots };
+    };
+    const compare = async (label, mode, range, zOf, intensityOf, tolerance) => {
+      const { pixels, alone, spots } = await readBack(zOf);
+      const compared = alone.filter(Boolean).length;
+      let exact = 0, worst = 0, worstAt = 0;
+      for (let k = 0; k < 256; k += 1) {
+        if (!alone[k]) continue;
+        const want = expectedColor(mode, range, zOf(k), intensityOf(k));
+        const diff = Math.max(...want.map((c, i) => Math.abs(c - pixels[k][i])));
+        if (diff === 0) exact += 1;
+        if (diff > worst) { worst = diff; worstAt = k; }
+      }
+      const detail = worst ? `; worst point ${worstAt} at ${spots[worstAt].map((v) => v.toFixed(1))}: got ${pixels[worstAt]}, want ${expectedColor(mode, range, zOf(worstAt), intensityOf(worstAt))}` : "";
+      console.log(`  ${label}: ${exact}/${compared} pixels exact, worst channel difference ${worst}${detail}`);
+      check(compared >= 240 && worst <= tolerance, `colour readback, ${label}: ${compared} points within ${tolerance} of the expected colour (${exact} exact)`);
+    };
+    const choose = async (mode, range) => {
+      await page.selectOption("#color", mode);
+      if (range && mode !== "height") await page.selectOption("#range", range); // hidden in Height mode
+      await frames();
+    };
+    const flat = () => 0.05;
+    const byIndex = (k) => k;
+    // From just above the ground grid (a point below its lines is darkened by the EDL shading) to above the scale's
+    // end, in a scrambled order so that no point sits right behind or under another on screen.
+    const heightOf = (k) => 0.02 + (2.68 * ((k * 37) % 256)) / 255;
+    console.log("colour readback at 1280x800 (a known map, SwiftShader; each of the 256 points is read at its own screen position):");
+    check((await page.inputValue("#color")) === "height" && !(await visible(page, "#range-label")), "colour: Height is the default and the Range menu is hidden");
+
+    await place(flat, byIndex);
+    for (const [mode, range, tolerance, label] of [
+      ["reflectivity", "sensor", 0, "Reflectivity, Sensor 0-150 (reflectivity k at point k, 151-255 highlighted)"],
+      ["reflectivity", "full", 0, "Reflectivity, Full 0-255, against Python's table"],
+      ["reflectivity-grey", "sensor", 1, "Grey, Sensor 0-150"],
+      ["reflectivity-grey", "full", 1, "Grey, Full 0-255"],
+    ]) {
+      await choose(mode, range);
+      await compare(label, mode, range, flat, byIndex, tolerance);
+    }
+    // EDL shading darkens a point next to a nearer one, so the heights are read with it off (the reflectivity
+    // grid above is flat and is read with it on, and again off below).
+    await page.uncheck("#edl");
+    await place(heightOf, () => 99);
+    await choose("height");
+    await compare("Height, z from 0.02 to 2.7 m (2.5 m and above is red)", "height", "sensor", heightOf, () => 99, 1);
+    // The follow root moves the scene: the height colour is the point's map-frame z, not the view's.
+    await page.evaluate(() => window.mslamTest.setWorldPose([0.5, -0.4, 0.8], 0.6));
+    await frames();
+    await compare("Height with the scene root moved (translation 0.5 -0.4 0.8, yaw 0.6)", "height", "sensor", heightOf, () => 99, 1);
+    await page.evaluate(() => window.mslamTest.setWorldPose([0, 0, 0], 0));
+    // EDL shading off: the colours go through three's direct output path instead of the EDL pass.
+    await place(flat, byIndex);
+    await choose("reflectivity", "full");
+    await compare("Reflectivity Full with EDL shading off, against Python's table", "reflectivity", "full", flat, byIndex, 0);
+    await choose("reflectivity", "sensor");
+    await compare("Reflectivity Sensor with EDL shading off", "reflectivity", "sensor", flat, byIndex, 0);
+    await page.check("#edl");
+
+    // The legend follows the mode and the range.
+    const legend = async () => ({
+      min: await page.innerText("#legend-min"),
+      max: await page.innerText("#legend-max"),
+      range: await visible(page, "#range-label"),
+      highlight: (await visible(page, "#legend-highlight")) ? await page.innerText("#legend-highlight-label") : null,
+      swatch: await page.evaluate(() => getComputedStyle(document.getElementById("legend-swatch")).backgroundColor),
+      bar: await page.evaluate(() => document.getElementById("legend-bar").style.background),
+      barWidth: (await rect(page, "#legend-bar"))?.w ?? 0,
+    });
+    const seen = [];
+    for (const [mode, range] of [["height", "sensor"], ["reflectivity", "sensor"], ["reflectivity", "full"], ["reflectivity-grey", "sensor"], ["reflectivity-grey", "full"]]) {
+      await choose(mode, range);
+      const l = await legend();
+      seen.push(l);
+      console.log(`  legend ${mode}/${range}: ${l.min} .. ${l.max}, range menu ${l.range}, highlight ${l.highlight} ${l.highlight ? l.swatch : ""}`);
+    }
+    check(seen[0].min === "-0.5 m" && seen[0].max === "2.5 m" && !seen[0].range && seen[0].highlight === null, "legend: Height shows -0.5 m to 2.5 m, no Range menu, no highlight");
+    check(seen[1].max.startsWith("150") && seen[1].range && seen[1].highlight !== null && seen[1].swatch === "rgb(255, 255, 255)", "legend: Reflectivity Sensor shows 0 to 150 and the white reflector swatch");
+    check(seen[2].max.startsWith("255") && seen[2].range && seen[2].highlight === null, "legend: Reflectivity Full shows 0 to 255 and no highlight");
+    check(seen[3].highlight !== null && seen[3].swatch === "rgb(255, 210, 63)", "legend: Grey Sensor shows the amber reflector swatch");
+    check(seen[4].highlight === null && seen[4].max.startsWith("255"), "legend: Grey Full has no highlight");
+    // Sensor and Full draw the same rainbow (and grey ramp) over their own ranges, so only the labels differ there.
+    check(new Set([seen[0].bar, seen[1].bar, seen[3].bar]).size === 3, "legend: the colour bar differs between height, reflectivity and grey");
+    check(seen.every((l) => l.barWidth > 150), "legend: the bar is wide enough to read");
+    await choose("height", "sensor");
     await context.close();
   }
 
@@ -398,6 +600,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   const final = await state(page);
   check(final.finished && final.scansDone === final.scansTotal, `living_room_garden at max replays all ${final.scansTotal} scans`);
   check(near(final.pose, LIVING_FINAL, POSE_TOLERANCE), `living final pose matches the node replay of the chunks (${fmt(final.pose)})`);
+  await colorSwitchTiming(page, "living_room_garden, finished");
   await page.close();
 
   // ---- neighboorhood: 1x for a while, then max to the end ----
@@ -444,6 +647,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   check(nbFinal.pose !== null && Math.hypot(nbFinal.pose[0] + 0.2853, nbFinal.pose[1] - 0.8364, nbFinal.pose[2] + 0.1534) < 0.02,
     "neighboorhood map pose is within 2 cm of the float reference position");
   if (nodeReference) check(near(nbFinal.pose, nodeReference, POSE_TOLERANCE), "neighboorhood browser pose equals the node replay");
+  await colorSwitchTiming(nb, "neighboorhood, finished");
   if (shots) await nb.screenshot({ path: `${shots}/browser-check-neighboorhood-final.png` });
 
   check(problems.length === 0, `no console errors or warnings (${problems.length})`);

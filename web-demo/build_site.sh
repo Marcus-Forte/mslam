@@ -26,7 +26,7 @@ work="${MSLAM_WORK_DIR:-$(cd "$repo/../.." && pwd)/tmp}"
 #   setting | measured peak SLAM memory in MB (empty: not measured) | desktop only (1/0) |
 #   where a followed start puts the camera: metres behind the sensor | metres above it
 recordings=(
-  "living_room_garden|test/integration/mslam.jsonc|3|indoor|52|0|5|3"
+  "full-house|test/integration/mslam_pose_graph.jsonc|2|indoor, whole house|88|0|4|2.5"
   "neighboorhood|test/integration/mslam_neighborhood.jsonc|12|outdoor, 214 m walk|919|1|9|5"
 )
 native_image="mdnf1992/cpp-dev"

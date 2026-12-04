@@ -59,7 +59,7 @@ export function describeError(error: unknown): { message: string; outOfMemory: b
   if (OUT_OF_MEMORY.test(text)) {
     return {
       message: "out of memory: the SLAM could not grow its WebAssembly memory. The neighboorhood recording " +
-        "needs about 1 GB and a desktop browser; choose living_room_garden, or reload the page.",
+        "needs about 1 GB and a desktop browser; choose full-house, or reload the page.",
       outOfMemory: true,
     };
   }

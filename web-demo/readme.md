@@ -1,7 +1,7 @@
 # Streaming SLAM demo in the browser
 
-The odometry SLAM runs in a Web Worker as WebAssembly, replaying `living_room_garden` in
-chunks that are streamed to the page. The page draws the map, the trajectory, the current scan
+The SLAM (odometry or pose graph, per recording) runs in a Web Worker as WebAssembly, replaying `full-house` or
+`neighboorhood` in chunks that are streamed to the page. The page draws the map, the trajectory, the current scan
 and the sensor axes with three.js (EDL shading from `viewer/`).
 
 ## Build the site, or run it locally
@@ -37,14 +37,14 @@ Large files stay out of the repository, in the workspace tmp directory
 
 | Path | What |
 |---|---|
-| `tmp/mslam-web-data/living_room_garden/` | chunks, `manifest.json`, `.gz` and `.br` copies |
+| `tmp/mslam-web-data/full-house/` | chunks, `manifest.json`, `.gz` and `.br` copies |
 | `tmp/mslam-wasm-web/wasm/` | `mslam_web.js` and `.wasm` (the browser module) |
 | `tmp/mslam-web-site/` | the served site (demo page, viewer assets, wasm, config, data) |
 | `tmp/mslam-wasm-web.log` | the wasm build log |
 
 The recordings and their settings are the table at the top of `web-demo/build_site.sh`: name, configuration
-(`test/integration/mslam.jsonc` for `living_room_garden`, odometry; `test/integration/mslam_neighborhood.jsonc`
-for `neighboorhood`, pose graph with loop closure, with `num_threads` 1 in the site), fly speed, setting,
+(`test/integration/mslam_pose_graph.jsonc` for `full-house`; `test/integration/mslam_neighborhood.jsonc`
+for `neighboorhood`; both pose graph with loop closure, synchronous, with `num_threads` 1 in the site), fly speed, setting,
 measured peak SLAM memory, and whether it needs a desktop browser. The build writes them, with the download
 size of each recording (its brotli copies), into `data/recordings.json`; the selector text is built from
 those fields, so `neighboorhood` reads like `neighboorhood (outdoor, 214 m walk, ~154 MB download, ~919 MB
@@ -60,7 +60,7 @@ next selection starts a new module) rather than stopping silently.
 - **Controls:** Play / Pause, Step (one scan), Reset, speed 0.25x / 0.5x / 1x real time / 2x / 4x / Max, the
   recording selector, Follow (Off, Position, Position + yaw, Full pose), "Sensor axes", "EDL shading", Colour
   (Height, Reflectivity, Reflectivity (grey)) with its Range and legend. A new start (page load, Reset, another recording) selects Position + yaw; the
-  camera then starts behind and above the sensor, looking at it: 5 m back and 3 m up for `living_room_garden`,
+  camera then starts behind and above the sensor, looking at it: 4 m back and 2.5 m up for `full-house`,
   9 m and 5 m for `neighboorhood` (`followCamera` of the entry in `data/recordings.json`, set in the table of
   `build_site.sh`; 5 and 3 for an entry without one).
 - **Settings panel:** the toggle in its header (a chevron, "Settings" when collapsed; `aria-expanded`,
@@ -77,7 +77,7 @@ next selection starts a new module) rather than stopping silently.
   mouse and keyboard text; there is no fly on a phone (no keys), follow does the moving.
 - **Camera:** orbit with the mouse (drag), pan with right-drag, zoom with the wheel. Fly with
   **W / S** forward and back along the view, **A / D** strafe left and right, **E** up, **Q** down;
-  hold **Shift** to go four times faster. The speed is per recording (3 m/s indoors, 12 m/s on the
+  hold **Shift** to go four times faster. The speed is per recording (2 m/s indoors, 12 m/s on the
   outdoor walk). Keys are ignored while a dropdown has the focus, and choosing from a dropdown moves
   the focus away. With the Follow mode Off, flying moves the orbit centre too; while following, the
   camera keeps its offset from the sensor.
@@ -92,7 +92,7 @@ next selection starts a new module) rather than stopping silently.
 - **Speeds below real time:** the replay time follows the wall clock times the speed, so 0.25x advances
   one second of recording in four seconds. The worker reads a chunk only while the replay is less than
   10 s behind the data it has, so the buffer stays at 10 to 15 s and the page downloads no more than that
-  ahead of the replay (about 10 MB of the 36 MB of the living room after 4 s at 0.25x).
+  ahead of the replay (about 10 MB of the 67 MB of the house after 4 s at 0.25x).
 - **Pose graph (neighboorhood):** the loop closures are applied as the back end publishes them. The
   map is shown in the corrected (map) frame; when an optimization moves it, the back end re-sends the
   map and the page drops the shown map before the re-sent increments (48 corrections in the run).
@@ -133,8 +133,9 @@ next selection starts a new module) rather than stopping silently.
   - The colours are sRGB bytes; the points material drops three's colour-space conversion so they appear as they
     are with and without the EDL shading.
   The last scan is red; the dark line is the sensor path.
-- **Timing:** at 1x the replay takes the recording's duration. At Max, `living_room_garden` takes about
-  3.5 s after load (all 1129 scans, about 2.4 ms SLAM per scan), and `neighboorhood` about 118 s (all
+- **Timing:** at 1x the replay takes the recording's duration. At Max, `full-house` takes about
+  10 s of SLAM (all 2219 scans, 4.6 ms per scan on average in the browser; the node replay of the same chunks 9.7 s),
+  and `neighboorhood` about 118 s (all
   5954 scans, about 19 ms per scan on average, 17 ms at 1x). Measured in headless Chromium on a 11-core
   Apple Silicon host with the machine under load: treat as indicative.
 - **Backpressure:** the worker fetches a chunk only when the replay is less than 10 s behind the
@@ -171,14 +172,16 @@ the range filter drops like the sensor's own misses) and counted; intensity is u
 timestamps are unchanged. The step is stored in each chunk's header, so `pbscan_to_chunks` takes a
 different step when asked (4 mm covers ±131 m).
 
-`living_room_garden` (54.2 s, 1129 scans, 10 846 IMU samples, 10.8 M points, 11 chunks):
+`full-house` (106.5 s, 2219 scans, 21 311 IMU samples, 21.3 M points, 22 chunks, no point beyond ±65.5 m):
 
 | Copy | Bytes | Average rate for real-time playback |
 |---|---|---|
-| flat float (`.flat`, the v1 format) | 173.8 MB | 25.6 Mbit/s |
-| chunks, raw | 76.3 MB | 11.3 Mbit/s |
-| chunks, gzip -9 | 48.0 MB | 7.1 Mbit/s |
-| chunks, brotli -q 11 | 35.8 MB | 5.3 Mbit/s |
+| chunks, raw | 149.9 MB | 11.3 Mbit/s |
+| chunks, gzip -9 | 91.0 MB | 6.8 Mbit/s |
+| chunks, brotli -q 11 | 67.0 MB | 5.0 Mbit/s |
+
+(The earlier indoor sample, `living_room_garden`, 54.2 s and 10.8 M points, was 35.8 MB in brotli, 5.3 Mbit/s;
+it is no longer in the demo, the recording is still in `test/data/`.)
 
 `neighboorhood` (285.7 s, 5954 scans, 57.2 M points, 58 chunks): raw 402.3 MB (11.3 Mbit/s), gzip
 211.1 MB (5.9 Mbit/s), brotli 153.6 MB (4.3 Mbit/s). 385 points (0.0007 %) lie beyond ±65.5 m and are
@@ -218,24 +221,30 @@ server; deploying it is a separate step.
 ## Limits
 
 - Single-threaded WebAssembly (no pthreads, so no COOP/COEP headers).
-- The pose graph runs on `neighboorhood` (its configuration is synchronous, so no thread is started);
-  `living_room_garden` runs odometry. The page shows the map as the back end publishes it.
+- The pose graph runs on both recordings (the configurations are synchronous, so no thread is started);
+  `full-house` runs it too. The page shows the map as the back end publishes it.
 - Memory: the SLAM's WebAssembly heap grows to about 0.9 GB on `neighboorhood` (919 MB at the end of
   the max run; 155 MB after 30 s at 1x). The native replay of the same chunks peaks at 621 MB with the
   pose graph and 507 MB with odometry, so most of it is the SLAM itself (the registration map and the
   loop-closure keyframe views), not the chunks. The page's JS heap was 76 MB and the displayed map is
   1.84 M points. Nothing is bounded: that needs a choice in the SLAM configuration (`map.max_range` or
   `map.max_voxels` change the results and would need the same checks as before). Phones will not hold
-  0.9 GB.
+  0.9 GB. `full-house` is small by comparison: the heap was 88 MB at the end of the max run, the page's JS
+  heap 21 MB and the displayed map 132 378 points, so it has no `desktopOnly` flag.
 - Tested in headless Chromium only (SwiftShader WebGL). Other browsers are unverified. The phone layout and
   gestures are checked with Chromium's touch and mobile emulation, not on a device: iOS Safari (its dynamic
   toolbar, `touch-action`, `100dvh`) and real memory limits are unverified.
 - The page shows the map increments and the scans the SLAM publishes; it does not show the
   raw points before deskew.
-- Quantization moves the final pose of `living_room_garden` by about 0.46 mm in x (native float flat
-  `0.043684327`, native chunks `0.043219952`; both pass the 0.1 m gate). The browser replay gives the
-  same pose as the node replay of the same chunks (`0.042952313`), which differs from the native
-  chunk replay by 0.27 mm: compiler and libm differences, not measured further.
+- `full-house` with `mslam_pose_graph.jsonc` (109 of 141 loop attempts accepted, 228 keyframes): the browser
+  map pose equals the node replay of the chunks to the last digit (`0.011766002 0.011622059 -0.000157906`),
+  0.0166 m from the origin, and is 3.7 mm in x from the native replay of the unquantized recording
+  (`0.008036728 0.011884053 -0.000632587`, 0.0144 m). The odometry alone is not stable against the 2 mm
+  quantization on this recording: its final pose is `0.2695` in x natively with floats and `0.4467` in the
+  node replay of the chunks (the walk is not a closed trajectory in odometry, it drifts about 0.3 to 0.45 m), and
+  the pose graph pulls both back to within 17 mm of the start, which is why the demo uses the pose-graph
+  configuration. Each accepted loop re-sends the map (109 times, 130 000 points at the end), which the page
+  takes in one frame. The native chunk replay was not run for this recording.
 - On `neighboorhood` the WebAssembly and native builds drift apart over the 214 m walk: the odometry
   differs by about 7 cm in z between the node and the native replay of the same chunks, and the loop
   corrected map pose by 1.4 mm in x and 2.2 mrad in yaw. The browser equals the node replay exactly.

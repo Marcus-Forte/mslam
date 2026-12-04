@@ -1,7 +1,7 @@
 // Headless check of the streaming demo (web-demo/run.sh serves it). Needs playwright-core and a
 // Chromium; in the dev container: `npm install playwright-core@1` in a scratch directory, then
 //   node browser_check.js http://host.docker.internal:8080 <screenshot dir> [node-reference.json]
-// Checks, on living_room_garden: step advances one scan; play at 4x advances; pause stops; reset returns to
+// Checks, on full-house: step advances one scan; play at 4x advances; pause stops; reset returns to
 // scan 0; the whole recording at max speed reaches the last scan with the expected final pose. On
 // neighboorhood: loads, plays at 1x for a while, runs at max to the end and reports the time and the
 // final map pose (against the node replay of the same chunks, when the reference file is given, and
@@ -20,7 +20,10 @@ const fs = require("fs");
 const path = require("path");
 const { chromium } = require("playwright-core");
 
-const LIVING_FINAL = [0.042952313, -0.000577927, 0.001069972, -0.003671951, 0.002157509, 0.487196007];
+// Map pose at the end of full-house (pose graph, the site's configuration) from the node replay of the same chunks:
+//   node mslam_replay.js config/full-house.jsonc data/full-house/manifest.json
+const HOUSE_FINAL = [0.011766002, 0.011622059, -0.000157906, 0.000897712, -0.002215343, 0.043450838];
+const HOUSE_SCANS = 2219;
 // Native replay of the same 2 mm chunks with pose graph (wasm/replay.cc, the web config): map frame.
 const NEIGHBOR_NATIVE_MAP = [-0.281880660, 0.839457862, -0.145943188, 0.069684151, 0.140787590, 1.267686392];
 const POSE_TOLERANCE = 1e-6;
@@ -139,7 +142,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     const context = await browser.newContext(phoneOptions);
     const phone = await context.newPage();
     watch(phone);
-    await phone.goto(`${base}/demo.html?recording=living_room_garden`);
+    await phone.goto(`${base}/demo.html?recording=full-house`);
     await loaded(phone);
     const coarse = await phone.evaluate(() => matchMedia("(pointer: coarse)").matches);
     check(coarse, "touch emulation reports a coarse pointer");
@@ -158,7 +161,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
 
     // Play and Pause from the collapsed bar.
     const stats0 = await phone.innerText("#stats");
-    check(/^scan 0\/1129 · 0\.0 s · 0\.0 ms$/.test(stats0), `phone: the stats are one line (${JSON.stringify(stats0)})`);
+    check(new RegExp(`^scan 0/${HOUSE_SCANS} · 0\\.0 s · 0\\.0 ms$`).test(stats0), `phone: the stats are one line (${JSON.stringify(stats0)})`);
     check(!(await visible(phone, "#stats-body")) && (await phone.getAttribute("#stats-toggle", "aria-expanded")) === "false",
       "phone: the full stats list is closed");
     await phone.tap("#play");
@@ -166,7 +169,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     check((await state(phone)).playing, "phone: Play from the collapsed bar plays");
     check(await phone.isEnabled("#pause"), "phone: Pause is enabled while playing");
     const line = await phone.innerText("#stats");
-    check(/^scan \d+\/1129 · \d+\.\d s · \d+(\.\d)? ms$/.test(line), `phone: the compact line follows the replay (${JSON.stringify(line)})`);
+    check(new RegExp(`^scan \\d+/${HOUSE_SCANS} · \\d+\\.\\d s · \\d+(\\.\\d)? ms$`).test(line), `phone: the compact line follows the replay (${JSON.stringify(line)})`);
     const hud = { status: await rect(phone, "#status"), stats: await rect(phone, "#stats") };
     const collapsedOverlap = overlap(hud.status, hud.stats);
     console.log(`phone, stats closed: status ${JSON.stringify(hud.status)}, stats ${JSON.stringify(hud.stats)}, gap ${gapOf(hud.status, hud.stats).toFixed(1)} px`);
@@ -283,7 +286,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const desk = await context.newPage();
     watch(desk);
-    await desk.goto(`${base}/demo.html?recording=living_room_garden`);
+    await desk.goto(`${base}/demo.html?recording=full-house`);
     await loaded(desk);
     check(!(await desk.evaluate(() => matchMedia("(pointer: coarse)").matches)), "desktop: the pointer is fine");
     check((await desk.getAttribute("#panel-toggle", "aria-expanded")) === "true", "desktop: the settings panel starts expanded");
@@ -327,7 +330,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
     watch(page);
-    await page.goto(`${base}/demo.html?recording=living_room_garden&testhooks=1`);
+    await page.goto(`${base}/demo.html?recording=full-house&testhooks=1`);
     await loaded(page);
     await page.waitForFunction(() => window.mslamTest);
     const frames = (count = 2) => page.evaluate((n) => new Promise((resolve) => {
@@ -467,7 +470,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   if (runLayout) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
-    const manifest = await (await fetch(`${base}/data/living_room_garden/manifest.json`)).json();
+    const manifest = await (await fetch(`${base}/data/full-house/manifest.json`)).json();
     const problemsHere = [];
     page.on("console", (m) => {
       if (m.text().includes("GL Driver Message")) return;
@@ -486,12 +489,12 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
       if (url.includes("chunk_0001")) await route.fulfill({ status: 200, headers: { "content-type": "application/octet-stream" }, body: Buffer.alloc(0) });
       else await route.fulfill({ status: 200, headers: { "content-type": "application/octet-stream" }, body: Buffer.alloc(manifest.chunks[2].bytes, 0x41) });
     });
-    await page.goto(`${base}/demo.html?recording=living_room_garden&autoplay=max`);
+    await page.goto(`${base}/demo.html?recording=full-house&autoplay=max`);
     await page.waitForFunction(() => window.mslamDemo && (window.mslamDemo.finished || window.mslamDemo.errors.length > 0), null, { timeout: 300000, polling: 250 });
     const end = await state(page);
     check(end.errors.length === 0 && end.finished && end.scansDone === end.scansTotal,
       `broken chunks (empty chunk 1, wrong magic chunk 2) are refetched and the replay finishes (${end.scansDone} of ${end.scansTotal} scans, errors: ${JSON.stringify(end.errors)})`);
-    check(near(end.pose, LIVING_FINAL, POSE_TOLERANCE), `the replay after the retries ends at the usual final pose (${fmt(end.pose)})`);
+    check(near(end.pose, HOUSE_FINAL, POSE_TOLERANCE), `the replay after the retries ends at the usual final pose (${fmt(end.pose)})`);
     const warnings = problemsHere.filter((p) => p.startsWith("warning"));
     check(warnings.length === 2 && warnings.every((w) => /chunk_000[12]\.mslc/.test(w) && w.includes("fetching it again")) && problemsHere.length === 2,
       `the retry logs one console warning per broken chunk and nothing else (${JSON.stringify(problemsHere)})`);
@@ -501,7 +504,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     const byFile = new Map(manifest.chunks.map((c) => [c.file, c.hash]));
     const wellFormed = requested.every((u) => {
       const { pathname, search } = new URL(u);
-      return /^\/data\/living_room_garden\/chunk_\d+\.mslc$/.test(pathname) && search === `?v=${byFile.get(pathname.split("/").pop())}` && /^\?v=[0-9a-f]{12}$/.test(search);
+      return /^\/data\/full-house\/chunk_\d+\.mslc$/.test(pathname) && search === `?v=${byFile.get(pathname.split("/").pop())}` && /^\?v=[0-9a-f]{12}$/.test(search);
     });
     check(requested.length > 0 && manifest.chunks.every((c) => /^[0-9a-f]{12}$/.test(c.hash)) && wellFormed,
       `every chunk request is chunk_NNNN.mslc?v=<the manifest's hash> (${requested.length} requests, e.g. ${requested[0].split("/").pop()})`);
@@ -512,14 +515,14 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     const oldPage = await old.newPage();
     const oldRequests = [];
     oldPage.on("request", (r) => { if (/chunk_\d+\.mslc/.test(r.url())) oldRequests.push(r.url()); });
-    await oldPage.route("**/data/living_room_garden/manifest.json", async (route) => {
+    await oldPage.route("**/data/full-house/manifest.json", async (route) => {
       const stripped = { ...manifest, chunks: manifest.chunks.map(({ hash, ...rest }) => rest) };
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(stripped) });
     });
-    await oldPage.goto(`${base}/demo.html?recording=living_room_garden&autoplay=max`);
+    await oldPage.goto(`${base}/demo.html?recording=full-house&autoplay=max`);
     await oldPage.waitForFunction(() => window.mslamDemo && (window.mslamDemo.finished || window.mslamDemo.errors.length > 0), null, { timeout: 300000, polling: 250 });
     const oldEnd = await state(oldPage);
-    check(oldEnd.finished && oldEnd.errors.length === 0 && near(oldEnd.pose, LIVING_FINAL, POSE_TOLERANCE) && oldRequests.length === manifest.chunks.length && oldRequests.every((u) => !u.includes("?")),
+    check(oldEnd.finished && oldEnd.errors.length === 0 && near(oldEnd.pose, HOUSE_FINAL, POSE_TOLERANCE) && oldRequests.length === manifest.chunks.length && oldRequests.every((u) => !u.includes("?")),
       `a manifest without hashes plays to the usual final pose with plain chunk URLs (${oldRequests.length} requests, no query)`);
     await old.close();
 
@@ -528,7 +531,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     const brokenPage = await broken.newPage();
     let brokenRequests = 0;
     await brokenPage.route(/chunk_0001\.mslc/, (route) => { brokenRequests += 1; return route.fulfill({ status: 200, body: Buffer.alloc(0) }); });
-    await brokenPage.goto(`${base}/demo.html?recording=living_room_garden&autoplay=max`);
+    await brokenPage.goto(`${base}/demo.html?recording=full-house&autoplay=max`);
     await brokenPage.waitForFunction(() => window.mslamDemo && window.mslamDemo.errors.length > 0, null, { timeout: 120000, polling: 250 });
     const shown = await brokenPage.innerText("#status");
     check(brokenRequests === 2 && shown.startsWith("Error:") && shown.includes("chunk_0001.mslc"),
@@ -571,10 +574,10 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     return;
   }
 
-  // ---- living_room_garden: step, play, pause, reset, max ----
+  // ---- full-house: step, play, pause, reset, max ----
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   watch(page);
-  await page.goto(`${base}/demo.html?recording=living_room_garden`);
+  await page.goto(`${base}/demo.html?recording=full-house`);
   await loaded(page);
   await page.click("#step");
   await page.waitForFunction(() => window.mslamDemo.scansDone === 1, null, { timeout: 120000 });
@@ -586,7 +589,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   const behind = Math.hypot(cam[0] - sensorAt[0], cam[1] - sensorAt[1]);
   check(first.follow === "position-yaw" && (await page.inputValue("#follow")) === "position-yaw",
     `default follow on load is Position + yaw (${first.follow})`);
-  const spot = (await (await fetch(`${base}/data/recordings.json`)).json()).find((r) => r.name === "living_room_garden").followCamera;
+  const spot = (await (await fetch(`${base}/data/recordings.json`)).json()).find((r) => r.name === "full-house").followCamera;
   check(Math.abs(behind - spot.backM) < 0.05 && Math.abs(cam[2] - sensorAt[2] - spot.upM) < 0.05,
     `camera starts behind and above the sensor as recordings.json says (${behind.toFixed(2)} m horizontal of ${spot.backM}, ${(cam[2] - sensorAt[2]).toFixed(2)} m up of ${spot.upM})`);
   if (shots) await page.screenshot({ path: `${shots}/browser-check-default-follow.png` });
@@ -606,7 +609,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   check((await page.inputValue("#follow")) === "position-yaw", "reset restores the default follow in the dropdown");
   if (shots) await page.screenshot({ path: `${shots}/browser-check-stepped.png` });
 
-  const lookahead = await (await fetch(`${base}/data/living_room_garden/manifest.json`)).json();
+  const lookahead = await (await fetch(`${base}/data/full-house/manifest.json`)).json();
 
   // ---- speeds below real time: sim time follows wall time times the speed; the buffer stays bounded ----
   for (const speed of ["0.25", "0.5"]) {
@@ -636,7 +639,7 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
     await page.waitForTimeout(200);
   }
 
-  // ---- follow modes and WASD on living_room_garden (paused, so the sensor is still) ----
+  // ---- follow modes and WASD on full-house (paused, so the sensor is still) ----
   await page.selectOption("#speed", "1");
   await page.click("#play");
   await page.waitForFunction(() => window.mslamDemo.scansDone >= 40, null, { timeout: 120000 });
@@ -690,9 +693,9 @@ const fmt = (v) => (v ? v.map((x) => x.toFixed(9)).join(" ") : "none");
   await page.click("#play");
   await page.waitForFunction(() => window.mslamDemo.finished || window.mslamDemo.errors.length > 0, null, { timeout: 900000, polling: 250 });
   const final = await state(page);
-  check(final.finished && final.scansDone === final.scansTotal, `living_room_garden at max replays all ${final.scansTotal} scans`);
-  check(near(final.pose, LIVING_FINAL, POSE_TOLERANCE), `living final pose matches the node replay of the chunks (${fmt(final.pose)})`);
-  await colorSwitchTiming(page, "living_room_garden, finished");
+  check(final.finished && final.scansDone === final.scansTotal, `full-house at max replays all ${final.scansTotal} scans`);
+  check(near(final.pose, HOUSE_FINAL, POSE_TOLERANCE), `full-house final pose matches the node replay of the chunks (${fmt(final.pose)})`);
+  await colorSwitchTiming(page, "full-house, finished");
   await page.close();
 
   // ---- neighboorhood: 1x for a while, then max to the end ----

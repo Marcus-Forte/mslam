@@ -2,7 +2,7 @@
 # Writes a gzip -9 and a brotli -q 11 copy of every chunk next to it, and their sizes into the
 # manifest. Caddy serves the copies with `precompressed br gzip`; web-demo/serve.py does the same.
 # Runs in the dev container (brotli is installed there, apt package brotli):
-#   docker exec mslam-claude bash /workspaces/mslam/wasm/precompress.sh /workspaces/tmp/mslam-web-data/living_room_garden
+#   docker exec mslam-claude bash /workspaces/mslam/wasm/precompress.sh /workspaces/tmp/mslam-web-data/full-house
 set -euo pipefail
 
 dir="${1:?usage: precompress.sh <chunk directory>}"

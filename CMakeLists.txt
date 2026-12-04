@@ -1,6 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
 project(mslam)
 
+# WebAssembly (Emscripten) build: the SLAM core and the flat-recording replay only, see
+# cmake/wasm.cmake. It returns before any native dependency is looked up.
+option(MSLAM_WASM "Build the SLAM core and the flat replay driver for WebAssembly (Emscripten)" OFF)
+if(MSLAM_WASM)
+  include(cmake/wasm.cmake)
+  return()
+endif()
+
 include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -75,6 +83,9 @@ target_link_libraries(register_scans maps slam slam_io mslam::config)
 add_executable(register_scans2d EXCLUDE_FROM_ALL
 src/register_scans2d.cc)
 target_link_libraries(register_scans2d maps slam slam_io mslam::config)
+
+# Flat recordings for the WebAssembly replay (not built by default; see wasm/CMakeLists.txt).
+add_subdirectory(wasm)
 
 install(
 	TARGETS mslam

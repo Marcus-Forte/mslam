@@ -21,6 +21,27 @@ target_link_libraries(test_point_cloud_io slam slam_io scan_recorder GTest::gtes
 
 gtest_discover_tests(test_point_cloud_io)
 
+# Flat recordings for the WebAssembly replay (wasm/FlatRecording.hh).
+add_executable(test_flat_recording
+test_flat_recording.cc)
+target_link_libraries(test_flat_recording GTest::gtest_main)
+
+gtest_discover_tests(test_flat_recording)
+
+add_executable(test_chunk_format
+test_chunk_format.cc)
+target_link_libraries(test_chunk_format replay_core GTest::gtest_main)
+
+gtest_discover_tests(test_chunk_format)
+
+add_executable(test_web_session
+test_web_session.cc)
+target_link_libraries(test_web_session replay_core GTest::gtest_main)
+target_compile_definitions(test_web_session
+  PRIVATE MSLAM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+gtest_discover_tests(test_web_session)
+
 add_executable(test_scan_sequence_registration
 test_scan_sequence_registration.cc)
 target_link_libraries(test_scan_sequence_registration slam maps GTest::gtest_main)

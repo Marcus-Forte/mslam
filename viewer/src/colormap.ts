@@ -2,7 +2,7 @@
  * Rainbow colormap matching _getRainbowColor from msensor (see client/colormap.py).
  * Maps a normalized [0,1] value to an RGB triplet in [0,1].
  */
-function rainbowInto(value: number, out: Uint8Array, offset: number): void {
+export function rainbowInto(value: number, out: Uint8Array, offset: number): void {
   const v = Math.max(0, Math.min(1, value));
   const h = v * 5.0 + 1.0;
   const i = Math.floor(h);

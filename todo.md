@@ -1,7 +1,8 @@
 # TODO
 
 - Map saving (dense and sparse)
-- Trajectory saving for offline dense reconstruction
+- Trajectory saving for offline dense reconstruction (plan: "Trajectory export"
+  below)
 
 ## Deskew (2026-12-07)
 
@@ -199,3 +200,171 @@ simulator supports it.
       samples" warning into a counter.
 - Items 6 and 7 stay documented limitations unless an external IMU or a moving
   start is needed.
+
+## Trajectory export for offline dense reconstruction (2026-12-07)
+
+Export a loop-corrected trajectory, then rebuild a dense cloud from the raw
+`.pbscan` with it. A second pass reviewed the design against the code and its
+findings are folded in. Nothing is implemented or measured; the review could
+not read the LFS recordings or build. Tags as in the Deskew section.
+
+### Why
+
+- The published map is thinned on purpose (`min_intensity`, range filter,
+  voxel filter, `max_points_per_voxel`) and `--save-map` writes that map. The
+  raw recording holds everything: 10.8M points on `living_room_garden`.
+- `bench_slam --trajectory` cannot be used for this [code]:
+  - it writes `slam.state()`, i.e. the odom frame without the pose-graph
+    corrections;
+  - its timestamp is the scan header (first point) while the state is at the
+    last point, 47.995 ms later;
+  - rotation is in Euler angles.
+  It stays as it is: `plot_imu_fusion.py` and `msim compare` read it.
+- The live viewer looks corrected only because `SlamPipeline` applies
+  `T_map_odom` on the output side and re-sends keyframe poses after each
+  optimization. No corrected per-scan trajectory exists anywhere [code].
+
+### Facts the design rests on
+
+- Per scan, `T_map_scan = (poses[k] · poses_odom[k]⁻¹) · T_odom_scan`, k = the
+  keyframe the scan went into. It is the model of the published map
+  (`pose_k · mini_map_k`) [code].
+  - `Keyframe::pose_odom` is the odom pose of the scan that opened it
+    (`KeyframeBuilder.cc:273`).
+  - Keyframe 0 is the gauge at the exact identity, so seed rows resolve to the
+    identity.
+  - A keyframe not yet in the result gets `T_map_odom · pose_odom` when it is
+    inserted, so `T_map_odom · T_odom_scan` is the right fallback for the open
+    keyframe and for keyframes queued for the worker.
+  - After `finish()` synchronous and worker mode end with the same graph.
+- One row per scan, no IMU-rate rows: the per-IMU-sample states are open-loop
+  predictions overwritten at each registration (they jump by the first-round
+  correction, about 9 mm / 1.2 mrad on `living_room_garden`), and the IMU
+  samples are in the recording anyway [code].
+- The exported pose is the LiDAR frame's: the map is built from LiDAR points
+  and the driver applies no extrinsic [code, msensor]. The IMU sits a few cm
+  away (not verified). Gyro rotation does not need the lever arm; any use of
+  the accelerometer would.
+- **Translation lags rotation.** The online deskew is rotation-only (Deskew
+  item 1), so the point-to-plane fit puts the translation at about mid-scan
+  while the rotation is at t_end [computed]. The IMU factor (weight 0.003,
+  previous pose fixed) does not pull it back. The simulator figures fit:
+  16.3 / 27.3 mm mean / max position error with 0.41 mrad rotation error,
+  against v·24 ms = 15 / 30 mm at that trajectory's 0.63 m/s mean and 1.25 m/s
+  peak. If Deskew Step 1 lands, the lag goes away and the file's meaning
+  changes.
+- Scans are contiguous only in the normal case: 100 packets × 96 points,
+  48 ms, t_end = header + 47.995 ms, 5 µs to the next header [msensor]. It
+  breaks at the first row, after a Reset, at live drops, at raw-empty scans
+  (both loops skip them), at stale data or clock jumps, and at UDP packet loss
+  (the scan then spans more than 48 ms and `t_i = header + i·5 µs` is wrong
+  after the gap).
+
+### Part A: export
+
+Results stay bit-identical; only new outputs.
+
+- [ ] Record per back-end scan: `{stamp_ns, T_odom_scan, keyframe_id}`.
+  - One helper, called where `backend_->onScan` is called (`processScan` and
+    `initScan`), in both strategies (odometry: no keyframe). Not in
+    `processSyncedScan`: `processScan` is public and the tests call it
+    directly, and seed scans and `!with_lidar` return inside it.
+  - `stamp_ns` = `registrationTimeNs(scan)` (t_end). Seed scans record the
+    identity, not `slam_.getTransform()` (the state moves during the seed
+    scans: roll and pitch from the accelerometer, IMU integration).
+  - keyframe id = `backend_->sealedKeyframes()` right after `onScan` and
+    before `sealOpenKeyframe()`, so the 10th seed scan stays in keyframe 0. No
+    `onScan` signature change.
+  - `reset()` clears the records and logs it. After a Reset there are no seed
+    scans and the first scan opens keyframe 0.
+  - Size: 144–160 B per record (`Affine3d` is 4×4 doubles), about 12 MB per
+    hour at 20.8 Hz. Unbounded, accepted.
+- [ ] `PoseGraphResult::poses_odom` (one per keyframe).
+- [ ] Pure `resolveTrajectory(records, result)` using the expression
+      `(poses[k] * inverseRigid(poses_odom[k])) * T` of
+      `PoseGraphBackend.cc:354-355` and `bench_slam.cc:214`, so the last row
+      equals the printed map pose bit for bit once an optimization ran (before
+      that, to rounding). Fallback as above.
+- [ ] TUM writer: 8 columns (`t x y z qx qy qz qw`; evo rejects more), t =
+      t_end in seconds formatted from the integer ns, written once at the end
+      (a later loop closure changes earlier rows). `#` header lines: t_end
+      convention, `points_per_second`, strategy, config, deskew mode with the
+      translation-lag caveat, keyframe and loop counts.
+  - Refuse to export, or flag it in the header, where the stamp or the pose
+    means something else: `points_per_second` 0 (stamp falls back to the
+    header); deskew off, IMU off or no IMU sample in a scan (the pose is a
+    scan average); LiDAR off (`bench_slam` would write 10 identity seed rows,
+    live none).
+- [ ] `bench_slam --poses <out.tum>` (name open), written after `finish()`.
+      Fix the `--trajectory` doc comment (`bench_slam.cc:28`): it writes one
+      row per processed scan, seed scans included.
+- [ ] `mslam` flag: after `runner.run()` returns (the main thread is the SLAM
+      thread), restore `SIG_DFL`, call `pipeline.finish()`, write. Today
+      `main.cc` never calls `finish()`, so the last keyframe, and a loop it
+      would close, are lost.
+  - Caveats: a Reset requested just before the stop is not applied; the held
+    scan is dropped; `finish()` re-sends the whole map to viewers;
+    `docker stop` gives 10 s before SIGKILL. If killed, nothing is written:
+    the recording is the source of truth and `bench_slam` reproduces it.
+  - Live runs drop scans, so the reference path is: record, then
+    `bench_slam`. In local mode there is no sensor server for
+    `remote_recorder`; use `sensor_publisher` and remote mode.
+- [ ] Tests:
+  - `resolveTrajectory` unit: a synthetic two-keyframe graph with a known
+    correction; an empty result gives the odom poses; the fallback for a
+    keyframe not in the result.
+  - `test_slam_pipeline` (synthetic scans): one row per back-end scan in both
+    strategies; odometry rows equal the recorded `T_odom_scan` (seed rows are
+    the identity); the 10th seed scan in keyframe 0 and the next scan in
+    keyframe 1; Reset clears; synchronous and worker mode give identical rows
+    after `finish()`.
+  - `NeighborhoodLoopClosure` (reuse its replay): each keyframe's opening row
+    equals `poses[k]` within 1e-9; the last row equals
+    `mapFromOdom() * getTransform()` bit for bit.
+  - `bench_slam` references unchanged.
+- [ ] Measure the seams at keyframe boundaries on `neighboorhood`: at the
+      first scan s of each keyframe,
+      `se3Log((T_map(s−1)⁻¹ T_map(s)) · (T_odom(s−1)⁻¹ T_odom(s))⁻¹)`. Not
+      the total correction: a correction rotation difference δθ moves a point
+      at distance |p| from the map origin by δθ·|p|. Add SE(3) interpolation
+      of the correction between keyframes only if the seams show against the
+      map noise.
+
+### Part B: dense reconstruction
+
+- [ ] Baseline first, the "mslam model": a tool (or a `bench_slam` pass)
+      reusing `ScanPlayer`, `deskewInto` and `writePlyPointCloud`. Per scan:
+      rotation-only deskew to t_end, `T_map_scan`, drop misses `(0,0,0)`
+      (they would draw a line along the trajectory) and near points, own
+      intensity and range filters. This matches what the map and the loop
+      verification saw.
+  - Match rows to scans by recomputing t_end with the integer formula of
+    `ImuScanSync.cc:32-38`, so a live export with dropped scans still matches;
+    a scan without a row is skipped. Refuse repeated or backward stamps.
+- [ ] Measure Δ, the translation lag: make `msim compare` interpolate the
+      ground truth and sweep the time offset; on real data, the Deskew Step 0
+      signature.
+- [ ] Continuous variant, only once Δ is known:
+  - rotation from the gyro between the scan poses, closed on both ends (the
+    residual spread in the tangent space), with one hold convention chosen
+    explicitly (Deskew item 3). Linear rotation interpolation is not enough:
+    a 1 rad/s rate change within a scan gives α·T²/8 ≈ 6 mrad, 6 cm at 10 m
+    [computed];
+  - translation interpolated linearly with knots at t_end − Δ (needs rows
+    k−1, k, k+1); no accelerometer double integration (a·T²/8 = 0.3 mm at
+    1 m/s²);
+  - gap rule: where scans are not contiguous (see above), fall back to the
+    baseline for that scan;
+  - keep it only if it beats the baseline on msim ground truth and on the
+    plane thickness of opposite-direction passes.
+- Expected quality [judgment]: about 2 cm indoors (Mid360 range noise; loop
+  verification RMS 7–29 mm on `living_room_garden`), worse outdoors (54–74 mm
+  RMS on the `neighboorhood` return). The translation lag alone (15–30 mm at
+  walking speed) takes most of the 0.05 m of REQ-007 and REQ-009 until Deskew
+  Step 1 or the continuous variant removes it.
+
+### Stale documentation found
+
+- AGENTS.md says `main.cc` requests a scan queue of 1; `main.cc:32` has 5
+  (`SensorInput` itself keeps 1).
+- `bench_slam.cc:28` says "one row per registered scan" (see Part A).

@@ -46,6 +46,9 @@ public:
 
   const FirstRoundIncrement &lastFirstRound() const { return first_round_; }
 
+  /// The fit of the last Align()'s final pose to its last round's constraints.
+  const RegistrationFit &lastFit() const { return fit_; }
+
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
 
@@ -63,6 +66,7 @@ private:
   /// SE3Manifold x Euclidean(18), shared with the optimizer and its costs.
   std::shared_ptr<const moptim::IManifold<double>> manifold_;
   FirstRoundIncrement first_round_;
+  RegistrationFit fit_;
 };
 
 } // namespace mslam

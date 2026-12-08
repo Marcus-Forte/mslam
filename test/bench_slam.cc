@@ -9,7 +9,8 @@
 //
 //   bench_slam <config.jsonc> <recording.pbscan> [repeats] [--save-map out.ply]
 //              [--imu-fusion <preintegration_factor|dead_reckoning>]
-//              [--trajectory out.csv] [--threads <n>]
+//              [--deskew-translation <on|off>]
+//              [--trajectory out.csv] [--tum out.tum] [--threads <n>]
 //              [--strategy <odometry|pose_graph>]
 //
 // Prints one line per run: the scan count, the total and per-stage wall time
@@ -25,11 +26,39 @@
 // both ways of using the IMU: the preintegration factor in the joint
 // optimization, or dead reckoning that only seeds a pose-only registration.
 //
+// --deskew-translation overrides preprocessor.deskew_translation of the config
+// (also in the header of --tum), so one binary and one config give an A/B of
+// the rotation-only deskew against the rotation and translation deskew. The
+// config's own value is on unless it says false, whenever deskew, imu and
+// points_per_second > 0 allow it; "on" is refused when one of them is off.
+//
+// Besides the pose lines, a run prints `registration:` (IMU-path and LiDAR-only
+// scan counts, the mean first-round correction, and the mean final point-to-
+// plane RMS in mm and the mean matched fraction of the scans: the last round's
+// constraints at the final pose, Slam::lastFit()), `imu sync:`, `scan timing:`
+// (points per scan and the gap between scan stamps against the previous scan's
+// points / points_per_second: the packet-loss and clock audit) and `deskew:`
+// (the Preprocessor counters).
+//
 // --trajectory writes a CSV with one row per registered scan (last run only,
-// opened before the first run like --save-map): the scan timestamp (ns), the
-// pose (x y z roll pitch yaw), velocity, gyro bias and accel bias after the
-// scan, and the first registration round's correction in mm and mrad (empty
-// when that round found no correspondences). tools: test/plot_imu_fusion.py.
+// opened before the first run like --save-map; the first
+// SlamPipeline::kInitScans scans only seed the map and have no row): the scan
+// timestamp (ns), the pose (x y z roll pitch yaw), velocity, gyro bias and
+// accel bias after the scan, and the first registration round's correction in
+// mm and mrad (empty when that round found no correspondences) and, last, the
+// final point-to-plane RMS in mm and the matched fraction (empty when no round
+// found constraints). tools:
+// test/plot_imu_fusion.py, dense_cloud.
+//
+// --tum writes the trajectory in the TUM format (`t x y z qx qy qz qw`, t =
+// the scan's last point, one row per scan including the seed scans): the
+// poses of SlamPipeline::scanRecords() resolved against the final pose-graph
+// result, so with the pose graph they are in the loop-corrected map frame
+// (docs/arch.md, "Trajectory export"; readme). Last run only, opened before the
+// first run like --save-map, written after finish(). The config must have
+// preprocessor.points_per_second > 0 and the LiDAR on. With the pose graph a
+// `seams:` line follows: how far the correction jumps between the last scan of
+// a keyframe and the first of the next (min / median / max).
 //
 // --threads overrides slam.num_threads of the config (1 sequential, 0 every
 // hardware thread). The pose must not depend on it.
@@ -49,10 +78,12 @@
 #include "mslam/map/Voxel.hh"
 #include "mslam/map/VoxelHashMap.hh"
 #include "mslam/slam/PointCloudIO.hh"
+#include "mslam/slam/SE3.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/slam/Transform.hh"
+#include "mslam/slam/TumTrajectory.hh"
 
 #include <spdlog/spdlog.h>
 
@@ -104,7 +135,7 @@ private:
 
 const char *const k_trajectory_header =
     "timestamp_ns,x,y,z,roll,pitch,yaw,vx,vy,vz,bgx,bgy,bgz,bax,bay,baz,"
-    "first_round_mm,first_round_mrad\n";
+    "first_round_mm,first_round_mrad,final_rms_mm,matched_fraction\n";
 
 /// Appends the state after a scan and the first-round correction of that scan.
 void appendTrajectoryRow(std::string &out, std::uint64_t timestamp_ns,
@@ -118,8 +149,14 @@ void appendTrajectoryRow(std::string &out, std::uint64_t timestamp_ns,
       s.velocity.y(), s.velocity.z(), s.gyro_bias.x(), s.gyro_bias.y(),
       s.gyro_bias.z(), s.accel_bias.x(), s.accel_bias.y(), s.accel_bias.z());
   if (const auto &first = slam.lastFirstRound(); first.valid) {
-    out += fmt::format("{:.6f},{:.6f}\n", 1e3 * first.translation_m,
+    out += fmt::format("{:.6f},{:.6f},", 1e3 * first.translation_m,
                        1e3 * first.rotation_rad);
+  } else {
+    out += ",,";
+  }
+  if (const auto &fit = slam.lastFit(); fit.valid) {
+    out +=
+        fmt::format("{:.6f},{:.6f}\n", 1e3 * fit.rms_m, fit.matchedFraction());
   } else {
     out += ",\n";
   }
@@ -227,21 +264,70 @@ void printPoseGraph(const mslam::PoseGraphResult &graph,
               odom.translation().norm(), map_position.norm());
 }
 
+/// Pose-graph strategy: how far the keyframe correction jumps between
+/// neighbouring scans at a keyframe boundary. At the first scan s of each
+/// keyframe k >= 1 it is
+/// `se3Log((T_map(s-1)^-1 T_map(s)) * (T_odom(s-1)^-1 T_odom(s))^-1)`: the
+/// motion the map-frame trajectory has between the two scans that the odometry
+/// does not. Not the correction itself: a rotation difference moves a point at
+/// distance |p| by dtheta * |p|.
+void printSeams(std::span<const mslam::ScanRecord> records,
+                std::span<const mslam::StampedPose> map) {
+  std::vector<double> translation_mm;
+  std::vector<double> rotation_mrad;
+  for (std::size_t s = 1; s < records.size(); ++s) {
+    if (records[s].keyframe_id < 1 ||
+        records[s].keyframe_id == records[s - 1].keyframe_id) {
+      continue;
+    }
+    const Eigen::Affine3d map_step =
+        mslam::inverseRigid(map[s - 1].pose) * map[s].pose;
+    const Eigen::Affine3d odom_step =
+        mslam::inverseRigid(records[s - 1].T_odom_scan) *
+        records[s].T_odom_scan;
+    const mslam::Vector6d seam = mslam::se3Log(
+        Eigen::Affine3d(map_step * mslam::inverseRigid(odom_step)));
+    translation_mm.push_back(1e3 * seam.head<3>().norm());
+    rotation_mrad.push_back(1e3 * seam.tail<3>().norm());
+  }
+  if (translation_mm.empty()) {
+    std::printf("  seams: n=0\n");
+    return;
+  }
+  const auto min = [](const std::vector<double> &v) {
+    return *std::min_element(v.begin(), v.end());
+  };
+  const auto max = [](const std::vector<double> &v) {
+    return *std::max_element(v.begin(), v.end());
+  };
+  std::printf("  seams: n=%zu | translation %.3f/%.3f/%.3f mm | rotation "
+              "%.3f/%.3f/%.3f mrad (min/median/max)\n",
+              translation_mm.size(), min(translation_mm),
+              median(translation_mm), max(translation_mm), min(rotation_mrad),
+              median(rotation_mrad), max(rotation_mrad));
+}
+
 int usage(const char *program) {
   std::fprintf(stderr,
                "usage: %s config.jsonc recording.pbscan [repeats] "
                "[--save-map out.ply] "
                "[--imu-fusion preintegration_factor|dead_reckoning] "
-               "[--trajectory out.csv] [--threads n] "
+               "[--deskew-translation on|off] "
+               "[--trajectory out.csv] [--tum out.tum] [--threads n] "
                "[--strategy odometry|pose_graph] "
                "[--log-level level]\n"
                "  --save-map writes the final map (all published increments) "
                "of the last run\n"
                "  --imu-fusion overrides slam.imu_fusion of the config\n"
+               "  --deskew-translation overrides "
+               "preprocessor.deskew_translation of the config (on by default "
+               "when deskew, imu and points_per_second allow it)\n"
                "  --threads overrides slam.num_threads of the config "
                "(1 sequential, 0 all hardware threads)\n"
                "  --trajectory writes one CSV row per registered scan "
                "(last run)\n"
+               "  --tum writes the loop-corrected trajectory in the TUM "
+               "format, one row per scan (last run)\n"
                "  --strategy overrides slam.strategy of the config\n"
                "  --log-level trace|debug|info|warning|error shows the log "
                "(default: off)\n",
@@ -257,7 +343,10 @@ int main(int argc, char **argv) {
   bool save_map = false;
   std::string trajectory_path;
   bool save_trajectory = false;
+  std::string tum_path;
+  bool save_tum = false;
   std::optional<mslam::ImuFusion> imu_fusion;
+  std::optional<bool> deskew_translation;
   std::optional<unsigned> num_threads;
   std::optional<mslam::SlamStrategy> strategy;
   std::optional<spdlog::level::level_enum> log_level;
@@ -275,6 +364,12 @@ int main(int argc, char **argv) {
       }
       trajectory_path = argv[++i];
       save_trajectory = true;
+    } else if (arg == "--tum") {
+      if (i + 1 >= argc) {
+        return usage(argv[0]);
+      }
+      tum_path = argv[++i];
+      save_tum = true;
     } else if (arg == "--imu-fusion") {
       if (i + 1 >= argc) {
         return usage(argv[0]);
@@ -286,6 +381,20 @@ int main(int argc, char **argv) {
         imu_fusion = mslam::ImuFusion::DeadReckoning;
       } else {
         std::fprintf(stderr, "error: invalid --imu-fusion %s\n", argv[i]);
+        return usage(argv[0]);
+      }
+    } else if (arg == "--deskew-translation") {
+      if (i + 1 >= argc) {
+        return usage(argv[0]);
+      }
+      const std::string_view value = argv[++i];
+      if (value == "on") {
+        deskew_translation = true;
+      } else if (value == "off") {
+        deskew_translation = false;
+      } else {
+        std::fprintf(stderr, "error: invalid --deskew-translation %s\n",
+                     argv[i]);
         return usage(argv[0]);
       }
     } else if (arg == "--strategy") {
@@ -372,8 +481,32 @@ int main(int argc, char **argv) {
   if (num_threads.has_value()) {
     config.parameters.num_threads = *num_threads;
   }
+  if (deskew_translation.has_value()) {
+    config.preprocessor.deskew_translation = *deskew_translation;
+    try {
+      mslam::validateDeskewTranslation(config);
+    } catch (const std::exception &error) {
+      std::fprintf(stderr, "error: --deskew-translation: %s\n", error.what());
+      return 1;
+    }
+  }
   if (strategy.has_value()) {
     config.strategy = *strategy;
+  }
+
+  // Same: refuse a run that cannot be exported before it starts.
+  std::ofstream tum_file;
+  if (save_tum) {
+    if (const auto refusal = mslam::tumExportRefusal(config)) {
+      std::fprintf(stderr, "error: --tum: %s\n", refusal->c_str());
+      return 1;
+    }
+    tum_file.open(tum_path, std::ios::trunc);
+    if (!tum_file) {
+      std::fprintf(stderr, "error: cannot open %s for writing\n",
+                   tum_path.c_str());
+      return 1;
+    }
   }
 
   auto logger = spdlog::default_logger();
@@ -402,8 +535,11 @@ int main(int argc, char **argv) {
     const auto drain = [&](bool flush) {
       while (!pending.empty() &&
              (flush || pipeline.imuCovers(pending.front()))) {
+        // The seed scans are inserted at the identity pose, not registered:
+        // the state after them is no pose of theirs, so they get no row.
+        const bool seed = pipeline.seeding();
         pipeline.processSyncedScan(pending.front());
-        if (save_trajectory) {
+        if (save_trajectory && !seed) {
           appendTrajectoryRow(trajectory_rows, pending.front().header.timestamp,
                               slam);
         }
@@ -445,15 +581,34 @@ int main(int argc, char **argv) {
     std::printf(
         "  registration: imu_path=%zu dead_reckoning=%zu "
         "lidar_only=%zu | first round "
-        "(n=%zu) mean %.3f mm / %.3f mrad | preintegrated %.3f s\n",
+        "(n=%zu) mean %.3f mm / %.3f mrad | final (n=%zu) mean rms %.3f mm, "
+        "matched %.1f %% | preintegrated %.3f s\n",
         stats.imu_scans, stats.dead_reckoning_scans, stats.lidar_only_scans,
         stats.first_round_scans, stats.meanFirstRoundTranslationMm(),
-        stats.meanFirstRoundRotationMrad(), stats.preintegrated_seconds);
+        stats.meanFirstRoundRotationMrad(), stats.fit_scans,
+        stats.meanFinalRmsMm(), 100.0 * stats.meanMatchedFraction(),
+        stats.preintegrated_seconds);
     const auto &sync = pipeline.syncStats();
     std::printf("  imu sync: scans=%zu uncovered=%zu splits=%zu "
                 "stale_dropped=%zu overflow_dropped=%zu\n",
                 sync.scans, sync.scans_uncovered, sync.splits,
                 sync.stale_dropped, sync.overflow_dropped);
+    std::printf(
+        "  scan timing: scans=%zu points per scan min=%zu max=%zu | "
+        "gaps n=%zu, header gap minus the previous scan's "
+        "points/points_per_second min=%.4f max=%.4f ms, more than "
+        "%.1f ms off: %zu\n",
+        sync.scans_seen, sync.points_min, sync.points_max, sync.scan_gaps,
+        sync.scan_gap_error_min_ms, sync.scan_gap_error_max_ms,
+        mslam::ImuScanSynchronizer::kScanGapToleranceMs, sync.scan_gaps_off);
+    const auto &prep = pipeline.preprocessStats();
+    std::printf("  deskew: translation=%s | scans translated=%zu "
+                "rotation_only=%zu without_imu=%zu velocity_clamps=%zu | "
+                "points selected=%zu deskewed=%zu\n",
+                config.preprocessor.deskew_translation ? "on" : "off",
+                prep.scans_translated, prep.scans_rotation_only,
+                prep.scans_deskew_without_imu, prep.velocity_clamps,
+                prep.points_selected, prep.points_deskewed);
     // The register stage split by registration part; other = what Update()
     // spends outside them (IMU-factor setup, state bookkeeping).
     const auto split = slam.registrationTimings();
@@ -470,6 +625,30 @@ int main(int argc, char **argv) {
     if (const auto graph = pipeline.backendResult()) {
       printPoseGraph(*graph, pipeline, slam, timings,
                      config.pose_graph.mini_map_voxel_size);
+    }
+
+    if (save_tum && run == repeats - 1) {
+      const auto graph = pipeline.backendResult();
+      const auto rows =
+          mslam::resolveTrajectory(pipeline.scanRecords(), graph.get());
+      try {
+        mslam::writeTumTrajectory(
+            tum_file, mslam::describeTumExport(config, positional[0], pipeline),
+            rows);
+        tum_file.close();
+      } catch (const std::exception &error) {
+        std::fprintf(stderr, "error: writing %s: %s\n", tum_path.c_str(),
+                     error.what());
+        return 1;
+      }
+      if (!tum_file) {
+        std::fprintf(stderr, "error: writing %s failed\n", tum_path.c_str());
+        return 1;
+      }
+      std::printf("tum: %s rows=%zu\n", tum_path.c_str(), rows.size());
+      if (graph) {
+        printSeams(pipeline.scanRecords(), rows);
+      }
     }
 
     if (save_trajectory && run == repeats - 1) {

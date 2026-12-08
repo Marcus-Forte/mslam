@@ -9,6 +9,7 @@
 #include "mslam/slam/Transform.hh"
 
 #include <gtest/gtest.h>
+#include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <set>
 #include <span>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -212,6 +214,18 @@ TEST(SlamPipeline, FirstScansSeedTheMapAndAreConsumedWithoutRegistration) {
   EXPECT_EQ(f.pipeline.timings().update.count(), 0);
   EXPECT_EQ(f.pipeline.timings().scans,
             static_cast<std::size_t>(mslam::SlamPipeline::kInitScans));
+}
+
+TEST(SlamPipeline, SeedingIsTrueUntilTheLastSeedScanIsProcessed) {
+  Fixture f;
+  const auto scan = roomScan();
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans; ++i) {
+    EXPECT_TRUE(f.pipeline.seeding()) << "scan " << i;
+    f.pipeline.processScan(scan, {});
+  }
+  EXPECT_FALSE(f.pipeline.seeding()); // the next scan is registered
+  f.pipeline.processScan(scan, {});
+  EXPECT_FALSE(f.pipeline.seeding());
 }
 
 TEST(SlamPipeline, ScanAfterInitIsRegisteredAndStaysAtTheOrigin) {
@@ -639,6 +653,187 @@ TEST(SlamPipeline, ResetAlsoResetsTheBackEnd) {
   EXPECT_EQ(f.output.last_pose_, mslam::Pose3D::Zero());
 }
 
+// ---------------------------------------------------------------------------
+// Scan records (the trajectory export).
+
+TEST(SlamPipelineRecords, OdometryKeepsOneRecordPerScanWithTheRecordedPose) {
+  Fixture f;
+  const int scans = mslam::SlamPipeline::kInitScans + 12;
+  feed(f, scans);
+
+  const auto &records = f.pipeline.scanRecords();
+  ASSERT_EQ(records.size(), static_cast<std::size_t>(scans));
+  for (int i = 0; i < scans; ++i) {
+    const auto &record = records[static_cast<std::size_t>(i)];
+    const bool seed = i < mslam::SlamPipeline::kInitScans;
+    EXPECT_EQ(record.seed, seed) << i;
+    EXPECT_EQ(record.keyframe_id, -1) << i;
+    EXPECT_EQ(record.stamp_ns,
+              static_cast<std::int64_t>(
+                  samplingScan(static_cast<std::uint64_t>(i)).header.timestamp))
+        << i; // no per-point timing: the header's time
+    if (seed) {
+      EXPECT_TRUE(record.T_odom_scan.matrix().isIdentity(0.0)) << i;
+    }
+  }
+  // The last record is the estimator's pose, and the odometry rows are the
+  // recorded poses unchanged.
+  EXPECT_EQ(records.back().T_odom_scan.matrix(),
+            f.slam.getTransform().matrix());
+  const auto rows = mslam::resolveTrajectory(records, nullptr);
+  ASSERT_EQ(rows.size(), records.size());
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    EXPECT_EQ(rows[i].pose.matrix(), records[i].T_odom_scan.matrix());
+    EXPECT_EQ(rows[i].stamp_ns, records[i].stamp_ns);
+  }
+  // Registered scans moved a little (random samplings): not all identity.
+  EXPECT_FALSE(records.back().T_odom_scan.matrix().isIdentity(0.0));
+}
+
+TEST(SlamPipelineRecords, TheStampIsTheScansLastPointWhenItHasTiming) {
+  auto config = testConfig();
+  config.preprocessor.points_per_second = 100000;
+  Fixture f(config);
+  feed(f, mslam::SlamPipeline::kInitScans + 2);
+  const auto &records = f.pipeline.scanRecords();
+  ASSERT_EQ(records.size(), 12U);
+  for (std::size_t i = 0; i < records.size(); ++i) {
+    const auto scan = samplingScan(i);
+    const auto expected =
+        static_cast<std::int64_t>(scan.header.timestamp) +
+        std::llround(static_cast<double>(scan.points.size() - 1) * 1e9 /
+                     100000.0);
+    EXPECT_EQ(records[i].stamp_ns, expected) << i;
+  }
+}
+
+TEST(SlamPipelineRecords, PoseGraphRecordsTheKeyframeOfEachScan) {
+  Fixture f(poseGraphConfig());
+  const int scans = mslam::SlamPipeline::kInitScans + 40;
+  feed(f, scans);
+  f.pipeline.finish();
+
+  const auto &records = f.pipeline.scanRecords();
+  ASSERT_EQ(records.size(), static_cast<std::size_t>(scans));
+  const auto result = f.pipeline.backendResult();
+  ASSERT_GT(result->poses.size(), 3U);
+  ASSERT_EQ(result->poses_odom.size(), result->poses.size());
+
+  // The seed scans, the 10th included, are keyframe 0; the first registered
+  // scan opens keyframe 1.
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans; ++i) {
+    EXPECT_TRUE(records[static_cast<std::size_t>(i)].seed) << i;
+    EXPECT_EQ(records[static_cast<std::size_t>(i)].keyframe_id, 0) << i;
+  }
+  EXPECT_FALSE(records[mslam::SlamPipeline::kInitScans].seed);
+  EXPECT_EQ(records[mslam::SlamPipeline::kInitScans].keyframe_id, 1);
+
+  // Each scan's time lies in the span of its keyframe: from the time of the
+  // scan that opened it up to the opening of the next one.
+  for (std::size_t i = 0; i < records.size(); ++i) {
+    const auto k = static_cast<std::size_t>(records[i].keyframe_id);
+    ASSERT_LT(k, result->stamps_ns.size()) << i;
+    EXPECT_GE(records[i].stamp_ns, result->stamps_ns[k]) << i;
+    if (k + 1 < result->stamps_ns.size()) {
+      EXPECT_LT(records[i].stamp_ns, result->stamps_ns[k + 1]) << i;
+    }
+    if (i > 0) {
+      EXPECT_GE(records[i].keyframe_id, records[i - 1].keyframe_id) << i;
+    }
+  }
+  // The scan that opened a keyframe is at that keyframe's odom pose.
+  for (std::size_t k = 1; k < result->poses.size(); ++k) {
+    const auto first = std::find_if(
+        records.begin(), records.end(), [k](const mslam::ScanRecord &r) {
+          return r.keyframe_id == static_cast<std::int64_t>(k);
+        });
+    ASSERT_NE(first, records.end()) << k;
+    EXPECT_EQ(first->T_odom_scan.matrix(), result->poses_odom[k].matrix());
+  }
+}
+
+TEST(SlamPipelineRecords, TheLastRowIsTheMapPoseOnceAnOptimizationRan) {
+  Fixture f(poseGraphConfig());
+  feed(f, mslam::SlamPipeline::kInitScans + 40);
+  f.pipeline.finish();
+  const auto result = f.pipeline.backendResult();
+  ASSERT_GT(result->map_version, 0U);
+
+  const auto rows =
+      mslam::resolveTrajectory(f.pipeline.scanRecords(), result.get());
+  const Eigen::Affine3d map = f.pipeline.mapFromOdom() * f.slam.getTransform();
+  EXPECT_EQ(rows.back().pose.matrix(), map.matrix());
+  // The seed rows are keyframe 0, the gauge.
+  EXPECT_TRUE(rows.front().pose.matrix().isIdentity(0.0));
+}
+
+TEST(SlamPipelineRecords,
+     ScansOfAKeyframeNotInTheResultYetUseTheLatestCorrection) {
+  Fixture f(poseGraphConfig());
+  feed(f, mslam::SlamPipeline::kInitScans + 7); // no finish(): keyframe open
+  const auto result = f.pipeline.backendResult();
+  const auto &records = f.pipeline.scanRecords();
+  ASSERT_LT(result->poses.size(),
+            static_cast<std::size_t>(records.back().keyframe_id) + 1);
+  const auto rows = mslam::resolveTrajectory(records, result.get());
+  EXPECT_EQ(rows.back().pose.matrix(),
+            (result->T_map_odom * records.back().T_odom_scan).matrix());
+}
+
+TEST(SlamPipelineRecords, ResetClearsTheRecords) {
+  for (const bool pose_graph : {false, true}) {
+    SCOPED_TRACE(pose_graph);
+    Fixture f(pose_graph ? poseGraphConfig() : testConfig());
+    feed(f, mslam::SlamPipeline::kInitScans + 12);
+    ASSERT_EQ(f.pipeline.scanRecords().size(), 22U);
+
+    f.pipeline.reset();
+    EXPECT_TRUE(f.pipeline.scanRecords().empty());
+
+    // No seed scans after a reset: the first scan opens keyframe 0.
+    feed(f, 2, 100);
+    ASSERT_EQ(f.pipeline.scanRecords().size(), 2U);
+    EXPECT_FALSE(f.pipeline.scanRecords()[0].seed);
+    EXPECT_EQ(f.pipeline.scanRecords()[0].keyframe_id, pose_graph ? 0 : -1);
+  }
+}
+
+TEST(SlamPipelineRecords, WithoutTheLidarOnlyTheSeedScansAreRecorded) {
+  mslam::SlamConfiguration config = testConfig();
+  config.with_lidar = false;
+  Fixture f(config);
+  feed(f, mslam::SlamPipeline::kInitScans + 3);
+  EXPECT_EQ(f.pipeline.scanRecords().size(),
+            static_cast<std::size_t>(mslam::SlamPipeline::kInitScans));
+}
+
+TEST(SlamPipelineRecords, SynchronousAndWorkerModeResolveToTheSameRows) {
+  auto worker_config = poseGraphConfig();
+  worker_config.pose_graph.synchronous = false;
+  Fixture synchronous(poseGraphConfig());
+  Fixture worker(worker_config);
+  const int scans = mslam::SlamPipeline::kInitScans + 40;
+  feed(synchronous, scans);
+  feed(worker, scans);
+  synchronous.pipeline.finish();
+  worker.pipeline.finish();
+
+  const auto a =
+      mslam::resolveTrajectory(synchronous.pipeline.scanRecords(),
+                               synchronous.pipeline.backendResult().get());
+  const auto b = mslam::resolveTrajectory(
+      worker.pipeline.scanRecords(), worker.pipeline.backendResult().get());
+  ASSERT_EQ(a.size(), b.size());
+  ASSERT_EQ(a.size(), static_cast<std::size_t>(scans));
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    EXPECT_EQ(a[i].stamp_ns, b[i].stamp_ns) << i;
+    EXPECT_EQ(a[i].pose.matrix(), b[i].pose.matrix()) << i;
+    EXPECT_EQ(synchronous.pipeline.scanRecords()[i].keyframe_id,
+              worker.pipeline.scanRecords()[i].keyframe_id)
+        << i;
+  }
+}
+
 TEST(SlamPipeline, LidarDisabledOnlyConsumesInitScans) {
   mslam::SlamConfiguration config = testConfig();
   config.with_lidar = false;
@@ -765,6 +960,212 @@ TEST(SlamPipeline, WithoutPerPointTimingScansAreNeverHeld) {
   f.pipeline.processSyncedScan(scan);
   EXPECT_EQ(f.pipeline.syncStats().splits, 0U);
   EXPECT_EQ(f.pipeline.syncStats().scans, 1U);
+}
+
+// ---------------------------------------------------------------------------
+// Translation deskew (preprocessor.deskew_translation)
+
+mslam::SlamConfiguration translatingConfig() {
+  mslam::SlamConfiguration config = imuConfig();
+  config.preprocessor.deskew = true;
+  config.preprocessor.deskew_translation = true;
+  return config;
+}
+
+// A stream with a constant specific force along x on top of gravity, so that
+// the prediction has a velocity that changes from sample to sample.
+msensor::IMUData acceleratingImu(std::uint64_t timestamp_ns) {
+  msensor::IMUData imu = stationaryImu(timestamp_ns);
+  imu.ax = 1.0F;
+  imu.gz = 0.5F;
+  return imu;
+}
+
+// Drives scans through the low-level API, so that the state of the prediction
+// (after the window and before the registration) can be read.
+struct LowLevelDriver {
+  explicit LowLevelDriver(Fixture &fixture) : f(fixture) {}
+
+  /// The samples of scan @p index: every 5 ms from its start to its end.
+  static std::vector<msensor::IMUData> window(int index) {
+    std::vector<msensor::IMUData> samples;
+    for (std::uint64_t dt = 0; dt <= kScanPeriodNs; dt += kImuPeriodNs) {
+      samples.push_back(acceleratingImu(
+          kScanBaseNs + static_cast<std::uint64_t>(index) * kScanPeriodNs +
+          dt));
+    }
+    return samples;
+  }
+
+  /// Predicts through the scan's window (its first sample is the previous
+  /// scan's last one, already integrated) and processes the scan. Returns the
+  /// state the prediction left, as read just before the registration.
+  mslam::SlamState scan(int index, bool with_imu = true) {
+    const auto samples = window(index);
+    if (with_imu) {
+      for (std::size_t k = (index == first_with_imu ? 0 : 1);
+           k < samples.size(); ++k) {
+        f.pipeline.processImu(samples[k]);
+      }
+    }
+    const mslam::SlamState predicted = f.slam.state();
+    f.pipeline.processScan(timedRoomScan(index),
+                           with_imu ? samples
+                                    : std::vector<msensor::IMUData>{});
+    return predicted;
+  }
+
+  Fixture &f;
+  int first_with_imu = mslam::SlamPipeline::kInitScans;
+};
+
+TEST(SlamPipelineDeskew, TheMotionIsTheStatesBodyFrameVelocityAndGyroBias) {
+  Fixture f(translatingConfig());
+  LowLevelDriver driver(f);
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans; ++i) {
+    f.pipeline.processScan(timedRoomScan(i), {});
+  }
+
+  // First scan after the seed scans: the velocity is not an estimate yet.
+  const auto first_state = driver.scan(mslam::SlamPipeline::kInitScans);
+  const auto &first = f.pipeline.lastDeskewMotion();
+  EXPECT_FALSE(first.translate);
+  EXPECT_EQ(first.gyro_bias, first_state.gyro_bias);
+  EXPECT_EQ(f.pipeline.preprocessStats().scans_rotation_only, 1U);
+  EXPECT_EQ(f.pipeline.preprocessStats().scans_translated, 0U);
+  ASSERT_EQ(f.slam.registrationStats().imu_scans, 1U);
+
+  // The next ones: the prediction at the scan end, rotated into the body frame.
+  double largest_speed = 0.0;
+  for (int i = mslam::SlamPipeline::kInitScans + 1;
+       i < mslam::SlamPipeline::kInitScans + 6; ++i) {
+    const auto predicted = driver.scan(i);
+    const auto &motion = f.pipeline.lastDeskewMotion();
+    EXPECT_TRUE(motion.translate) << i;
+    const Eigen::Vector3d expected =
+        mslam::eulerToRotation(predicted.rotation).transpose() *
+        predicted.velocity;
+    EXPECT_LT((motion.velocity_end_body - expected).norm(), 1e-12) << i;
+    EXPECT_EQ(motion.gyro_bias, predicted.gyro_bias) << i;
+    largest_speed = std::max(largest_speed, expected.norm());
+  }
+  EXPECT_GT(largest_speed, 0.01); // the velocity was really not zero
+  EXPECT_EQ(f.pipeline.preprocessStats().scans_translated, 5U);
+  EXPECT_EQ(f.pipeline.preprocessStats().scans_rotation_only, 1U);
+  EXPECT_EQ(f.pipeline.preprocessStats().velocity_clamps, 0U);
+  EXPECT_EQ(f.slam.registrationStats().lidar_only_scans, 0U);
+}
+
+TEST(SlamPipelineDeskew, ItDoesNotTranslateAfterAResetOrALidarOnlyScan) {
+  Fixture f(translatingConfig());
+  LowLevelDriver driver(f);
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans; ++i) {
+    f.pipeline.processScan(timedRoomScan(i), {});
+  }
+  int next = mslam::SlamPipeline::kInitScans;
+  driver.scan(next++);
+  driver.scan(next++);
+  EXPECT_TRUE(f.pipeline.lastDeskewMotion().translate);
+
+  // A scan without IMU samples registers LiDAR-only and zeroes the velocity:
+  // the next scan has nothing to translate with, even though it has samples.
+  driver.scan(next++, /*with_imu=*/false);
+  EXPECT_EQ(f.slam.registrationStats().lidar_only_scans, 1U);
+  driver.first_with_imu = next;
+  driver.scan(next++);
+  EXPECT_FALSE(f.pipeline.lastDeskewMotion().translate);
+  EXPECT_EQ(f.slam.registrationStats().lidar_only_scans, 1U);
+  // ... and the one after it does again.
+  driver.scan(next++);
+  EXPECT_TRUE(f.pipeline.lastDeskewMotion().translate);
+
+  // A reset forgets the velocity as well.
+  f.pipeline.reset();
+  driver.first_with_imu = next;
+  driver.scan(next++);
+  EXPECT_FALSE(f.pipeline.lastDeskewMotion().translate);
+  driver.scan(next++);
+  EXPECT_TRUE(f.pipeline.lastDeskewMotion().translate);
+}
+
+TEST(SlamPipelineDeskew, ItNeverTranslatesWithTheSwitchOff) {
+  mslam::SlamConfiguration config = translatingConfig();
+  config.preprocessor.deskew_translation = false;
+  Fixture f(config);
+  LowLevelDriver driver(f);
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans; ++i) {
+    f.pipeline.processScan(timedRoomScan(i), {});
+  }
+  for (int i = 0; i < 4; ++i) {
+    driver.scan(mslam::SlamPipeline::kInitScans + i);
+  }
+  EXPECT_FALSE(f.pipeline.lastDeskewMotion().translate);
+  EXPECT_EQ(f.pipeline.preprocessStats().points_selected, 0U);
+  EXPECT_EQ(f.pipeline.preprocessStats().scans_translated, 0U);
+}
+
+TEST(SlamPipelineDeskew, TheSyncedPathRunsTheTranslationToo) {
+  Fixture f(translatingConfig());
+  constexpr int kScans = mslam::SlamPipeline::kInitScans + 6;
+  std::uint64_t next_imu = kScanBaseNs;
+  for (int i = 0; i < kScans; ++i) {
+    const auto scan = timedRoomScan(i);
+    const std::uint64_t t_end = scan.header.timestamp + kScanPeriodNs;
+    while (next_imu <= t_end + 3 * kImuPeriodNs) {
+      f.pipeline.pushImu(acceleratingImu(next_imu));
+      next_imu += kImuPeriodNs;
+    }
+    ASSERT_TRUE(f.pipeline.imuCovers(scan));
+    f.pipeline.processSyncedScan(scan);
+  }
+  EXPECT_EQ(f.slam.registrationStats().imu_scans, 6U);
+  EXPECT_EQ(f.pipeline.preprocessStats().scans_translated, 5U);
+  EXPECT_EQ(f.pipeline.preprocessStats().scans_rotation_only, 1U);
+  EXPECT_EQ(f.pipeline.preprocessStats().scans_deskew_without_imu, 0U);
+  EXPECT_GT(f.pipeline.preprocessStats().points_deskewed, 0U);
+}
+
+TEST(SlamPipelineDeskew, ASensorWithoutImuWarnsOnceAtStartup) {
+  std::ostringstream out;
+  auto logger = std::make_shared<spdlog::logger>(
+      "deskew-startup", std::make_shared<spdlog::sinks::ostream_sink_mt>(out));
+  logger->set_level(spdlog::level::info);
+
+  mslam::SlamConfiguration config = testConfig(); // IMU off
+  config.preprocessor.deskew = true;
+  config.preprocessor.points_per_second = 200000;
+  auto map = makeMap(config.map_parameters);
+  mslam::Slam slam(logger, config, map);
+  RecordingOutput output;
+  mslam::SlamPipeline pipeline(slam, config, logger, output);
+  logger->flush();
+  const std::string at_start = out.str();
+  EXPECT_NE(at_start.find("deskew is on but the IMU is off"), std::string::npos)
+      << at_start;
+
+  // Scans afterwards count, and do not log it again.
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans + 3; ++i) {
+    pipeline.processScan(timedRoomScan(i), {});
+  }
+  logger->flush();
+  const std::string text = out.str();
+  EXPECT_EQ(text.find("deskew is on but the IMU is off"),
+            text.rfind("deskew is on but the IMU is off"));
+  EXPECT_EQ(pipeline.preprocessStats().scans_deskew_without_imu, 3U);
+}
+
+TEST(SlamPipelineDeskew, RegistrationLeavesAFitForEveryScan) {
+  Fixture f;
+  const auto scan = roomScan();
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans + 3; ++i) {
+    f.pipeline.processScan(scan, {});
+  }
+  const auto &stats = f.slam.registrationStats();
+  EXPECT_TRUE(f.slam.lastFit().valid);
+  EXPECT_EQ(stats.fit_scans, 3U);
+  // The same scan against its own points: a perfect fit.
+  EXPECT_LT(stats.meanFinalRmsMm(), 5.0);
+  EXPECT_GT(stats.meanMatchedFraction(), 0.5);
 }
 
 // ---------------------------------------------------------------------------

@@ -10,12 +10,14 @@
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/slam/SlamRunner.hh"
 #include "mslam/slam/SlamServer.hh"
+#include "mslam/slam/TumTrajectory.hh"
 #include "sensors_remote_client.hh"
 #include <atomic>
 #include <csignal>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <getopt.h>
 #include <iostream>
 #include <memory>
@@ -74,9 +76,13 @@ void onTerminationSignal(int /*signal_number*/) {
 }
 
 void printUsage(const char *program_name) {
-  std::cout << "Usage: " << program_name << " [-c config.json] [-h]\n"
-            << "  -c <file>  Load SLAM configuration from JSON\n"
-            << "  -h         Show this help message\n";
+  std::cout
+      << "Usage: " << program_name
+      << " [-c config.json] [-t trajectory.tum] [-h]\n"
+      << "  -c <file>  Load SLAM configuration from JSON\n"
+      << "  -t <file>  On exit (SIGINT/SIGTERM), write the loop-corrected "
+         "trajectory in the TUM format\n"
+      << "  -h         Show this help message\n";
 }
 } // namespace
 
@@ -84,7 +90,8 @@ int main(int argc, char **argv) {
   int opt;
   mslam::SlamConfiguration config;
   std::filesystem::path slam_config_path;
-  while ((opt = getopt(argc, argv, "c:h")) != -1) {
+  std::filesystem::path tum_path;
+  while ((opt = getopt(argc, argv, "c:t:h")) != -1) {
     switch (opt) {
     case 'c': {
       std::cout << "Using config: " << optarg << std::endl;
@@ -99,6 +106,10 @@ int main(int argc, char **argv) {
       config = json_config.getConfig();
       break;
     }
+    case 't':
+      tum_path = optarg;
+      break;
+
     case 'h':
       printUsage(argv[0]);
       return 0;
@@ -111,6 +122,21 @@ int main(int argc, char **argv) {
   }
 
   std::cout << config << std::endl;
+
+  // The trajectory export: refuse a configuration that cannot give one, and
+  // fail on an unwritable path now rather than after a long session.
+  std::ofstream tum_file;
+  if (!tum_path.empty()) {
+    if (const auto refusal = mslam::tumExportRefusal(config)) {
+      std::cerr << "error: -t: " << *refusal << "\n";
+      return 1;
+    }
+    tum_file.open(tum_path, std::ios::trunc);
+    if (!tum_file) {
+      std::cerr << "error: cannot open " << tum_path << " for writing\n";
+      return 1;
+    }
+  }
 
   // Create logger.
   const auto spdlog_logger = std::make_shared<spdlog::logger>(
@@ -199,8 +225,36 @@ int main(int argc, char **argv) {
 
   runner.run(g_stop_requested);
 
+  int exit_code = 0;
+  if (tum_file.is_open()) {
+    // The run is over and this thread is the SLAM thread. A second Ctrl-C must
+    // kill the process if the final optimization takes long.
+    std::signal(SIGINT, SIG_DFL);
+    std::signal(SIGTERM, SIG_DFL);
+    try {
+      pipeline.finish(); // pose graph: the open keyframe joins, loops close
+      const auto result = pipeline.backendResult();
+      const auto rows =
+          mslam::resolveTrajectory(pipeline.scanRecords(), result.get());
+      mslam::writeTumTrajectory(
+          tum_file,
+          mslam::describeTumExport(config, slam_config_path.string(), pipeline),
+          rows);
+      tum_file.close();
+      if (!tum_file) {
+        throw std::runtime_error("write failed");
+      }
+      logger->info("Wrote the trajectory to {}: {} rows", tum_path.string(),
+                   rows.size());
+    } catch (const std::exception &error) {
+      logger->error("Cannot write the trajectory to {}: {}", tum_path.string(),
+                    error.what());
+      exit_code = 1;
+    }
+  }
+
   // The runner is about to be destroyed: detach it from the server.
   slam_server.setControl(nullptr);
   slam_server.setSensorStatus(nullptr);
-  return 0;
+  return exit_code;
 }

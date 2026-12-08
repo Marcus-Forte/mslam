@@ -26,6 +26,11 @@ std::int64_t registrationTimeNs(const Scan &scan, unsigned points_per_second) {
   return static_cast<std::int64_t>(end.value_or(scan.header.timestamp));
 }
 
+// Scans registered with the IMU in either fusion mode.
+std::size_t imuPathScans(const RegistrationStats &stats) {
+  return stats.imu_scans + stats.dead_reckoning_scans;
+}
+
 } // namespace
 
 SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
@@ -40,6 +45,11 @@ SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
     GraphStatus status;
     status.strategy = SlamStrategy::PoseGraph;
     output_.updateGraphStatus(status);
+  }
+  if (config_.preprocessor.deskew && !config_.with_imu) {
+    // Said once here, not on every scan.
+    logger_->warn("preprocessor.deskew is on but the IMU is off (imu: false): "
+                  "no scan will be deskewed");
   }
   logger_->debug("Using downsample filter: {}",
                  toString(config_.preprocessor.downsample_filter));
@@ -112,13 +122,21 @@ void SlamPipeline::processScan(
                  scan.header.sequence_number);
 
   auto start = Clock::now();
-  preprocessor_.process(scan, imu_samples, filtered_scan_);
+  if (config_.preprocessor.deskew_translation) {
+    deskew_motion_ = makeDeskewMotion();
+    preprocessor_.process(scan, imu_samples, deskew_motion_, filtered_scan_);
+  } else {
+    preprocessor_.process(scan, imu_samples, filtered_scan_);
+  }
   timings_.preprocess += since(start);
   logger_->debug("Preprocess: {} -> {} pts", scan.points.size(),
                  filtered_scan_.points.size());
 
   start = Clock::now();
+  const auto imu_scans_before = imuPathScans(slam_.registrationStats());
   slam_.Update(filtered_scan_);
+  previous_scan_used_imu_ =
+      imuPathScans(slam_.registrationStats()) > imu_scans_before;
   timings_.update += since(start);
 
   publishPose();
@@ -126,19 +144,40 @@ void SlamPipeline::processScan(
   start = Clock::now();
   std::chrono::nanoseconds backend_elapsed{};
   PointCloud owned;
-  transformCloud(slam_.getTransform(), filtered_scan_.points);
+  const Eigen::Affine3d T_odom_scan = slam_.getTransform();
+  transformCloud(T_odom_scan, filtered_scan_.points);
   if (backend_) {
     // The points are in the odom frame now and insertAndPublish() consumes
     // them. The back end builds its mini maps from them.
     const auto backend_start = Clock::now();
     owned = backend_->onScan(
         registrationTimeNs(scan, config_.preprocessor.points_per_second),
-        slam_.getTransform(), filtered_scan_.points);
+        T_odom_scan, filtered_scan_.points);
     backend_elapsed = since(backend_start);
     timings_.backend += backend_elapsed;
   }
+  recordScan(scan, T_odom_scan, /*seed=*/false);
   insertAndPublish(filtered_scan_.points, backend_ ? &owned : nullptr);
   timings_.map_insert += since(start) - backend_elapsed;
+}
+
+DeskewMotion SlamPipeline::makeDeskewMotion() const {
+  const SlamState &state = slam_.state();
+  DeskewMotion motion;
+  // The state's orientation is used for this one rotation only: the deskew
+  // integrates its own SO(3) from the gyro, so the Euler angles' singularity
+  // does not leak into the points.
+  const Eigen::Matrix3d R = eulerToRotation(state.rotation);
+  const Eigen::Vector3d velocity_body = R.transpose() * state.velocity;
+  if (state.gyro_bias.allFinite() && velocity_body.allFinite()) {
+    motion.gyro_bias = state.gyro_bias;
+    motion.velocity_end_body = velocity_body;
+    // A velocity is only an estimate after a scan registered with the IMU;
+    // before that (seed scans, reset) or after a LiDAR-only scan it is zero by
+    // construction, not measured.
+    motion.translate = previous_scan_used_imu_;
+  }
+  return motion;
 }
 
 void SlamPipeline::initScan(const Scan &scan) {
@@ -157,10 +196,13 @@ void SlamPipeline::initScan(const Scan &scan) {
         /*seed_scan=*/true);
     timings_.backend += since(backend_start);
   }
+  // Before sealOpenKeyframe(): the last seed scan is still in keyframe 0.
+  recordScan(scan, Eigen::Affine3d::Identity(), /*seed=*/true);
   const auto insert_start = Clock::now();
   insertAndPublish(filtered_scan->points, backend_ ? &owned : nullptr);
   timings_.map_insert += since(insert_start);
   ++init_scan_count_;
+  previous_scan_used_imu_ = false;
 
   if (backend_ && init_scan_count_ == kInitScans) {
     // The seed scans, at the identity pose, are the origin keyframe: the
@@ -178,6 +220,18 @@ void SlamPipeline::initScan(const Scan &scan) {
                   kInitScans, map_->getPointCloudRepresentation().size());
   }
   slam_.ResetImuPreintegration();
+}
+
+void SlamPipeline::recordScan(const Scan &scan,
+                              const Eigen::Affine3d &T_odom_scan, bool seed) {
+  ScanRecord record;
+  record.stamp_ns =
+      registrationTimeNs(scan, config_.preprocessor.points_per_second);
+  record.T_odom_scan = T_odom_scan;
+  record.keyframe_id =
+      backend_ ? static_cast<std::int64_t>(backend_->sealedKeyframes()) : -1;
+  record.seed = seed;
+  records_.push_back(record);
 }
 
 void SlamPipeline::insertAndPublish(PointCloud &points, PointCloud *owned) {
@@ -284,6 +338,7 @@ void SlamPipeline::finish() {
 
 void SlamPipeline::reset() {
   sync_.clear();
+  previous_scan_used_imu_ = false;
   slam_.ResetPose();
   map_->clear();
   if (backend_) {
@@ -301,9 +356,10 @@ void SlamPipeline::reset() {
     status.graph_version = applied_result_->graph_version;
     output_.updateGraphStatus(status);
   }
+  records_.clear();
   output_.reset();
   publishPose();
-  logger_->info("SLAM reset: pose and map cleared");
+  logger_->info("SLAM reset: pose, map and scan records cleared");
 }
 
 } // namespace mslam

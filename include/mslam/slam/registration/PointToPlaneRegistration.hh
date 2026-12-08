@@ -29,6 +29,9 @@ public:
   /// that round found no correspondences).
   const FirstRoundIncrement &lastFirstRound() const { return first_round_; }
 
+  /// The fit of the last Align()'s final pose to its last round's constraints.
+  const RegistrationFit &lastFit() const { return fit_; }
+
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
 
@@ -48,6 +51,7 @@ private:
   std::shared_ptr<const SE3Manifold> manifold_ =
       std::make_shared<SE3Manifold>();
   FirstRoundIncrement first_round_;
+  RegistrationFit fit_;
 };
 
 } // namespace mslam

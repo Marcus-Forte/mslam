@@ -47,7 +47,11 @@ struct PoseGraphResult {
   /// when empty and until the first optimization (before it every keyframe pose
   /// is just the chained odometry).
   Eigen::Affine3d T_map_odom = Eigen::Affine3d::Identity();
-  std::vector<Eigen::Affine3d> poses;  ///< Optimized pose per keyframe.
+  std::vector<Eigen::Affine3d> poses; ///< Optimized pose per keyframe.
+  /// Odom pose per keyframe (`Keyframe::pose_odom`, never changes): with
+  /// `poses`, the correction `poses[k] * poses_odom[k]^-1` of the scans that
+  /// went into keyframe k.
+  std::vector<Eigen::Affine3d> poses_odom;
   std::vector<std::int64_t> stamps_ns; ///< Opening scan time per keyframe.
   std::vector<PoseEdge> edges;
   /// `pose * mini_map` per keyframe (map frame). A cloud is shared with the

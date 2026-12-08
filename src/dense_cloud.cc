@@ -1,0 +1,383 @@
+// Dense point cloud from a recording and a trajectory. No SLAM runs.
+//
+//   dense_cloud -c <mslam config.jsonc> -t <trajectory> -o <out.ply>
+//               [--voxel <m>] [--min-distance <m>] [--max-distance <m>]
+//               [--min-intensity <v>] [--every <n>] [--no-deskew]
+//               [--deskew-translation <on|off>] [--max-time-diff <ms>]
+//               <recording.pbscan>
+//
+// Every scan of the recording that has a pose in the trajectory (the CSV
+// `bench_slam --trajectory` writes, or the TUM file `bench_slam --tum` and
+// `mslam -t` write; run with the same config) is deskewed as the SLAM pipeline
+// deskews it, range and intensity filtered but not voxel thinned (unless
+// --voxel is given), and moved by its pose into one binary PLY that is written
+// as it goes, so the cloud is never held in memory. Points that are exactly
+// (0, 0, 0), the driver's misses, are never written. See
+// mslam/slam/DenseCloud.hh for the exact semantics and readme.md.
+//
+// A summary goes to stdout, warnings and errors to stderr. The exit code is 1
+// on an error, also when no scan of the recording has a pose in the trajectory
+// (then no output file is left).
+#include "mslam/config/JsonConfig.hh"
+#include "mslam/slam/DenseCloud.hh"
+#include "mslam/slam/DenseCloudExport.hh"
+#include "mslam/slam/PointCloudIO.hh"
+
+#include <spdlog/sinks/stdout_color_sinks.h>
+#include <spdlog/spdlog.h>
+
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
+
+namespace {
+
+int usage(const char *program) {
+  std::fprintf(
+      stderr,
+      "usage: %s -c <mslam config.jsonc> -t <trajectory> -o <out.ply> "
+      "[--voxel <m>] [--min-distance <m>] [--max-distance <m>] "
+      "[--min-intensity <v>] [--every <n>] [--no-deskew] "
+      "[--deskew-translation <on|off>] [--max-time-diff <ms>] "
+      "<recording.pbscan>\n"
+      "  Writes every scan of the recording that has a pose in the trajectory "
+      "as one dense cloud (map frame, binary PLY), deskewed and filtered as "
+      "the SLAM pipeline does. No SLAM runs.\n"
+      "  -c              config of the SLAM run that produced the trajectory "
+      "(IMU, deskew, points_per_second, min distance and intensity)\n"
+      "  -t              trajectory: the CSV of bench_slam --trajectory "
+      "(columns timestamp_ns,x,y,z,roll,pitch,yaw by name, keyed by the scan's "
+      "first point, exact match) or a TUM file (bench_slam --tum, mslam -t; "
+      "keyed by the scan's last point, needs preprocessor.points_per_second)\n"
+      "  -o              output PLY (x y z intensity floats)\n"
+      "  --voxel         keep the first point of each voxel of this size over "
+      "the whole cloud (default 0: every point)\n"
+      "  --min-distance  overrides preprocessor.min_distance_to_center\n"
+      "  --max-distance  drop points farther than this from the sensor "
+      "(default 0: off)\n"
+      "  --min-intensity overrides preprocessor.min_intensity\n"
+      "  --every         use every n-th scan that has a pose (default 1)\n"
+      "  --no-deskew     use the points as recorded\n"
+      "  --deskew-translation  also remove the translation over the scan, "
+      "with the velocity taken from the trajectory (default: "
+      "preprocessor.deskew_translation of the config, which is on unless the "
+      "key says false, whenever deskew, imu and points_per_second allow it); "
+      "needs deskew, imu and points_per_second\n"
+      "  --max-time-diff  TUM only: a row also matches a scan end up to this "
+      "many ms away, nearest unused row (default 1)\n",
+      program);
+  return 1;
+}
+
+struct Arguments {
+  std::string config_path;
+  std::string trajectory_path;
+  std::string output_path;
+  std::string recording_path;
+  std::optional<float> voxel;
+  std::optional<float> min_distance;
+  std::optional<float> max_distance;
+  std::optional<float> min_intensity;
+  std::optional<unsigned int> every;
+  bool no_deskew = false;
+  std::optional<bool> deskew_translation;
+  std::optional<double> max_time_diff_ms;
+};
+
+template <typename T>
+bool parseNumber(std::string_view option, std::string_view text, T &value) {
+  const auto [end, error] =
+      std::from_chars(text.data(), text.data() + text.size(), value);
+  if (text.empty() || error != std::errc{} ||
+      end != text.data() + text.size()) {
+    std::fprintf(stderr, "error: invalid value '%.*s' for %.*s\n",
+                 static_cast<int>(text.size()), text.data(),
+                 static_cast<int>(option.size()), option.data());
+    return false;
+  }
+  if constexpr (std::is_floating_point_v<T>) {
+    if (!std::isfinite(value)) {
+      std::fprintf(stderr, "error: %.*s must be finite\n",
+                   static_cast<int>(option.size()), option.data());
+      return false;
+    }
+  }
+  return true;
+}
+
+// Returns false (after the caller prints the usage) on a malformed command
+// line. Options may appear anywhere.
+bool parseArguments(int argc, char **argv, Arguments &arguments) {
+  bool has_recording = false;
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view arg = argv[i];
+    if (arg == "--no-deskew") {
+      arguments.no_deskew = true;
+      continue;
+    }
+    if (arg == "--deskew-translation") {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "error: %s needs a value\n", argv[i]);
+        return false;
+      }
+      const std::string_view value = argv[++i];
+      if (value != "on" && value != "off") {
+        std::fprintf(stderr, "error: invalid value '%.*s' for %s (on|off)\n",
+                     static_cast<int>(value.size()), value.data(), argv[i - 1]);
+        return false;
+      }
+      arguments.deskew_translation = value == "on";
+      continue;
+    }
+    if (arg == "--max-time-diff") {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "error: %s needs a value\n", argv[i]);
+        return false;
+      }
+      double value = 0.0;
+      if (!parseNumber(arg, argv[++i], value)) {
+        return false;
+      }
+      if (value < 0.0) {
+        std::fprintf(stderr, "error: --max-time-diff must not be negative\n");
+        return false;
+      }
+      arguments.max_time_diff_ms = value;
+      continue;
+    }
+    std::string *text_target = nullptr;
+    std::optional<float> *float_target = nullptr;
+    if (arg == "-c") {
+      text_target = &arguments.config_path;
+    } else if (arg == "-t") {
+      text_target = &arguments.trajectory_path;
+    } else if (arg == "-o") {
+      text_target = &arguments.output_path;
+    } else if (arg == "--voxel") {
+      float_target = &arguments.voxel;
+    } else if (arg == "--min-distance") {
+      float_target = &arguments.min_distance;
+    } else if (arg == "--max-distance") {
+      float_target = &arguments.max_distance;
+    } else if (arg == "--min-intensity") {
+      float_target = &arguments.min_intensity;
+    } else if (arg == "--every") {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "error: %s needs a value\n", argv[i]);
+        return false;
+      }
+      unsigned int every = 0;
+      if (!parseNumber(arg, argv[++i], every)) {
+        return false;
+      }
+      if (every < 1) {
+        std::fprintf(stderr, "error: --every must be at least 1\n");
+        return false;
+      }
+      arguments.every = every;
+      continue;
+    } else if (arg.size() > 1 && arg[0] == '-') {
+      std::fprintf(stderr, "error: unknown option %s\n", argv[i]);
+      return false;
+    } else {
+      if (has_recording) {
+        std::fprintf(stderr, "error: only one recording is accepted\n");
+        return false;
+      }
+      arguments.recording_path = arg;
+      has_recording = true;
+      continue;
+    }
+    if (i + 1 >= argc) {
+      std::fprintf(stderr, "error: %s needs a value\n", argv[i]);
+      return false;
+    }
+    if (text_target != nullptr) {
+      *text_target = argv[++i];
+    } else {
+      float value = 0.0F;
+      if (!parseNumber(arg, argv[++i], value)) {
+        return false;
+      }
+      *float_target = value;
+    }
+  }
+
+  const auto require = [](bool present, const char *what) {
+    if (!present) {
+      std::fprintf(stderr, "error: %s is required\n", what);
+    }
+    return present;
+  };
+  if (!(require(!arguments.config_path.empty(), "-c <config>") &&
+        require(!arguments.trajectory_path.empty(), "-t <trajectory>") &&
+        require(!arguments.output_path.empty(), "-o <out.ply>") &&
+        require(has_recording, "the recording"))) {
+    return false;
+  }
+  if (arguments.voxel.has_value() && *arguments.voxel < 0.0F) {
+    std::fprintf(stderr, "error: --voxel must not be negative\n");
+    return false;
+  }
+  return true;
+}
+
+void requireFile(const std::string &path, const char *what) {
+  if (!std::filesystem::is_regular_file(path)) {
+    throw std::runtime_error(std::string(what) + " not found: " + path);
+  }
+}
+
+int run(const Arguments &arguments) {
+  // Everything that can fail cheaply fails before the recording is read.
+  if (std::filesystem::path(arguments.recording_path).extension() !=
+      ".pbscan") {
+    throw std::runtime_error("unsupported recording " +
+                             arguments.recording_path + " (expected .pbscan)");
+  }
+  requireFile(arguments.recording_path, "recording");
+  requireFile(arguments.config_path, "config");
+  requireFile(arguments.trajectory_path, "trajectory");
+
+  mslam::JsonConfig json_config(arguments.config_path);
+  json_config.load();
+  auto config = json_config.getConfig();
+  if (arguments.no_deskew) {
+    // No deskew at all: the translation cannot be on either.
+    if (arguments.deskew_translation.value_or(false)) {
+      throw std::runtime_error(
+          "--deskew-translation on needs the deskew, but --no-deskew is given");
+    }
+    config.preprocessor.deskew = false;
+    config.preprocessor.deskew_translation = false;
+  }
+  if (arguments.deskew_translation.has_value()) {
+    config.preprocessor.deskew_translation = *arguments.deskew_translation;
+    try {
+      mslam::validateDeskewTranslation(config);
+    } catch (const std::exception &error) {
+      throw std::runtime_error(std::string("--deskew-translation: ") +
+                               error.what());
+    }
+  }
+  auto parameters = mslam::DenseCloudParameters::fromConfig(config);
+  if (arguments.max_time_diff_ms.has_value()) {
+    parameters.max_time_diff_ns = static_cast<std::uint64_t>(
+        std::llround(*arguments.max_time_diff_ms * 1e6));
+  }
+  if (arguments.min_distance) {
+    parameters.min_distance = *arguments.min_distance;
+  }
+  if (arguments.min_intensity) {
+    parameters.min_intensity = *arguments.min_intensity;
+  }
+  parameters.max_distance = arguments.max_distance.value_or(0.0F);
+  parameters.voxel_size = arguments.voxel.value_or(0.0F);
+  parameters.every = arguments.every.value_or(1U);
+
+  const auto trajectory = mslam::loadTrajectory(arguments.trajectory_path);
+  if (trajectory.size() == 0) {
+    throw std::runtime_error("trajectory has no rows: " +
+                             arguments.trajectory_path);
+  }
+  if (const auto warning =
+          mslam::trajectoryModeWarning(trajectory, parameters.deskewMode())) {
+    std::fprintf(stderr, "warning: %s\n", warning->c_str());
+  }
+
+  auto logger = spdlog::stderr_color_mt("dense_cloud");
+  logger->set_level(spdlog::level::warn);
+
+  const auto start = std::chrono::steady_clock::now();
+  // Opened first, so an unwritable path fails before the recording is read.
+  mslam::PlyPointCloudWriter writer(arguments.output_path);
+  mslam::DenseCloudExportResult result;
+  try {
+    result = mslam::exportDenseCloud(arguments.recording_path, trajectory,
+                                     parameters, writer, logger);
+    if (result.stats.scans_with_pose == 0) {
+      throw std::runtime_error(
+          "no scan of " + arguments.recording_path + " has a pose in " +
+          arguments.trajectory_path +
+          (trajectory.stamp() == mslam::TrajectoryStamp::ScanEnd
+               ? " (the scan end is matched to the row's time within "
+                 "--max-time-diff; is it the trajectory of this recording, "
+                 "and the config's preprocessor.points_per_second the one "
+                 "of that run?)"
+               : " (timestamps are matched exactly; is it the trajectory of "
+                 "this recording?)"));
+    }
+  } catch (...) {
+    // Do not leave a cloud that is not the one asked for.
+    std::error_code ignored;
+    std::filesystem::remove(arguments.output_path, ignored);
+    throw;
+  }
+  const auto bytes = writer.finish();
+  const double seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+          .count();
+
+  if (result.unmatched_rows > 0) {
+    std::fprintf(stderr,
+                 "warning: %zu of %zu trajectory rows match no scan of the "
+                 "recording\n",
+                 result.unmatched_rows, result.trajectory_rows);
+  }
+  const auto &stats = result.stats;
+  std::printf("scans: recording=%zu with_pose=%zu used=%zu deskewed=%zu | "
+              "trajectory rows=%zu unmatched=%zu\n",
+              stats.scans, stats.scans_with_pose, stats.scans_used,
+              stats.scans_deskewed, result.trajectory_rows,
+              result.unmatched_rows);
+  if (trajectory.stamp() == mslam::TrajectoryStamp::ScanEnd) {
+    std::printf("match: scan end exact=%zu near=%zu unmatched=%zu (max time "
+                "diff %.3f ms)\n",
+                stats.matched_exact, stats.matched_near, result.unmatched_rows,
+                static_cast<double>(parameters.max_time_diff_ns) * 1e-6);
+  } else {
+    std::printf("match: scan start exact=%zu near=%zu unmatched=%zu\n",
+                stats.matched_exact, stats.matched_near, result.unmatched_rows);
+  }
+  std::printf("deskew: translation=%s translated=%zu rotation_only=%zu "
+              "velocity_clamps=%zu\n",
+              parameters.deskew && parameters.deskew_translation ? "on" : "off",
+              stats.scans_translated, stats.scans_rotation_only,
+              stats.velocity_clamps);
+  std::printf("imu sync: scans=%zu uncovered=%zu splits=%zu stale_dropped=%zu "
+              "overflow_dropped=%zu\n",
+              result.sync.scans, result.sync.scans_uncovered,
+              result.sync.splits, result.sync.stale_dropped,
+              result.sync.overflow_dropped);
+  std::printf("points: read=%zu kept=%zu\n", stats.points_read,
+              stats.points_kept);
+  std::printf("out: %s size=%ju bytes (%.1f s)\n",
+              arguments.output_path.c_str(), bytes, seconds);
+  return 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  Arguments arguments;
+  if (!parseArguments(argc, argv, arguments)) {
+    return usage(argv[0]);
+  }
+  try {
+    return run(arguments);
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "error: %s\n", error.what());
+    return 1;
+  }
+}

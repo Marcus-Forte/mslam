@@ -21,6 +21,18 @@ target_link_libraries(test_point_cloud_io slam slam_io scan_recorder GTest::gtes
 
 gtest_discover_tests(test_point_cloud_io)
 
+add_executable(test_dense_cloud
+test_dense_cloud.cc)
+target_link_libraries(test_dense_cloud slam slam_io slam_dense scan_recorder GTest::gtest_main)
+
+gtest_discover_tests(test_dense_cloud)
+
+add_executable(test_trajectory_export
+test_trajectory_export.cc)
+target_link_libraries(test_trajectory_export slam GTest::gtest_main)
+
+gtest_discover_tests(test_trajectory_export)
+
 add_executable(test_scan_sequence_registration
 test_scan_sequence_registration.cc)
 target_link_libraries(test_scan_sequence_registration slam maps GTest::gtest_main)

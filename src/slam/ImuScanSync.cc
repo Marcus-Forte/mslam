@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace mslam {
 
@@ -80,9 +81,42 @@ bool ImuScanSynchronizer::covers(const Scan &scan) const {
   return newest_ns_.has_value() && *newest_ns_ >= *end;
 }
 
+void ImuScanSynchronizer::auditScan(const Scan &scan) {
+  const std::size_t points = scan.points.size();
+  stats_.points_min =
+      stats_.scans_seen == 0 ? points : std::min(stats_.points_min, points);
+  stats_.points_max = std::max(stats_.points_max, points);
+  ++stats_.scans_seen;
+
+  const std::uint64_t stamp = scan.header.timestamp;
+  if (previous_scan_ns_.has_value() && points_per_second_ > 0) {
+    // Signed difference of the two stamps, exact whatever the epoch.
+    const auto gap_ns = static_cast<std::int64_t>(stamp - *previous_scan_ns_);
+    const double expected_ns = static_cast<double>(previous_scan_points_) *
+                               kNanosecondsPerSecond /
+                               static_cast<double>(points_per_second_);
+    const double error_ms = (static_cast<double>(gap_ns) - expected_ns) * 1e-6;
+    stats_.scan_gap_error_min_ms =
+        stats_.scan_gaps == 0
+            ? error_ms
+            : std::min(stats_.scan_gap_error_min_ms, error_ms);
+    stats_.scan_gap_error_max_ms =
+        stats_.scan_gaps == 0
+            ? error_ms
+            : std::max(stats_.scan_gap_error_max_ms, error_ms);
+    ++stats_.scan_gaps;
+    if (std::abs(error_ms) > kScanGapToleranceMs) {
+      ++stats_.scan_gaps_off;
+    }
+  }
+  previous_scan_ns_ = stamp;
+  previous_scan_points_ = points;
+}
+
 void ImuScanSynchronizer::take(const Scan &scan, Window &window) {
   window.samples.clear();
   window.split.reset();
+  auditScan(scan);
   if (!with_imu_) {
     return;
   }
@@ -115,6 +149,7 @@ void ImuScanSynchronizer::clear() {
   queue_.clear();
   newest_ns_.reset();
   taken_ns_.reset();
+  previous_scan_ns_.reset();
 }
 
 } // namespace mslam

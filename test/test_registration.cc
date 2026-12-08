@@ -229,6 +229,82 @@ TEST(IcpWorkspace, PlaneConstraintsHoldSourceNormalAndPlaneOffset) {
   EXPECT_NEAR(workspace.source()[0].z, 0.52F, 1e-6F);
 }
 
+// The fit of a pose to the constraints already found: the residual of a
+// constraint is `offset - normal . (delta * source_point)`.
+TEST(IcpWorkspace, FitAfterEvaluatesTheCurrentConstraintsAtAMovedSource) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  mslam::PointCloud plane;
+  std::mt19937 rng(4);
+  std::uniform_real_distribution<float> uniform(-1.0F, 1.0F);
+  for (int i = 0; i < 4000; ++i) {
+    plane.emplace_back(uniform(rng), uniform(rng), 0.5F, 1.0F);
+  }
+  map.addScan(plane);
+
+  mslam::PointCloud scan;
+  scan.emplace_back(0.2F, 0.1F, 0.52F, 1.0F);
+  scan.emplace_back(-0.3F, 0.2F, 0.53F, 1.0F);
+  scan.emplace_back(50.0F, 50.0F, 50.0F, 1.0F); // no correspondence
+
+  mslam::IcpWorkspace workspace(
+      mslam::IcpParameters{3, 3, 0.2F}, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  workspace.begin(map, scan, Eigen::Affine3d::Identity());
+
+  // Nothing found yet: nothing to evaluate.
+  EXPECT_FALSE(workspace.fitAfter(Eigen::Affine3d::Identity()).valid);
+
+  ASSERT_EQ(workspace.findPlaneConstraints(map), 2U);
+  const auto fit = workspace.fitAfter(Eigen::Affine3d::Identity());
+  ASSERT_TRUE(fit.valid);
+  EXPECT_EQ(fit.matched, 2U);
+  EXPECT_EQ(fit.points, 3U);
+  EXPECT_NEAR(fit.matchedFraction(), 2.0 / 3.0, 1e-12);
+  // The points are 0.02 and 0.03 m above the plane: rms = sqrt((4e-4 +
+  // 9e-4)/2).
+  EXPECT_NEAR(fit.rms_m, std::sqrt(6.5e-4), 1e-3);
+
+  // Moving the source down by 0.025 m leaves +-0.005 m.
+  const auto moved =
+      workspace.fitAfter(mslam::toAffine(0.0, 0.0, -0.025, 0.0, 0.0, 0.0));
+  EXPECT_NEAR(moved.rms_m, 0.005, 1e-3);
+  // Moving it onto the plane (z by -0.02 and a bit more for the other point
+  // is not possible with one shift) is better than not moving it.
+  EXPECT_LT(moved.rms_m, fit.rms_m);
+  // Evaluating does not move the source cloud.
+  EXPECT_NEAR(workspace.source()[0].z, 0.52F, 1e-6F);
+}
+
+// The fit of the final pose, found by the registration itself.
+TEST(PointToPlaneRegistration, ReportsTheFitOfItsFinalPose) {
+  const Eigen::Affine3d truth =
+      mslam::toAffine(0.04, 0.03, -0.02, 0.01, 0.008, -0.02);
+  mslam::VoxelHashMap map(0.1F, 5);
+  map.addScan(test::sampleRoom(400.0F, 1));
+  mslam::PointCloud scan = test::sampleRoom(150.0F, 2, 2.5F);
+  mslam::transformCloud(truth.inverse(), scan);
+
+  mslam::PointToPlaneRegistration registration(
+      10, 5, 0.5F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  EXPECT_FALSE(registration.lastFit().valid); // before the first Align
+
+  registration.Align(mslam::SlamState{}, map, scan);
+  const auto &fit = registration.lastFit();
+  ASSERT_TRUE(fit.valid);
+  EXPECT_EQ(fit.points, scan.size());
+  EXPECT_GT(fit.matchedFraction(), 0.9);
+  EXPECT_LE(fit.matched, fit.points);
+  // The scan lies on the map's planes: what is left is the normals' noise.
+  EXPECT_LT(fit.rms_m, 5e-3);
+
+  // No correspondence: no fit, and the next Align starts afresh.
+  mslam::PointCloud far_scan;
+  far_scan.emplace_back(100.0F, 100.0F, 100.0F, 1.0F);
+  registration.Align(mslam::SlamState{}, map, far_scan);
+  EXPECT_FALSE(registration.lastFit().valid);
+}
+
 bool sameBits(const Eigen::Vector3d &a, const Eigen::Vector3d &b) {
   for (int i = 0; i < 3; ++i) {
     if (std::bit_cast<std::uint64_t>(a[i]) !=

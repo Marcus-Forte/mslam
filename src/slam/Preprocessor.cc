@@ -139,15 +139,68 @@ std::shared_ptr<Scan> Preprocessor::filterNearCenter(const Scan &scan) const {
   return removePointsNearCenter(scan, config_.min_distance_to_center);
 }
 
+void Preprocessor::countScanWithoutImu() {
+  // One line for the first, a count for the rest (Stats): a recording or a
+  // sensor without IMU would otherwise log on every scan.
+  if (++stats_.scans_deskew_without_imu == 1 && logger_) {
+    logger_->warn("Deskew: no IMU sample inside the lidar range of a scan, "
+                  "using it undistorted (counted, not logged again)");
+  }
+}
+
 void Preprocessor::process(const Scan &scan,
                            const std::vector<msensor::IMUData> &imu_samples,
                            Scan &out) {
+  process(scan, imu_samples, DeskewMotion{}, out);
+}
+
+void Preprocessor::process(const Scan &scan,
+                           const std::vector<msensor::IMUData> &imu_samples,
+                           const DeskewMotion &motion, Scan &out) {
+  if (translatesScans()) {
+    const auto deskew_start = std::chrono::steady_clock::now();
+    // The range and miss test on the raw points, then the deskew on what is
+    // left (a translated miss would be a ghost point, and the range of a
+    // translated point is not the sensor's).
+    selectRawPoints(scan.points, config_.min_distance_to_center, selected_);
+    stats_.points_selected += selected_.size();
+
+    DeskewMotion limited = motion;
+    if (limitDeskewSpeed(limited)) {
+      ++stats_.velocity_clamps;
+    }
+    if (deskewSelected(scan, selected_, imu_samples, config_.points_per_second,
+                       limited, deskewed_)) {
+      stats_.points_deskewed += selected_.size();
+      ++(limited.translate ? stats_.scans_translated
+                           : stats_.scans_rotation_only);
+    } else {
+      countScanWithoutImu();
+      deskewed_.clear();
+      deskewed_.reserve(selected_.size());
+      for (const std::uint32_t index : selected_) {
+        deskewed_.push_back(scan.points[index]);
+      }
+    }
+
+    const auto filter_start = std::chrono::steady_clock::now();
+    timings_.deskew += filter_start - deskew_start;
+    out.header = scan.header;
+    voxel_filter_.apply(deskewed_, /*min_distance=*/-1.0F, config_.voxel_size,
+                        config_.downsample_filter, config_.min_intensity,
+                        out.points);
+    timings_.filter += std::chrono::steady_clock::now() - filter_start;
+    return;
+  }
+
   const auto deskew_start = std::chrono::steady_clock::now();
   const PointCloud *source = &scan.points;
   if (config_.deskew && config_.points_per_second > 0) {
     const double delta_t = 1.0 / static_cast<double>(config_.points_per_second);
     if (deskewInto(scan, imu_samples, delta_t, logger_, deskewed_)) {
       source = &deskewed_;
+    } else {
+      countScanWithoutImu();
     }
   }
 

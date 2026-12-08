@@ -4,6 +4,7 @@
 #include "mslam/common/Points.hh"
 #include "mslam/config/IConfig.hh"
 #include "mslam/map/Voxel.hh"
+#include "mslam/slam/Deskew.hh"
 
 #include <Eigen/Dense>
 #include <chrono>
@@ -75,12 +76,37 @@ public:
   /// and intensity filter fused in one pass over the points. The IMU samples
   /// are filtered to the scan window inside deskew(). The result goes to
   /// @p out (header copied, points replaced, capacity reused).
+  ///
+  /// With `deskew_translation` on (and `deskew`, `points_per_second`) the order
+  /// is different, see the overload below; this one then deskews with no gyro
+  /// bias and no velocity, i.e. rotation only.
   void process(const Scan &scan,
                const std::vector<msensor::IMUData> &imu_samples, Scan &out);
 
   /// Convenience overload allocating the result.
   std::shared_ptr<Scan>
   process(const Scan &scan, const std::vector<msensor::IMUData> &imu_samples);
+
+  /// The pipeline with the motion of the sensor over the scan. With
+  /// `deskew_translation` off @p motion is ignored and this is the overload
+  /// above. With it on (needs `deskew` and `points_per_second` too):
+  ///   1. selectRawPoints(): drop the misses (exact 0, 0, 0) and the points
+  ///      closer than `min_distance_to_center`, on the RAW points;
+  ///   2. deskewSelected() on the selection, with @p motion (its velocity
+  ///      limited to kMaxDeskewSpeed, counted in Stats);
+  ///   3. VoxelFilter with its range test off (the keep-first order and the
+  ///      intensity test on the representative are unchanged).
+  /// A scan with no IMU sample in its window goes through steps 1 and 3 with
+  /// its points as they are.
+  void process(const Scan &scan,
+               const std::vector<msensor::IMUData> &imu_samples,
+               const DeskewMotion &motion, Scan &out);
+
+  /// True if process() takes the translation path (the three keys are on).
+  bool translatesScans() const {
+    return config_.deskew && config_.deskew_translation &&
+           config_.points_per_second > 0;
+  }
 
   /// Time spent in process() so far, by part (bench_slam prints it).
   struct Timings {
@@ -89,13 +115,41 @@ public:
   };
   const Timings &timings() const { return timings_; }
 
+  /// Counters over the scans process() has seen.
+  struct Stats {
+    /// Scans that should have been deskewed (`deskew` on, `points_per_second`
+    /// set) but found no IMU sample in their window, so they were used as they
+    /// are.
+    std::size_t scans_deskew_without_imu = 0;
+
+    // The translation path only (translatesScans()):
+    /// Scans deskewed with their translation.
+    std::size_t scans_translated = 0;
+    /// Scans deskewed by rotation only because the motion said the velocity
+    /// was not valid (`translate` false): right after the seed scans or a
+    /// reset, after a LiDAR-only scan, with the IMU off.
+    std::size_t scans_rotation_only = 0;
+    /// Scans whose velocity was above kMaxDeskewSpeed and was limited.
+    std::size_t velocity_clamps = 0;
+    /// Points that passed the raw selection, and of those the points that went
+    /// through deskewSelected() (the scans without an IMU sample are in the
+    /// first count only).
+    std::size_t points_selected = 0;
+    std::size_t points_deskewed = 0;
+  };
+  const Stats &stats() const { return stats_; }
+
 private:
   Timings timings_;
+  Stats stats_;
   PreProcessor config_;
   std::shared_ptr<spdlog::logger> logger_;
 
+  void countScanWithoutImu();
+
   // Working buffers reused across scans.
   PointCloud deskewed_;
+  std::vector<std::uint32_t> selected_;
   VoxelFilter voxel_filter_;
 };
 

@@ -34,8 +34,13 @@ if(MSLAM_INTEGRATION_TESTS)
     --gtest_filter=SlamIntegration.*)
   add_test(NAME SlamIntegrationNeighborhood COMMAND test_slam_integration
     --gtest_filter=NeighborhoodLoopClosure.*)
+  # The same recording with preprocessor.deskew_translation off, the older
+  # rotation-only deskew (about 7 s); SlamIntegration runs the default, which
+  # translates.
+  add_test(NAME SlamIntegrationRotationOnlyDeskew COMMAND test_slam_integration
+    --gtest_filter=SlamIntegrationRotationOnlyDeskew.*)
   set_tests_properties(SlamIntegration SlamIntegrationNeighborhood
-    PROPERTIES LABELS integration)
+    SlamIntegrationRotationOnlyDeskew PROPERTIES LABELS integration)
 endif()
 
 # Build and run directly, without going through CTest.

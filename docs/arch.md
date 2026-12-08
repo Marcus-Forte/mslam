@@ -18,8 +18,11 @@ At a high level:
   loop thread between two scans. Stopping is a flag passed to `run()`;
   `src/main.cc` owns the signal handlers. In remote mode `src/main.cc` asks the
   sensor server for an IMU queue of 1000 (the depth of `SensorInput`'s IMU
-  buffer; about 5 s at 200 Hz, so a link stall shorter than that costs no IMU
-  sample) and a scan queue of 1 (`SensorInput` keeps only the newest scan).
+  buffer, `SensorInputOptions::max_queued_imus`; about 5 s at 200 Hz, so a link
+  stall shorter than that costs no IMU sample) and a scan queue of 5
+  (`k_remote_scan_queue`; `SensorInput` itself keeps only the newest scan,
+  `max_queued_scans` 1, and the comment in `main.cc` says a deeper queue is
+  discarded on arrival, which disagrees with the 5: an open point).
 - `SlamServer` implements `ISlamOutput` (the pipeline publishes pose, scan and
   map increment to it) and forwards the `Start` / `Stop` / `Reset` RPCs to an
   `ISlamControl`. Neither the pipeline nor the runner depend on the server.
@@ -185,6 +188,7 @@ last point's time.
   rule `deskewInto` uses for the point times.
 - **Deskew reference.** All deskew overloads express the points in the sensor
   frame at `t_end` (the last point is unchanged, the first is moved the most).
+  Two modes, see "Deskew" below.
 - **Which IMU samples belong to a scan.** Those with `timestamp <= t_end`, not
   yet used by an earlier scan, taken by timestamp and not by arrival
   (`ImuScanSynchronizer`; LiDAR and IMU are separate streams). Later samples
@@ -215,6 +219,72 @@ last point's time.
 - `Slam::registrationStats()` counts the scans registered through the IMU path
   versus LiDAR-only, and the mean size of the first registration round's pose
   increment (how wrong the IMU-predicted prior was); `bench_slam` prints it.
+
+## Deskew
+
+`preprocessor.deskew` (with `points_per_second` and the IMU) removes what the
+sensor's own motion did to the points of one scan, which are taken over
+48 ms: point i is expressed in the sensor frame at the scan's last point
+(`t_end`). The point times come from the index, `i / points_per_second`; the
+points carry none. There are two modes. A config file gets the second one
+unless its `preprocessor.deskew_translation` says `false`: the key is on when
+absent and `deskew`, `points_per_second` > 0 and `imu` allow it (so a config
+without an IMU still loads, with the rotation-only mode), an explicit `true`
+without them is an error, and the default of a hand-built `PreProcessor`
+(`IConfig.hh`, the unit tests) stays off.
+
+- **Rotation only (`preprocessor.deskew_translation` off).** Each
+  point is rotated by the gyro's integral between its time and `t_end`
+  (`deskewInto`). The translation the sensor made in that time,
+  `v (t_end - t_i)` (53 mm for the first point at 1.1 m/s), stays in the
+  points, so a pose's translation lags its rotation by about half a scan. The
+  gyro is used as it is (no bias), the point times are doubles of nanoseconds,
+  and the range test of the voxel filter runs on the rotated point. Unchanged
+  since before the translation mode existed: its results are bit-identical.
+- **Rotation and translation (`preprocessor.deskew_translation` on, the
+  default of a config file).**
+  `q_i = R_end^T R_i p_i - v_end tau_i`, with `tau_i = t_end - t_i`. It needs
+  `deskew`, `points_per_second` and `imu` (`JsonConfig` refuses an explicit
+  `true` without them, `validateDeskewTranslation`).
+  - *Order.* `Preprocessor` selects first, on the raw points
+    (`selectRawPoints`: not an exact (0, 0, 0), which is how the driver writes a
+    miss, and not closer than `min_distance_to_center`), then deskews only the
+    selection (`deskewSelected`), then the voxel filter runs with its range test
+    off (keep-first order and the intensity test on the representative as
+    before). A translated miss would be a ghost point and the range of a
+    translated point is not the sensor's.
+  - *Times.* Integer nanosecond offsets from the first point,
+    `llround(i * 1e9 / points_per_second)`; the scan end is the same formula as
+    `ImuScanSynchronizer::scanEndTimestamp`, so the IMU window and the deskew
+    share `t_end`. IMU samples with offset in `[0, t_end]` are used (their
+    stamp minus the scan's, a signed 64-bit difference: no doubles of epoch
+    nanoseconds). The hold convention is the rotation-only one (each sample
+    held forward over its interval, the first back to the scan start, the last
+    forward to `t_end`; the split sample goes to `Slam::Predict`, not to the
+    deskew).
+  - *Motion* (`DeskewMotion`: `gyro_bias`, `velocity_end_body`, `translate`).
+    `SlamPipeline::processScan` builds it from `slam_.state()` right before the
+    preprocessor: after the scan's window and its split sample that state is
+    the IMU prediction at `t_end`, in live and in replay. The gyro bias is the
+    state's (subtracted from every sample, in the total rotation and in the
+    sweep); the velocity is `R^T v` of the state, `R` from the state's Euler
+    angles (the only use of that orientation: the deskew integrates its own
+    SO(3)). `translate` is true only if the previous registered scan went
+    through the IMU path (preintegration or dead reckoning); it is false for
+    the first scan after the seed scans, after a reset, after a LiDAR-only scan
+    (whose `ResetImuPreintegration` zeroes the velocity) and with the IMU off,
+    and the scan is then deskewed by rotation only (bias still subtracted).
+    `|v|` is limited to `kMaxDeskewSpeed` (20 m/s) and the clamps counted. A
+    scan with no IMU sample in its window is used as it is.
+  - *Counters* (`Preprocessor::Stats`, printed by `bench_slam` on its `deskew:`
+    line, in the TUM header): scans translated, scans rotation-only because the
+    velocity was not valid, velocity clamps, points selected and deskewed,
+    scans without an IMU sample (both modes; the first one is logged at warning,
+    the rest only counted).
+  - The lever arm between the LiDAR and the IMU is ignored (identity
+    extrinsics), as in the rotation-only mode.
+- The mode is in the header of the TUM trajectory (`# deskew = translation` or
+  `rotation-only` or `off`).
 
 ## IMU fusion modes
 
@@ -403,6 +473,22 @@ re-send.
 `.pbscan` synchronously and drives `SlamPipeline` as fast as possible; see the
 readme for how to run it. `--strategy pose_graph` adds the back end's counters
 and the final pose in both frames.
+
+## Trajectory export
+
+`SlamPipeline` keeps one `ScanRecord` per scan that reaches the back-end step
+(`scanRecords()`; `processScan` after the update and `initScan` for the seeds):
+the registration time (`t_end`), the odom pose given to the back end, the
+keyframe it went into (`PoseGraphBackend::sealedKeyframes()` right after
+`onScan`, because the builder seals the old keyframe before it adds the scan; -1
+for the odometry strategy) and whether it is a seed. The map-frame pose is not
+known when the scan is processed, since a later loop closure moves its keyframe:
+`resolveTrajectory()` (`ScanTrajectory.hh`) computes it at the end from the
+records and the final `PoseGraphResult`, as `(poses[k] * poses_odom[k]^-1) *
+T_odom_scan` (the correction of the keyframe applied to the scan, the model of
+the published map; a keyframe not in the result yet gets `T_map_odom`), and
+`TumTrajectory.hh` writes and reads the TUM file. Nothing in the estimator reads
+the records, so no pose changes. Readme, "Trajectory export (TUM)".
 
 ## Notes
 

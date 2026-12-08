@@ -187,9 +187,24 @@ struct PreProcessor {
   float min_distance_to_center = 0.0F; // remove points closer than this
   float min_intensity = 0.0F; // reject points with intensity below this
   DownsampleFilter downsample_filter = DownsampleFilter::VoxelGrid;
-  unsigned int points_per_second =
-      0;               // lidar scan rate (pts/s), used for deskewing
-  bool deskew = false; // on/off: deskew scans using a constant-velocity twist
+  // Point rate (pts/s): point i of a scan was taken i / points_per_second after
+  // the first. 0 means no per-point timing: no deskew, no scan end for the IMU
+  // sync (scans take what has arrived) and the first point's time stamps the
+  // scan.
+  unsigned int points_per_second = 0;
+  // on/off: remove the rotation of the sensor over the scan, integrating the
+  // IMU's gyro (needs imu and points_per_second). The points end up in the
+  // sensor frame at the scan's last point.
+  bool deskew = false;
+  // on/off, needs deskew, points_per_second and imu: also remove the
+  // translation, with the velocity the IMU prediction has at the scan end and
+  // the gyro bias subtracted (SlamPipeline). Off: rotation only, so the
+  // translation of a pose lags its rotation by about half a scan.
+  // Default of a CONFIG FILE (JsonConfig): when the key is absent it is on
+  // exactly when deskew, points_per_second > 0 and imu allow it. The default
+  // of this struct stays false, so a configuration built in code (the unit
+  // tests) keeps the rotation-only path unless it sets the field.
+  bool deskew_translation = false;
 };
 
 /**

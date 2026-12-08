@@ -9,12 +9,14 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <ostream>
 #include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -316,6 +318,21 @@ PointCloud readPbscanPointCloud(const std::filesystem::path &path) {
   return cloud;
 }
 
+void replayRecording(
+    const std::filesystem::path &path,
+    const std::function<void(const msensor::IMUData &)> &on_imu,
+    const std::function<void(Scan &&)> &on_scan) {
+  msensor::ScanPlayer player{path};
+  while (player.next()) {
+    const auto &entry = player.getLastEntry();
+    if (entry.entry_case() == sensors::RecordingEntry::kImu) {
+      on_imu(msensor::fromProtobuf(entry.imu()));
+    } else if (entry.entry_case() == sensors::RecordingEntry::kScan) {
+      on_scan(msensor::fromProtobuf(entry.scan()));
+    }
+  }
+}
+
 PointCloud readPointCloud(const std::filesystem::path &path) {
   const auto extension = path.extension().string();
   if (extension == ".ply") {
@@ -377,6 +394,66 @@ std::uintmax_t writePlyPointCloud(const std::filesystem::path &path,
     throw std::runtime_error("cannot open " + path.string() + " for writing");
   }
   return writePlyPointCloud(out, std::span<const PointCloud>(&cloud, 1));
+}
+
+namespace {
+
+constexpr std::string_view k_ply_header_start =
+    "ply\nformat binary_little_endian 1.0\nelement vertex ";
+constexpr std::string_view k_ply_header_end =
+    "\nproperty float x\nproperty float y\nproperty float z\n"
+    "property float intensity\nend_header\n";
+
+// The count field: the number, then blanks up to the fixed width.
+std::string plyCountField(std::uint64_t count) {
+  std::string field = std::to_string(count);
+  field.resize(PlyPointCloudWriter::kCountWidth, ' ');
+  return field;
+}
+
+} // namespace
+
+PlyPointCloudWriter::PlyPointCloudWriter(const std::filesystem::path &path)
+    : path_(path), out_(path, std::ios::binary | std::ios::trunc) {
+  if (!out_) {
+    throw std::runtime_error("cannot open " + path.string() + " for writing");
+  }
+  out_ << k_ply_header_start << plyCountField(0) << k_ply_header_end;
+  if (!out_) {
+    throw std::runtime_error("failed to write PLY header to " + path.string());
+  }
+}
+
+void PlyPointCloudWriter::write(std::span<const Point> points) {
+  if (finished_) {
+    throw std::runtime_error("PLY writer already finished: " + path_.string());
+  }
+  if (points.size() > kMaxPoints - count_) {
+    throw std::runtime_error("PLY point count would exceed the " +
+                             std::to_string(kMaxPoints) +
+                             " its header field holds: " + path_.string());
+  }
+  out_.write(reinterpret_cast<const char *>(points.data()),
+             static_cast<std::streamsize>(points.size() * sizeof(Point)));
+  if (!out_) {
+    throw std::runtime_error("failed to write PLY points to " + path_.string());
+  }
+  count_ += points.size();
+}
+
+std::uintmax_t PlyPointCloudWriter::finish() {
+  if (finished_) {
+    throw std::runtime_error("PLY writer already finished: " + path_.string());
+  }
+  finished_ = true;
+  out_.seekp(static_cast<std::streamoff>(k_ply_header_start.size()));
+  out_ << plyCountField(count_);
+  out_.close();
+  if (!out_) {
+    throw std::runtime_error("failed to finish PLY file " + path_.string());
+  }
+  return k_ply_header_start.size() + kCountWidth + k_ply_header_end.size() +
+         static_cast<std::uintmax_t>(count_) * sizeof(Point);
 }
 
 } // namespace mslam

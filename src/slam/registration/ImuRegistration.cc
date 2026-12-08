@@ -9,6 +9,7 @@
 #include "mslam/slam/registration/PointDistance.hh"
 
 #include <Eigen/Dense>
+#include <optional>
 
 namespace mslam {
 namespace {
@@ -85,6 +86,7 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
   const auto &parameters = icp_.parameters();
 
   first_round_ = {};
+  fit_ = {};
   auto total_T = toAffine(current);
   icp_.begin(map, scan, total_T);
 
@@ -110,9 +112,13 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
       prev_state.accel_bias;
   bool factor_is_current = false;
 
+  // The pose the round that built the constraints in the workspace started
+  // from (none if the last round found no constraints).
+  std::optional<Eigen::Affine3d> constraints_pose;
   int small_delta_hits = 0;
 
   for (int i = 0; i < parameters.registration_iterations; ++i) {
+    constraints_pose.reset();
     if (icp_.findPlaneConstraints(map) == 0) {
       icp_.logger().warn("ImuRegistration found no correspondences.");
       break;
@@ -126,6 +132,7 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
     // between the fixed previous pose and the estimated state_j, with state_i's
     // velocity/biases estimated as well: this scan's preintegration.
     const Eigen::Affine3d pose_before = total_T;
+    constraints_pose = pose_before;
     if (!solver_) {
       solver_ = std::make_unique<Solver>(
           manifold_, icp_, pose_before,
@@ -168,6 +175,10 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
       if (++small_delta_hits > k_maxSmallDeltaHits)
         break;
     }
+  }
+
+  if (constraints_pose.has_value()) {
+    fit_ = icp_.fitAfter(total_T * constraints_pose->inverse());
   }
 
   SlamState result;

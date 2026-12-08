@@ -3,6 +3,7 @@
 #include "mslam/slam/SE3.hh"
 #include "mslam/slam/Transform.hh"
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -96,6 +97,28 @@ std::size_t IcpWorkspace::findPlaneConstraints(const IMap &map) {
   logger_->debug("Normal estimation. {} / {} points", plane_offsets_.size(),
                  correspondences_.size());
   return plane_offsets_.size();
+}
+
+RegistrationFit IcpWorkspace::fitAfter(const Eigen::Affine3d &delta) const {
+  RegistrationFit fit;
+  fit.points = source_.size();
+  fit.matched = plane_offsets_.size();
+  if (fit.matched == 0) {
+    return fit;
+  }
+  const Eigen::Matrix3d rotation = delta.linear();
+  const Eigen::Vector3d translation = delta.translation();
+  double sum_squares = 0.0;
+  for (std::size_t i = 0; i < fit.matched; ++i) {
+    const auto &input = plane_inputs_[i]; // [source_xyz, normal_xyz]
+    const Eigen::Vector3d moved =
+        rotation * input.head<3>().eval() + translation;
+    const double residual = plane_offsets_[i] - input.tail<3>().dot(moved);
+    sum_squares += residual * residual;
+  }
+  fit.valid = true;
+  fit.rms_m = std::sqrt(sum_squares / static_cast<double>(fit.matched));
+  return fit;
 }
 
 void IcpWorkspace::attachObserver(

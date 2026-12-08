@@ -1,0 +1,81 @@
+#pragma once
+
+#include "mslam/config/IConfig.hh"
+#include "mslam/slam/ScanTrajectory.hh"
+
+#include <cstddef>
+#include <filesystem>
+#include <istream>
+#include <optional>
+#include <ostream>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace mslam {
+
+class SlamPipeline;
+
+/// Why a run cannot be exported as a TUM trajectory, or nullopt when it can:
+/// without `points_per_second` the stamp would be the first point's time, not
+/// the scan's last point; with the LiDAR off no scan is registered.
+std::optional<std::string> tumExportRefusal(const SlamConfiguration &config);
+
+/// What the `#` header lines of a TUM file say about how it was made. Add a
+/// field and a line in tumHeaderLines() when a convention changes.
+struct TumExportInfo {
+  SlamStrategy strategy = SlamStrategy::Odometry;
+  unsigned int points_per_second = 0;
+  std::string config_path; ///< empty: not known
+  bool deskew = false;
+  bool deskew_translation = false; ///< preprocessor.deskew_translation
+  bool with_imu = false;
+  std::size_t seed_rows = 0;
+  std::size_t keyframes = 0;  ///< pose graph only
+  std::size_t loop_edges = 0; ///< pose graph only
+  std::size_t scans_deskew_without_imu = 0;
+  // Preprocessor::Stats of the translation path (printed with it only).
+  std::size_t scans_translated = 0;
+  std::size_t scans_rotation_only = 0;
+  std::size_t velocity_clamps = 0;
+  std::size_t points_selected = 0;
+  std::size_t points_deskewed = 0;
+};
+
+/// The header of a finished run: @p config as it was run, the pipeline's
+/// records, back-end result and preprocessing counters.
+TumExportInfo describeTumExport(const SlamConfiguration &config,
+                                std::string config_path,
+                                const SlamPipeline &pipeline);
+
+/// The `# ...` lines (without the line break) for @p info, in file order. The
+/// line `# deskew = <mode>: ...` starts with a stable token that tools read:
+/// `translation` (rotation and translation, the pose is the sensor's at the
+/// stamp), `rotation-only` (the translation of each pose lags its rotation by
+/// about half a scan) or `off` (each pose is an average over the scan).
+std::vector<std::string> tumHeaderLines(const TumExportInfo &info);
+
+/// Writes the header lines and one row `t x y z qx qy qz qw` per pose: exactly
+/// 8 columns, `t` in seconds formatted from the integer nanoseconds (never a
+/// double), 9 decimals everywhere, the quaternion normalised with qw >= 0. If
+/// some stamp is not greater than the one before, the file is still written but
+/// a header line says how many (readTumTrajectory() refuses it).
+/// \throws std::invalid_argument for a negative stamp.
+void writeTumTrajectory(std::ostream &out, const TumExportInfo &info,
+                        std::span<const StampedPose> poses);
+
+/// Reads a TUM file: blank lines and `#` lines are skipped; every other line
+/// must have 8 finite numbers `t x y z qx qy qz qw`, with t as
+/// `<seconds>[.<fraction>]` parsed to integer nanoseconds exactly (digits
+/// beyond the ninth fractional one round), strictly increasing, and a
+/// quaternion whose norm is within 1e-3 of 1 (it is normalised).
+/// @param source Names the input in error messages (`source:line: ...`).
+/// \throws std::runtime_error
+std::vector<StampedPose> readTumTrajectory(std::istream &in,
+                                           const std::string &source);
+
+/// readTumTrajectory() of a file. \throws std::runtime_error if it cannot be
+/// opened.
+std::vector<StampedPose> loadTumTrajectory(const std::filesystem::path &path);
+
+} // namespace mslam

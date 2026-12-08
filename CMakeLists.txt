@@ -72,6 +72,11 @@ add_executable(register_scans
 src/register_scans.cc)
 target_link_libraries(register_scans maps slam slam_io mslam::config)
 
+# Dense point cloud from a recording and a trajectory, no SLAM (not installed).
+add_executable(dense_cloud
+src/dense_cloud.cc)
+target_link_libraries(dense_cloud slam slam_io slam_dense mslam::config)
+
 add_executable(register_scans2d EXCLUDE_FROM_ALL
 src/register_scans2d.cc)
 target_link_libraries(register_scans2d maps slam slam_io mslam::config)

@@ -17,6 +17,9 @@ ImuScanSync.cc
 ../utils/Timing.cc
 ../utils/Parallel.cc
 SlamPipeline.cc
+DenseCloud.cc
+ScanTrajectory.cc
+TumTrajectory.cc
 SlamRunner.cc
 Slam.cc
 posegraph/PoseGraphOptimizer.cc
@@ -41,3 +44,10 @@ target_link_libraries(slam_io
   PUBLIC spdlog::spdlog slam_grpc
   PRIVATE msensor scan_recorder sensors_proto)
 target_include_directories(slam_io PUBLIC ${CMAKE_SOURCE_DIR}/include)
+
+# The dense-cloud export: the replay (slam_io) driving the builder (slam).
+add_library(slam_dense
+DenseCloudExport.cc)
+target_link_libraries(slam_dense
+  PUBLIC slam slam_io)
+target_include_directories(slam_dense PUBLIC ${CMAKE_SOURCE_DIR}/include)

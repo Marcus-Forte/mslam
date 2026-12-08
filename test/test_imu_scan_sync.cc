@@ -224,4 +224,58 @@ TEST(ImuScanSync, QueueIsBoundedAndClearForgetsEverything) {
   EXPECT_FALSE(sync.covers(makeScan()));
 }
 
+// --- scan timing audit ---
+
+TEST(ImuScanSync, TheScanTimingAuditComparesGapsWithThePointCount) {
+  auto sync = makeSync(/*with_imu=*/true);
+  mslam::ImuScanSynchronizer::Window window;
+  // 100 points at 1000 points/s: a scan lasts 100 ms. Gaps: exact, +0.05 ms
+  // (within the tolerance), then 0.4 ms late and 2 ms early.
+  const std::uint64_t base = 1'700'000'000'000'000'000ULL;
+  sync.take(makeScan(base, 100), window);
+  sync.take(makeScan(base + 100 * kMs, 100), window);
+  sync.take(makeScan(base + 200 * kMs + 50'000, 100), window);
+  sync.take(makeScan(base + 300 * kMs + 450'000, 100), window);
+  sync.take(makeScan(base + 398 * kMs + 450'000, 99), window);
+
+  const auto &stats = sync.stats();
+  EXPECT_EQ(stats.scans_seen, 5U);
+  EXPECT_EQ(stats.points_min, 99U);
+  EXPECT_EQ(stats.points_max, 100U);
+  EXPECT_EQ(stats.scan_gaps, 4U);
+  EXPECT_NEAR(stats.scan_gap_error_min_ms, -2.0, 1e-9);
+  EXPECT_NEAR(stats.scan_gap_error_max_ms, 0.4, 1e-9);
+  EXPECT_EQ(stats.scan_gaps_off, 2U); // 0.4 ms and -2 ms; 0.05 ms is within
+}
+
+TEST(ImuScanSync, TheScanTimingAuditRunsWithoutTheImuAndWithoutAPointRate) {
+  mslam::ImuScanSynchronizer::Window window;
+  auto no_imu = makeSync(/*with_imu=*/false);
+  no_imu.take(makeScan(kT0, 100), window);
+  no_imu.take(makeScan(kT0 + 99 * kMs, 100), window);
+  EXPECT_EQ(no_imu.stats().scans_seen, 2U);
+  EXPECT_EQ(no_imu.stats().scans, 0U); // the IMU counters are untouched
+  EXPECT_EQ(no_imu.stats().scan_gaps, 1U);
+  EXPECT_EQ(no_imu.stats().scan_gaps_off, 1U);
+
+  // Without a point rate there is no expected gap, but sizes are still seen.
+  auto no_rate = makeSync(/*with_imu=*/true, /*pps=*/0);
+  no_rate.take(makeScan(kT0, 100), window);
+  no_rate.take(makeScan(kT0 + 50 * kMs, 80), window);
+  EXPECT_EQ(no_rate.stats().scans_seen, 2U);
+  EXPECT_EQ(no_rate.stats().points_min, 80U);
+  EXPECT_EQ(no_rate.stats().scan_gaps, 0U);
+}
+
+TEST(ImuScanSync, ClearingForgetsThePreviousScanButKeepsTheCounts) {
+  auto sync = makeSync();
+  mslam::ImuScanSynchronizer::Window window;
+  sync.take(makeScan(kT0, 100), window);
+  sync.clear();
+  // A scan long after the reset is not a gap of the stream.
+  sync.take(makeScan(kT0 + 60'000 * kMs, 100), window);
+  EXPECT_EQ(sync.stats().scans_seen, 2U);
+  EXPECT_EQ(sync.stats().scan_gaps, 0U);
+}
+
 } // namespace

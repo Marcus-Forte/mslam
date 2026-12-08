@@ -2,8 +2,12 @@
 
 #include "mslam/common/Points.hh"
 
+#include "msensor/interface/IImu.hh"
+
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <iosfwd>
 #include <span>
 
@@ -22,6 +26,14 @@ PointCloud readPbscanPointCloud(const std::filesystem::path &path);
 /// \throws std::runtime_error for any other extension.
 PointCloud readPointCloud(const std::filesystem::path &path);
 
+/// Replays a `.pbscan` recording in file order: every IMU entry goes to
+/// @p on_imu and every LiDAR scan entry to @p on_scan (moved; the callback may
+/// keep it). Throws std::runtime_error if the file cannot be read.
+void replayRecording(
+    const std::filesystem::path &path,
+    const std::function<void(const msensor::IMUData &)> &on_imu,
+    const std::function<void(Scan &&)> &on_scan);
+
 /// Size in bytes of the binary PLY `writePlyPointCloud` writes for
 /// `num_points` points.
 std::uintmax_t plyFileSize(std::size_t num_points);
@@ -38,5 +50,49 @@ std::uintmax_t writePlyPointCloud(std::ostream &out,
 /// file cannot be opened or written.
 std::uintmax_t writePlyPointCloud(const std::filesystem::path &path,
                                   const PointCloud &cloud);
+
+/**
+ * @brief Writes a binary PLY of unknown length without holding it in memory.
+ *
+ * The layout is that of writePlyPointCloud() (little-endian floats
+ * `x y z intensity`), but the vertex count is only known at the end: the
+ * header is written with a fixed-width placeholder, `element vertex <count>`
+ * padded with trailing spaces to `kCountWidth` characters, and finish() seeks
+ * back and writes the real count in the same place. Trailing blanks are
+ * ignored by every PLY reader that splits header lines on whitespace
+ * (PLYLoader, `viewer/`, readPlyPointCloud()), where leading zeros could be
+ * taken for an octal number by a C reader.
+ *
+ * The file is complete only after finish(); until then its count is 0. Not
+ * copyable. Not thread-safe.
+ */
+class PlyPointCloudWriter {
+public:
+  /// Characters of the count field in the header.
+  static constexpr std::size_t kCountWidth = 10;
+  /// Largest number of points the field holds (10 digits, 160 GB of points).
+  static constexpr std::uint64_t kMaxPoints = 9'999'999'999ULL;
+
+  /// Opens @p path (truncating) and writes the header.
+  /// \throws std::runtime_error if the file cannot be opened or written.
+  explicit PlyPointCloudWriter(const std::filesystem::path &path);
+
+  /// Appends @p points. \throws std::runtime_error if the stream fails, if
+  /// the count would exceed kMaxPoints, or after finish().
+  void write(std::span<const Point> points);
+
+  /// Writes the final count and closes the file; returns its size in bytes.
+  /// \throws std::runtime_error if the stream fails, or if called twice.
+  std::uintmax_t finish();
+
+  std::uint64_t pointCount() const { return count_; }
+  const std::filesystem::path &path() const { return path_; }
+
+private:
+  std::filesystem::path path_;
+  std::ofstream out_;
+  std::uint64_t count_ = 0;
+  bool finished_ = false;
+};
 
 } // namespace mslam

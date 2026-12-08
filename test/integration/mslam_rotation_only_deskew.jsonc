@@ -1,0 +1,38 @@
+// mslam.jsonc with preprocessor.deskew_translation off, for the integration
+// suite SlamIntegrationRotationOnlyDeskew. The translation deskew is the
+// default of a config file (mslam.jsonc has no key), so this config keeps the
+// older rotation-only deskew path covered: the live loop, the 4-thread replay
+// and the comparison against the default. Pinned on purpose, like mslam.jsonc:
+// keep every other value equal to it, so that the two replays differ in the
+// deskew only.
+{
+    "imu": true,
+    "lidar": true,
+    "camera": false,
+    "imu_acceleration_scale": 9.80665,
+    "log_level": "info", // trace || debug || info || warning || error
+    "map_type": "voxel",
+    "remote_scanner": "localhost:50051", // the integration test connects directly to its own replay server
+
+    "preprocessor": {
+        "voxel_size": 0.1,
+        "min_distance_to_center": 1.0,
+        "min_intensity": 50,
+        "downsample_filter": "voxel_hash",
+        "deskew": true,
+        "deskew_translation": false,
+        "points_per_second": 200000
+    },
+    "map": {
+        "resolution": 0.1,
+        "max_points_per_voxel": 5,
+        "max_voxels": 0,
+        "max_range": 0
+    },
+
+    "slam": {
+        "optimizer_iterations": 3,
+        "reg_iterations": 3,
+        "max_correspondence_distance": 0.3
+    }
+}

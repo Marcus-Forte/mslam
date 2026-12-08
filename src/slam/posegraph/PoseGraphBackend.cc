@@ -329,6 +329,7 @@ void PoseGraphBackend::publish(bool optimized) {
 
   const std::size_t count = graph_.keyframes.size();
   result->poses.reserve(count);
+  result->poses_odom.reserve(count);
   result->map_clouds.reserve(count);
   result->mini_maps.reserve(count);
   rendered_.resize(count);
@@ -336,6 +337,7 @@ void PoseGraphBackend::publish(bool optimized) {
   for (std::size_t k = 0; k < count; ++k) {
     const Keyframe &keyframe = graph_.keyframes[k];
     result->poses.push_back(keyframe.pose);
+    result->poses_odom.push_back(keyframe.pose_odom);
     result->stamps_ns.push_back(keyframe.stamp_ns);
     result->mini_maps.push_back(keyframe.mini_map);
     // Render again only the keyframes that moved (exact comparison: an

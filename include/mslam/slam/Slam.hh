@@ -36,6 +36,23 @@ struct RegistrationStats {
   /// Sum over the IMU-path scans (either fusion mode) of the time the
   /// preintegrator integrated.
   double preintegrated_seconds = 0.0;
+  /// Over every registered scan (all three paths) whose registration left a
+  /// valid RegistrationFit: how many, and the sums of the final point-to-plane
+  /// RMS (m) and of the matched fraction (constraints / scan points).
+  std::size_t fit_scans = 0;
+  double fit_rms_sum_m = 0.0;
+  double fit_matched_fraction_sum = 0.0;
+
+  double meanFinalRmsMm() const {
+    return fit_scans == 0
+               ? 0.0
+               : 1e3 * fit_rms_sum_m / static_cast<double>(fit_scans);
+  }
+  double meanMatchedFraction() const {
+    return fit_scans == 0
+               ? 0.0
+               : fit_matched_fraction_sum / static_cast<double>(fit_scans);
+  }
 
   double meanFirstRoundTranslationMm() const {
     return first_round_scans == 0 ? 0.0
@@ -90,6 +107,12 @@ public:
     return last_first_round_;
   }
 
+  /// The fit of the last Update()'s final pose to its last round's
+  /// point-to-plane constraints (RMS and matched fraction), for every kind of
+  /// registered scan. Invalid before the first Update and when no round found
+  /// constraints.
+  const RegistrationFit &lastFit() const { return last_fit_; }
+
   /// Drops the IMU measurements accumulated since the last scan and the
   /// velocity estimate; the next prediction starts from the current pose.
   void ResetImuPreintegration();
@@ -119,5 +142,7 @@ private:
   bool has_previous_state_ = false;
   RegistrationStats stats_;
   FirstRoundIncrement last_first_round_;
+  RegistrationFit last_fit_;
+  void recordFit(const RegistrationFit &fit);
 };
 } // namespace mslam

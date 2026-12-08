@@ -139,6 +139,26 @@ PoseGraphParameters parsePoseGraph(const Json::Value &block) {
 }
 } // namespace
 
+void validateDeskewTranslation(const SlamConfiguration &config) {
+  if (!config.preprocessor.deskew_translation) {
+    return;
+  }
+  if (!config.preprocessor.deskew) {
+    throw std::runtime_error("preprocessor.deskew_translation needs "
+                             "preprocessor.deskew to be on");
+  }
+  if (config.preprocessor.points_per_second == 0) {
+    throw std::runtime_error("preprocessor.deskew_translation needs "
+                             "preprocessor.points_per_second > 0 (the point "
+                             "times)");
+  }
+  if (!config.with_imu) {
+    throw std::runtime_error("preprocessor.deskew_translation needs imu to be "
+                             "on (the velocity and the gyro bias come from "
+                             "the IMU)");
+  }
+}
+
 JsonConfig::JsonConfig(const std::filesystem::path &config_file)
     : config_file_(config_file) {}
 
@@ -232,6 +252,24 @@ void JsonConfig::load() {
   }
   config_.preprocessor.points_per_second =
       root["preprocessor"]["points_per_second"].asUInt();
+
+  // Optional. Absent: on exactly when the keys it needs allow it (deskew,
+  // points_per_second > 0 and imu, the last one parsed above), never an error,
+  // so a config without an IMU loads as before. Present: taken as written and
+  // validated below.
+  if (root["preprocessor"].isMember("deskew_translation")) {
+    if (!root["preprocessor"]["deskew_translation"].isBool()) {
+      throw std::runtime_error(
+          "Invalid preprocessor deskew_translation setting: expected on/off");
+    }
+    config_.preprocessor.deskew_translation =
+        root["preprocessor"]["deskew_translation"].asBool();
+  } else {
+    config_.preprocessor.deskew_translation =
+        config_.preprocessor.deskew &&
+        config_.preprocessor.points_per_second > 0 && config_.with_imu;
+  }
+  validateDeskewTranslation(config_);
 
   // Map parameters
   if (root["map"]["resolution"].empty()) {

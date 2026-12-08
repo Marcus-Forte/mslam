@@ -207,6 +207,12 @@ TEST(ShippedConfigs, LoadThroughJsonConfig) {
   EXPECT_NO_THROW(load_file(root / "config/mslam.jsonc"));
   EXPECT_EQ(load_file(root / "test/integration/mslam.jsonc").strategy,
             mslam::SlamStrategy::Odometry);
+  // No deskew_translation key: the translation deskew is the default.
+  EXPECT_TRUE(load_file(root / "test/integration/mslam.jsonc")
+                  .preprocessor.deskew_translation);
+  EXPECT_FALSE(
+      load_file(root / "test/integration/mslam_rotation_only_deskew.jsonc")
+          .preprocessor.deskew_translation);
   const auto pose_graph =
       load_file(root / "test/integration/mslam_pose_graph.jsonc");
   EXPECT_EQ(pose_graph.strategy, mslam::SlamStrategy::PoseGraph);
@@ -280,6 +286,169 @@ TEST_F(JsonConfigTest, MapSearchRadiusRejectsAnInvalidValue) {
   EXPECT_THROW(load("", R"(, "search_radius": 1.5)"), std::runtime_error);
   EXPECT_THROW(load("", R"(, "search_radius": 2.0)"), std::runtime_error);
   EXPECT_THROW(load("", R"(, "search_radius": "2")"), std::runtime_error);
+}
+
+// --- preprocessor.deskew_translation ---
+
+// The test configuration with one text replaced (the replaced text must be in
+// it), loaded from a file.
+class DeskewTranslationConfigTest : public JsonConfigTest {
+protected:
+  mslam::SlamConfiguration loadReplacing(const std::string &from,
+                                         const std::string &to) {
+    std::string text = configText("");
+    const auto at = text.find(from);
+    EXPECT_NE(at, std::string::npos) << from;
+    text.replace(at, from.size(), to);
+    const auto path = dir_ / "edited.jsonc";
+    std::ofstream(path) << text;
+    mslam::JsonConfig config(path);
+    config.load();
+    return config.getConfig();
+  }
+
+  static constexpr const char *kDeskewOn = "\"deskew\": true,";
+  static constexpr const char *kTranslationOn =
+      "\"deskew\": true, \"deskew_translation\": true,";
+
+  /// The message of the error loading throws, empty if it loads.
+  std::string errorOf(const std::string &from, const std::string &to) {
+    try {
+      loadReplacing(from, to);
+    } catch (const std::runtime_error &error) {
+      return error.what();
+    }
+    return {};
+  }
+};
+
+// The key absent: on exactly when deskew, points_per_second and imu allow it,
+// and never an error.
+TEST_F(DeskewTranslationConfigTest, IsOnWhenAbsentAndTheKeysAllowIt) {
+  const auto config = load("");
+  ASSERT_TRUE(config.with_imu);
+  ASSERT_TRUE(config.preprocessor.deskew);
+  ASSERT_GT(config.preprocessor.points_per_second, 0U);
+  EXPECT_TRUE(config.preprocessor.deskew_translation);
+}
+
+TEST_F(DeskewTranslationConfigTest, IsOffWithoutAnErrorWhenAbsentAndImuIsOff) {
+  std::string text = configText("");
+  const std::string from = "\"imu\": true,";
+  text.replace(text.find(from), from.size(), "\"imu\": false,");
+  const auto path = dir_ / "no_imu_no_key.jsonc";
+  std::ofstream(path) << text;
+  mslam::JsonConfig config(path);
+  ASSERT_NO_THROW(config.load());
+  EXPECT_FALSE(config.getConfig().with_imu);
+  EXPECT_TRUE(config.getConfig().preprocessor.deskew);
+  EXPECT_FALSE(config.getConfig().preprocessor.deskew_translation);
+}
+
+TEST_F(DeskewTranslationConfigTest, IsOffWhenAbsentAndDeskewIsOff) {
+  const auto config = loadReplacing(kDeskewOn, "\"deskew\": false,");
+  EXPECT_FALSE(config.preprocessor.deskew);
+  EXPECT_FALSE(config.preprocessor.deskew_translation);
+}
+
+TEST_F(DeskewTranslationConfigTest, IsOffWhenAbsentAndThePointRateIsZero) {
+  const auto config = loadReplacing("\"points_per_second\": 200000",
+                                    "\"points_per_second\": 0");
+  EXPECT_EQ(config.preprocessor.points_per_second, 0U);
+  EXPECT_FALSE(config.preprocessor.deskew_translation);
+}
+
+TEST_F(DeskewTranslationConfigTest, ExplicitFalseIsOff) {
+  EXPECT_FALSE(loadReplacing(kDeskewOn,
+                             "\"deskew\": true, \"deskew_translation\": false,")
+                   .preprocessor.deskew_translation);
+}
+
+TEST(DeskewTranslationDefault, AConfigBuiltInCodeKeepsTheRotationOnlyPath) {
+  EXPECT_FALSE(mslam::SlamConfiguration{}.preprocessor.deskew_translation);
+}
+
+TEST_F(DeskewTranslationConfigTest, ParsesBothValues) {
+  EXPECT_TRUE(
+      loadReplacing(kDeskewOn, kTranslationOn).preprocessor.deskew_translation);
+  EXPECT_FALSE(loadReplacing(kDeskewOn,
+                             "\"deskew\": true, \"deskew_translation\": false,")
+                   .preprocessor.deskew_translation);
+}
+
+TEST_F(DeskewTranslationConfigTest, RejectsAValueThatIsNotABoolean) {
+  for (const char *value : {"1", "\"on\"", "null", "0.5"}) {
+    const std::string error = errorOf(
+        kDeskewOn, std::string("\"deskew\": true, \"deskew_translation\": ") +
+                       value + ",");
+    EXPECT_NE(error.find("deskew_translation"), std::string::npos)
+        << value << ": " << error;
+  }
+}
+
+TEST_F(DeskewTranslationConfigTest, NeedsDeskewOn) {
+  const std::string error =
+      errorOf(kDeskewOn, "\"deskew\": false, \"deskew_translation\": true,");
+  EXPECT_NE(error.find("preprocessor.deskew_translation"), std::string::npos)
+      << error;
+  EXPECT_NE(error.find("preprocessor.deskew"), std::string::npos) << error;
+  // Off with deskew off is fine.
+  EXPECT_NO_THROW(loadReplacing(
+      kDeskewOn, "\"deskew\": false, \"deskew_translation\": false,"));
+}
+
+TEST_F(DeskewTranslationConfigTest, NeedsAPointRate) {
+  const std::string error =
+      errorOf("\"points_per_second\": 200000",
+              "\"points_per_second\": 0, \"deskew_translation\": true");
+  EXPECT_NE(error.find("preprocessor.deskew_translation"), std::string::npos)
+      << error;
+  EXPECT_NE(error.find("preprocessor.points_per_second"), std::string::npos)
+      << error;
+}
+
+TEST_F(DeskewTranslationConfigTest, NeedsTheImu) {
+  std::string text = configText("");
+  const std::string from = "\"imu\": true,";
+  text.replace(text.find(from), from.size(), "\"imu\": false,");
+  const std::string key = "\"deskew\": true,";
+  text.replace(text.find(key), key.size(), kTranslationOn);
+  const auto path = dir_ / "no_imu.jsonc";
+  std::ofstream(path) << text;
+  mslam::JsonConfig config(path);
+  try {
+    config.load();
+    FAIL() << "accepted deskew_translation without the IMU";
+  } catch (const std::runtime_error &error) {
+    const std::string message = error.what();
+    EXPECT_NE(message.find("preprocessor.deskew_translation"),
+              std::string::npos)
+        << message;
+    EXPECT_NE(message.find("imu"), std::string::npos) << message;
+  }
+}
+
+TEST(ValidateDeskewTranslation, ChecksTheKeysTheFlagNeeds) {
+  mslam::SlamConfiguration config;
+  config.with_imu = true;
+  config.preprocessor.deskew = true;
+  config.preprocessor.points_per_second = 200000;
+  config.preprocessor.deskew_translation = true;
+  EXPECT_NO_THROW(mslam::validateDeskewTranslation(config));
+
+  auto without = config;
+  without.preprocessor.deskew = false;
+  EXPECT_THROW(mslam::validateDeskewTranslation(without), std::runtime_error);
+  without = config;
+  without.preprocessor.points_per_second = 0;
+  EXPECT_THROW(mslam::validateDeskewTranslation(without), std::runtime_error);
+  without = config;
+  without.with_imu = false;
+  EXPECT_THROW(mslam::validateDeskewTranslation(without), std::runtime_error);
+
+  // Off needs nothing.
+  without.preprocessor.deskew_translation = false;
+  EXPECT_NO_THROW(mslam::validateDeskewTranslation(without));
 }
 
 } // namespace

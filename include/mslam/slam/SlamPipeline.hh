@@ -4,6 +4,7 @@
 #include "mslam/map/IMap.hh"
 #include "mslam/slam/ImuScanSync.hh"
 #include "mslam/slam/Preprocessor.hh"
+#include "mslam/slam/ScanTrajectory.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/posegraph/PoseGraphBackend.hh"
@@ -100,6 +101,11 @@ public:
   /// Correction of the odom frame into the map frame (identity for odometry).
   const Eigen::Affine3d &mapFromOdom() const { return T_map_odom_; }
 
+  /// True while the next scan will only seed the map (one of the first
+  /// kInitScans): it is inserted at the identity pose and not registered, so
+  /// the state after it is not a registered pose.
+  bool seeding() const { return init_scan_count_ < kInitScans; }
+
   /// Publishes the current pose to the output.
   void publishPose();
 
@@ -108,7 +114,23 @@ public:
   const Preprocessor::Timings &preprocessTimings() const {
     return preprocessor_.timings();
   }
+  const Preprocessor::Stats &preprocessStats() const {
+    return preprocessor_.stats();
+  }
   const ImuSyncStats &syncStats() const { return sync_.stats(); }
+
+  /// The motion the last registered scan was deskewed with when
+  /// `preprocessor.deskew_translation` is on (before the speed limit; a
+  /// default-constructed one, rotation only, until then and when it is off).
+  const DeskewMotion &lastDeskewMotion() const { return deskew_motion_; }
+
+  /// One record per scan that reached the back-end step since construction or
+  /// the last reset(), seed scans included: the odom pose given to the back
+  /// end and the keyframe the scan went into. With the pose-graph result,
+  /// resolveTrajectory() turns them into map-frame poses (call finish() first
+  /// for the final ones). The records only grow, about 150 bytes per scan.
+  /// Scans dropped before that step (LiDAR off) have none.
+  const std::vector<ScanRecord> &scanRecords() const { return records_; }
 
 private:
   void initScan(const Scan &scan);
@@ -126,6 +148,16 @@ private:
   void resendMap(const PoseGraphResult &result);
   /// The pose the output gets: the odom pose, corrected by T_map_odom.
   Pose3D outputPose() const;
+  /// Appends to records_. @p keyframe_id is the back end's sealed count right
+  /// after it was given the scan (the scan went into that keyframe: the builder
+  /// seals the old one before it adds the scan), -1 without a back end.
+  void recordScan(const Scan &scan, const Eigen::Affine3d &T_odom_scan,
+                  bool seed);
+  /// The motion of the sensor over the scan about to be preprocessed
+  /// (`deskew_translation` on): gyro bias and velocity of the state, which
+  /// after the scan's IMU window and its split sample is the IMU prediction at
+  /// the scan end.
+  DeskewMotion makeDeskewMotion() const;
 
   Slam &slam_;
   SlamConfiguration config_;
@@ -137,8 +169,15 @@ private:
   ImuScanSynchronizer::Window window_;
   Scan filtered_scan_;
   int init_scan_count_ = 0;
+  /// The previous registered scan went through the IMU path (preintegration or
+  /// dead reckoning), so the state's velocity is an estimate and not the zero
+  /// ResetImuPreintegration() leaves. False after the seed scans, a reset and a
+  /// LiDAR-only scan.
+  bool previous_scan_used_imu_ = false;
+  DeskewMotion deskew_motion_;
   std::uint64_t last_imu_time_ns_ = 0;
   StageTimings timings_;
+  std::vector<ScanRecord> records_;
 
   // Pose-graph strategy (backend_ is null for odometry, and then none of the
   // rest is used).

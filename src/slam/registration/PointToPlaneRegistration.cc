@@ -5,6 +5,7 @@
 #include "mslam/slam/Transform.hh"
 #include "mslam/slam/registration/PointDistance.hh"
 #include <Eigen/Dense>
+#include <optional>
 
 namespace mslam {
 
@@ -50,6 +51,7 @@ SlamState PointToPlaneRegistration::Align(const SlamState &state,
   const auto &parameters = icp_.parameters();
 
   first_round_ = {};
+  fit_ = {};
   auto total_T = toAffine(state);
   icp_.begin(map, scan, total_T);
 
@@ -57,8 +59,12 @@ SlamState PointToPlaneRegistration::Align(const SlamState &state,
   Eigen::Matrix<double, SE3Manifold::kAmbientDim, 1> pose;
   poseToStorage(total_T, pose.data());
 
+  // The pose the round that built the constraints in the workspace started
+  // from (none if the last round found no constraints).
+  std::optional<Eigen::Affine3d> constraints_pose;
   int small_delta_hits = 0;
   for (int i = 0; i < parameters.registration_iterations; ++i) {
+    constraints_pose.reset();
     if (icp_.findPlaneConstraints(map) == 0) {
       icp_.logger().warn(
           "3D registration found no correspondences; returning prior pose.");
@@ -68,6 +74,7 @@ SlamState PointToPlaneRegistration::Align(const SlamState &state,
     const auto solve_start = std::chrono::steady_clock::now();
     // The source cloud is the scan moved by the pose of the start of the round.
     const Eigen::Affine3d pose_before = total_T;
+    constraints_pose = pose_before;
     if (!solver_) {
       solver_ = std::make_unique<Solver>(manifold_, icp_, pose_before);
     } else {
@@ -100,6 +107,9 @@ SlamState PointToPlaneRegistration::Align(const SlamState &state,
     }
   }
 
+  if (constraints_pose.has_value()) {
+    fit_ = icp_.fitAfter(total_T * constraints_pose->inverse());
+  }
   return toSlamState(total_T);
 }
 

@@ -72,6 +72,25 @@ struct FirstRoundIncrement {
   double rotation_rad = 0.0;
 };
 
+/// How well the pose a registration ended on fits the point-to-plane
+/// constraints of its last round: those constraints evaluated at the final pose
+/// (not found again there, so it is cheap: one pass over them per Align). The
+/// last round's pose before its solve is the one that built them, so this is
+/// the fit the optimizer left, a little optimistic against a fresh search.
+/// `valid` is false if no round found constraints, or if the last one found
+/// none (the constraints of the round before are gone).
+struct RegistrationFit {
+  bool valid = false;
+  std::size_t matched = 0; ///< point-to-plane constraints of the last round
+  std::size_t points = 0;  ///< points of the scan
+  double rms_m = 0.0;      ///< RMS of the constraints' residuals at the pose
+  double matchedFraction() const {
+    return points == 0
+               ? 0.0
+               : static_cast<double>(matched) / static_cast<double>(points);
+  }
+};
+
 /**
  * @brief State and helpers shared by the registrations: configuration, the
  * moving source cloud, the correspondence search and the point-to-plane
@@ -129,6 +148,11 @@ public:
     return plane_inputs_;
   }
   std::span<const double> planeOffsets() const { return plane_offsets_; }
+
+  /// The current constraints (of the last findPlaneConstraints()) evaluated
+  /// after moving the source cloud by @p delta, applied on the left (the pose
+  /// the round ended on times the inverse of the one it started from).
+  RegistrationFit fitAfter(const Eigen::Affine3d &delta) const;
 
   /// Forwards the optimizer telemetry to the logger, but only when debug
   /// logging is enabled: with no observer attached the optimizer neither reads

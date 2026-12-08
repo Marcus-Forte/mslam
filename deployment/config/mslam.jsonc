@@ -12,8 +12,14 @@
         "min_distance_to_center": 1.0,
         "min_intensity": 0,
         "downsample_filter": "voxel_hash", // voxel_hash
-        "deskew": true, // on/off: deskew scans using a constant-velocity twist
-        "points_per_second": 200000 // 0 to disable time-aware deskew
+        // on/off: remove the sensor's rotation over the scan (gyro). With "imu" and
+        // points_per_second it also removes the translation (velocity and gyro
+        // bias from the IMU prediction), unless "deskew_translation": false is set
+        // here (optional key; absent = on when deskew, imu and points_per_second
+        // allow it, otherwise off).
+        "deskew": true,
+        // point rate; 0: no per-point timing (no deskew, no IMU timestamp sync)
+        "points_per_second": 200000
     },
     "map": {
         "resolution": 0.1,

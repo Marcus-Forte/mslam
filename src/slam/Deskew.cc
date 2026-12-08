@@ -16,6 +16,7 @@ namespace mslam {
 namespace {
 
 constexpr double kNanosecondsPerSecond = 1e9;
+constexpr double kSecondsPerNanosecond = 1e-9;
 // Absorbs double rounding when comparing nanosecond timestamps (~1e9).
 constexpr double kTimestampToleranceNs = 1e-3;
 
@@ -139,19 +140,17 @@ bool deskewInto(const Scan &scan,
               return lhs.header.timestamp < rhs.header.timestamp;
             });
 
+  // Once per scan: debug level. A scan without a sample is the caller's to
+  // count (Preprocessor::Stats), not a line per scan here.
   const auto log_summary = [&] {
     if (logger) {
-      logger->info(
+      logger->debug(
           "Deskew took {:.3f} ms; {} of {} IMU samples fit the lidar range",
           elapsed_ms(), samples.size(), imu_samples.size());
     }
   };
 
   if (samples.empty()) {
-    if (logger) {
-      logger->warn("Deskew: no IMU samples inside the lidar range, leaving the "
-                   "scan undistorted");
-    }
     log_summary();
     return false;
   }
@@ -221,6 +220,169 @@ bool deskewInto(const Scan &scan,
   }
 
   log_summary();
+  return true;
+}
+
+bool limitDeskewSpeed(DeskewMotion &motion) {
+  if (!motion.translate) {
+    return false;
+  }
+  const double speed = motion.velocity_end_body.norm();
+  if (!(speed > kMaxDeskewSpeed)) {
+    return false;
+  }
+  motion.velocity_end_body *= kMaxDeskewSpeed / speed;
+  return true;
+}
+
+std::int64_t pointOffsetNs(std::size_t index, unsigned int points_per_second) {
+  // The expression of ImuScanSynchronizer::scanEndTimestamp(), so that the
+  // scan end here is the t_end the IMU window was cut at.
+  return std::llround(static_cast<double>(index) * kNanosecondsPerSecond /
+                      static_cast<double>(points_per_second));
+}
+
+void selectRawPoints(const PointCloud &points, float min_distance,
+                     std::vector<std::uint32_t> &indices) {
+  // Branch-free: about a quarter of the points of a scan are dropped in no
+  // pattern, which a branch mispredicts. Write the index, advance on keep.
+  indices.resize(points.size());
+  std::uint32_t *out = indices.data();
+  std::size_t kept = 0;
+  const bool range_test = min_distance >= 0.0F;
+  const float min_distance_squared = min_distance * min_distance;
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    const Point &point = points[i];
+    const bool miss = point.x == 0.0F && point.y == 0.0F && point.z == 0.0F;
+    const float squared =
+        point.x * point.x + point.y * point.y + point.z * point.z;
+    const bool in_range = !range_test || squared >= min_distance_squared;
+    out[kept] = static_cast<std::uint32_t>(i);
+    kept += (!miss && in_range) ? 1U : 0U;
+  }
+  indices.resize(kept);
+}
+
+bool deskewSelected(const Scan &scan, std::span<const std::uint32_t> indices,
+                    std::span<const msensor::IMUData> imu_samples,
+                    unsigned int points_per_second, const DeskewMotion &motion,
+                    PointCloud &out) {
+  if (points_per_second == 0) {
+    throw std::invalid_argument("deskew: points_per_second must be positive");
+  }
+  const std::size_t num_points = scan.points.size();
+  if (num_points == 0) {
+    out.clear();
+    return true;
+  }
+  const std::int64_t end_ns = pointOffsetNs(num_points - 1, points_per_second);
+
+  // The samples of the scan window, as (offset from the first point, gyro with
+  // the bias removed), sorted. The difference is taken in unsigned arithmetic
+  // and read as signed, so it is exact whatever the epoch.
+  struct Sample {
+    std::int64_t offset_ns;
+    Eigen::Vector3d omega;
+  };
+  std::vector<Sample> samples;
+  samples.reserve(imu_samples.size());
+  for (const auto &sample : imu_samples) {
+    const auto offset_ns = static_cast<std::int64_t>(sample.header.timestamp -
+                                                     scan.header.timestamp);
+    if (offset_ns >= 0 && offset_ns <= end_ns) {
+      samples.push_back(
+          {offset_ns, angularVelocityOf(sample) - motion.gyro_bias});
+    }
+  }
+  if (samples.empty()) {
+    return false;
+  }
+  std::stable_sort(samples.begin(), samples.end(),
+                   [](const Sample &lhs, const Sample &rhs) {
+                     return lhs.offset_ns < rhs.offset_ns;
+                   });
+
+  if (indices.empty()) {
+    out.clear();
+    return true;
+  }
+  if (indices.back() >= num_points) {
+    throw std::out_of_range("deskew: point index past the end of the scan");
+  }
+
+  const auto seconds = [](std::int64_t ns) {
+    return static_cast<double>(ns) * kSecondsPerNanosecond;
+  };
+
+  // Rotation over the whole scan, first to last point: its inverse is the
+  // orientation the sweep starts from, so that the sweep ends on the identity.
+  Eigen::Matrix3d total_rotation = Eigen::Matrix3d::Identity();
+  {
+    std::int64_t time_ns = 0;
+    Eigen::Vector3d omega = samples.front().omega;
+    for (std::size_t k = 1; k < samples.size(); ++k) {
+      total_rotation *=
+          rotationIncrement(omega, seconds(samples[k].offset_ns - time_ns));
+      time_ns = samples[k].offset_ns;
+      omega = samples[k].omega;
+    }
+    total_rotation *= rotationIncrement(omega, seconds(end_ns - time_ns));
+  }
+
+  out.resize(indices.size());
+  Eigen::Matrix3d orientation = total_rotation.transpose(); // R_end^T R_0
+  std::int64_t previous_ns = 0;
+  std::size_t sample_index = 0;
+  Eigen::Vector3d angular_velocity = samples.front().omega;
+  RotationIncrementMemo increments;
+  const bool translate = motion.translate;
+  // When the point period is a whole number of nanoseconds (200000 points per
+  // second: 5000 ns) the offset is that multiple, which is exactly what
+  // pointOffsetNs() rounds to; it saves a division and a rounding per point.
+  const std::int64_t exact_step_ns =
+      static_cast<std::int64_t>(kNanosecondsPerSecond) % points_per_second == 0
+          ? static_cast<std::int64_t>(kNanosecondsPerSecond) / points_per_second
+          : 0;
+
+  for (std::size_t k = 0; k < indices.size(); ++k) {
+    const std::size_t index = indices[k];
+    const std::int64_t point_ns =
+        exact_step_ns != 0 ? static_cast<std::int64_t>(index) * exact_step_ns
+                           : pointOffsetNs(index, points_per_second);
+    if (point_ns < previous_ns) {
+      throw std::invalid_argument("deskew: indices must be ascending");
+    }
+
+    while (sample_index + 1 < samples.size() &&
+           samples[sample_index + 1].offset_ns <= point_ns) {
+      const std::int64_t boundary_ns = samples[sample_index + 1].offset_ns;
+      orientation *=
+          increments.get(angular_velocity, seconds(boundary_ns - previous_ns));
+      previous_ns = boundary_ns;
+      ++sample_index;
+      angular_velocity = samples[sample_index].omega;
+      increments.reset();
+    }
+    orientation *=
+        increments.get(angular_velocity, seconds(point_ns - previous_ns));
+    previous_ns = point_ns;
+
+    const Point &point = scan.points[index];
+    Point &result = out[k];
+    result.intensity = point.intensity;
+    if (point.x == 0.0F && point.y == 0.0F && point.z == 0.0F) {
+      result.x = result.y = result.z = 0.0F; // a miss stays a miss
+      continue;
+    }
+    Eigen::Vector3d corrected =
+        orientation * Eigen::Vector3d(point.x, point.y, point.z);
+    if (translate) {
+      corrected -= motion.velocity_end_body * seconds(end_ns - point_ns);
+    }
+    result.x = static_cast<float>(corrected.x());
+    result.y = static_cast<float>(corrected.y());
+    result.z = static_cast<float>(corrected.z());
+  }
   return true;
 }
 

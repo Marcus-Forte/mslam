@@ -22,6 +22,22 @@ struct ImuSyncStats {
   std::size_t stale_dropped = 0;   ///< samples older than one already queued
   std::size_t overflow_dropped = 0; ///< oldest samples dropped, queue full
   std::size_t clock_jumps = 0;      ///< IMU clock went back by more than 1 s
+
+  // Scan timing audit, over every scan given to take() (the IMU on or off).
+  // The estimator takes the time of point i as `i / points_per_second` after
+  // the first, so a scan that lost packets, or one that does not start where
+  // the previous one ended, breaks that silently.
+  std::size_t scans_seen = 0; ///< scans take() was given
+  std::size_t points_min = 0; ///< fewest points in a scan (0: none seen yet)
+  std::size_t points_max = 0; ///< most points in a scan
+  /// Scans with a predecessor (and `points_per_second` > 0): the gap between
+  /// the two header stamps minus the predecessor's `points /
+  /// points_per_second`.
+  std::size_t scan_gaps = 0;
+  double scan_gap_error_min_ms = 0.0;
+  double scan_gap_error_max_ms = 0.0;
+  /// ... of which more than kScanGapToleranceMs off.
+  std::size_t scan_gaps_off = 0;
 };
 
 /**
@@ -52,6 +68,9 @@ class ImuScanSynchronizer {
 public:
   /// Queue bound: 5 s of a 200 Hz IMU.
   static constexpr std::size_t kMaxQueuedSamples = 1000;
+  /// A scan gap this far from the predecessor's point count over the point
+  /// rate is counted in ImuSyncStats::scan_gaps_off (ms).
+  static constexpr double kScanGapToleranceMs = 0.1;
 
   /// The samples of one scan, see take().
   struct Window {
@@ -96,7 +115,12 @@ private:
   // Newest timestamp seen, and the one the estimator's IMU clock is at.
   std::optional<std::uint64_t> newest_ns_;
   std::optional<std::uint64_t> taken_ns_;
+  // The previous scan's stamp and size, for the timing audit.
+  std::optional<std::uint64_t> previous_scan_ns_;
+  std::size_t previous_scan_points_ = 0;
   ImuSyncStats stats_;
+
+  void auditScan(const Scan &scan);
 };
 
 } // namespace mslam

@@ -1,4 +1,4 @@
-// End-to-end replay of a recording through the SLAM, twice:
+// End-to-end replay of a recording through the SLAM, three ways:
 //
 //  - synchronously through SlamPipeline, the way bench_slam does it (the
 //    reference: no threads, no clock);
@@ -6,6 +6,12 @@
 //    driver on its own thread;
 //  - and, with TBB, synchronously again with slam.num_threads = 4,
 //    which must give the same pose as the first replay to the last bit.
+//
+// mslam.jsonc has no preprocessor.deskew_translation key, so the replays run
+// the translation deskew, the default of a config file. A second suite,
+// SlamIntegrationRotationOnlyDeskew, replays the same recording the same ways
+// with the key off (its own config copy) to keep the rotation-only path
+// covered, and compares the two.
 //
 // The live run is deterministic: the sensor input blocks the playback thread
 // instead of dropping (SensorOverflow::Block), the playback is unpaced, the
@@ -20,6 +26,8 @@
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/map/VoxelHashMap.hh"
 #include "mslam/slam/ImuScanSync.hh"
+#include "mslam/slam/Preprocessor.hh"
+#include "mslam/slam/ScanTrajectory.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/SlamPipeline.hh"
@@ -30,6 +38,7 @@
 #include <gtest/gtest.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -72,6 +81,16 @@ struct PoseGraphOutcome {
   /// Newest keyframe of the loop edges whose gap is at least
   /// `k_revisit_min_gap` (0 = none): where the revisit closed.
   std::size_t first_revisit_keyframe = 0;
+
+  /// The exported trajectory (resolveTrajectory() of the pipeline's records
+  /// against the final result).
+  std::size_t trajectory_rows = 0;
+  /// Largest difference between the opening scan's row of each keyframe and
+  /// that keyframe's optimized pose (matrix entries).
+  double max_opening_row_error = 0.0;
+  std::size_t keyframes_without_opening_row = 0;
+  /// The last row equals `mapFromOdom() * getTransform()` bit for bit.
+  bool last_row_is_the_map_pose = false;
 };
 
 /// A loop edge spanning this many keyframes closes a real revisit, not a
@@ -85,6 +104,7 @@ struct ReplayResult {
   mslam::RegistrationStats registration;
   mslam::ImuSyncStats sync;
   std::size_t scans = 0; ///< scans the pipeline processed
+  mslam::Preprocessor::Stats preprocess;
 };
 
 std::shared_ptr<mslam::VoxelHashMap>
@@ -98,8 +118,9 @@ makeMap(const mslam::SlamConfiguration &config) {
 
 ReplayResult resultOf(const mslam::Slam &slam,
                       const mslam::SlamPipeline &pipeline) {
-  ReplayResult result{slam.getPose(), std::nullopt, slam.registrationStats(),
-                      pipeline.syncStats(), pipeline.timings().scans};
+  ReplayResult result{slam.getPose(),           std::nullopt,
+                      slam.registrationStats(), pipeline.syncStats(),
+                      pipeline.timings().scans, pipeline.preprocessStats()};
   if (const auto graph = pipeline.backendResult()) {
     const Eigen::Affine3d map = pipeline.mapFromOdom() * slam.getTransform();
     const Eigen::Matrix3d rotation = map.linear();
@@ -123,6 +144,26 @@ ReplayResult resultOf(const mslam::Slam &slam,
         outcome.first_revisit_keyframe = edge.to;
       }
     }
+    const auto rows =
+        mslam::resolveTrajectory(pipeline.scanRecords(), graph.get());
+    outcome.trajectory_rows = rows.size();
+    outcome.last_row_is_the_map_pose =
+        !rows.empty() && rows.back().pose.matrix() == map.matrix();
+    std::vector<bool> opened(graph->poses.size(), false);
+    const auto &records = pipeline.scanRecords();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      const auto k = static_cast<std::size_t>(records[i].keyframe_id);
+      if (k < opened.size() && !opened[k]) {
+        opened[k] = true;
+        outcome.max_opening_row_error =
+            std::max(outcome.max_opening_row_error,
+                     (rows[i].pose.matrix() - graph->poses[k].matrix())
+                         .cwiseAbs()
+                         .maxCoeff());
+      }
+    }
+    outcome.keyframes_without_opening_row = static_cast<std::size_t>(
+        std::count(opened.begin(), opened.end(), false));
     result.graph = outcome;
   }
   return result;
@@ -472,14 +513,36 @@ TEST_F(SlamIntegration, FourThreadsMatchTheSynchronousReplay) {
   }
 }
 
+// The default config translates: every scan with a velocity estimate goes
+// through the translation deskew (preprocessor.deskew_translation is on when
+// the key is absent and deskew, imu and points_per_second allow it).
+TEST_F(SlamIntegration, TheDefaultConfigTranslatesEveryScanWithAnEstimate) {
+  const auto &sync = *synchronous_;
+  const auto &stats = sync.preprocess;
+  const std::size_t registered =
+      sync.scans - static_cast<std::size_t>(mslam::SlamPipeline::kInitScans);
+
+  EXPECT_EQ(sync.registration.lidar_only_scans, 0U);
+  EXPECT_EQ(sync.sync.scans_uncovered, 0U);
+  EXPECT_EQ(stats.scans_deskew_without_imu, 0U);
+  EXPECT_EQ(stats.velocity_clamps, 0U);
+  // All but the first scan after the seed scans, whose velocity is not an
+  // estimate yet.
+  EXPECT_EQ(stats.scans_rotation_only, 1U);
+  EXPECT_EQ(stats.scans_translated, registered - 1);
+  EXPECT_GT(stats.points_deskewed, 0U);
+  EXPECT_EQ(stats.points_deskewed, stats.points_selected);
+}
+
 // The pose-graph strategy leaves the odometry alone and corrects it on the
 // output side. The recording does not end exactly where it started (the
-// odometry ends 0.0436 m from the origin and nobody knows the true end), so the
+// odometry ends 0.0446 m from the origin and nobody knows the true end), so the
 // corrected pose is not expected to go to the origin: it must stay close to the
 // odometry pose, and a jump bigger than the threshold means a bad loop edge.
-// Measured (dev container, aarch64, GCC 16): the map pose ends 0.4 mm from the
-// odom pose and 0.0435 m from the origin, with 32 accepted and 0 rejected loop
-// verifications; the threshold leaves a factor of 50.
+// Measured 2026-12-08 (dev container, aarch64, GCC 16, translation deskew, the
+// default): the map pose ends 0.9 mm from the odom pose and 0.0444 m from the
+// origin, with 31 accepted and 0 rejected loop verifications; the threshold
+// leaves a factor of about 20.
 constexpr double k_max_map_odom_offset_m = 0.02;
 
 TEST_F(SlamIntegration, PoseGraphClosesTheLoop) {
@@ -508,6 +571,159 @@ TEST_F(SlamIntegration, PoseGraphClosesTheLoop) {
   EXPECT_LT(positionNorm(graph.map_pose), k_max_origin_offset_m);
 }
 
+// The same recording with preprocessor.deskew_translation off
+// (test/integration/mslam_rotation_only_deskew.jsonc: mslam.jsonc plus that
+// key), the deskew the SLAM had before the translation became the default. It
+// keeps that path covered: the pose is near the origin and the live loop and
+// the 4-thread replay are the synchronous replay bit for bit, no scan is
+// translated, and the default config (mslam.jsonc, translation) predicts the
+// registered pose better than this one.
+//
+// Measured 2026-12-07 (dev container, aarch64, GCC 16, bench_slam, same
+// config): pose [0.043684327 -0.000851051 0.001199693 -0.003658588
+// 0.002039034 0.487323628], first-round correction 8.998 mm (the default:
+// pose [0.044527819 -0.000733203 0.001518596 -0.003633488 0.002219126
+// 0.487132320], 4.466 mm).
+class SlamIntegrationRotationOnlyDeskew : public ::testing::Test {
+protected:
+  static void SetUpTestSuite() {
+    const std::filesystem::path source_dir{MSLAM_SOURCE_DIR};
+    const auto recording = source_dir / "test/data/living_room_garden.pbscan";
+    if (!std::filesystem::exists(recording)) {
+      return; // every test skips
+    }
+    mslam::JsonConfig json_config(
+        source_dir / "test/integration/mslam_rotation_only_deskew.jsonc");
+    json_config.load();
+    const auto config = json_config.getConfig();
+    ASSERT_FALSE(config.preprocessor.deskew_translation);
+
+    auto logger = spdlog::default_logger();
+    logger->set_level(spdlog::level::off);
+
+    synchronous_ = replaySynchronously(config, logger, recording);
+    live_ = replayThroughTheLiveLoop(config, logger, recording);
+    if (mslam::ParallelExecutor::available()) {
+      auto parallel_config = config;
+      parallel_config.parameters.num_threads = 4;
+      four_threads_ = replaySynchronously(parallel_config, logger, recording);
+    }
+    // The default config (translation deskew), for the comparison.
+    mslam::JsonConfig default_json(source_dir / "test/integration/mslam.jsonc");
+    default_json.load();
+    const auto default_config = default_json.getConfig();
+    ASSERT_TRUE(default_config.preprocessor.deskew_translation);
+    translated_ = replaySynchronously(default_config, logger, recording);
+
+    std::cout << "Rotation only, synchronous: " << *synchronous_ << "\n"
+              << "Rotation only, live loop:   " << live_->result
+              << " dropped_scans=" << live_->dropped_scans
+              << " imu_wait_timeouts=" << live_->imu_wait_timeouts << "\n"
+              << "Default (translation):      " << *translated_ << "\n";
+  }
+
+  static void TearDownTestSuite() {
+    synchronous_.reset();
+    live_.reset();
+    four_threads_.reset();
+    translated_.reset();
+  }
+
+  void SetUp() override {
+    if (!live_.has_value()) {
+      GTEST_SKIP() << "Missing recording test/data/living_room_garden.pbscan "
+                      "(untracked sample data)";
+    }
+  }
+
+  static std::optional<ReplayResult> synchronous_;
+  static std::optional<LiveRun> live_;
+  static std::optional<ReplayResult> four_threads_;
+  /// The synchronous replay of the default config (translation deskew).
+  static std::optional<ReplayResult> translated_;
+};
+
+std::optional<ReplayResult> SlamIntegrationRotationOnlyDeskew::synchronous_;
+std::optional<LiveRun> SlamIntegrationRotationOnlyDeskew::live_;
+std::optional<ReplayResult> SlamIntegrationRotationOnlyDeskew::four_threads_;
+std::optional<ReplayResult> SlamIntegrationRotationOnlyDeskew::translated_;
+
+TEST_F(SlamIntegrationRotationOnlyDeskew, ReturnsToTheOrigin) {
+  ASSERT_TRUE(live_->finished) << "The live run did not consume the recording";
+  RecordProperty("final_position_error_m",
+                 std::to_string(positionNorm(live_->result.pose)));
+  EXPECT_LT(positionNorm(live_->result.pose), k_max_origin_offset_m);
+  EXPECT_LT(positionNorm(synchronous_->pose), k_max_origin_offset_m);
+}
+
+TEST_F(SlamIntegrationRotationOnlyDeskew, TranslatesNoScan) {
+  const auto &stats = synchronous_->preprocess;
+  EXPECT_EQ(stats.scans_translated, 0U);
+  EXPECT_EQ(stats.velocity_clamps, 0U);
+  EXPECT_EQ(synchronous_->registration.lidar_only_scans, 0U);
+  EXPECT_EQ(live_->result.preprocess.scans_translated, 0U);
+}
+
+// The pose is not the rotation-only one, and the translation deskew's
+// prediction fits the scans better: the registration has less left to correct
+// in its first round.
+TEST_F(SlamIntegrationRotationOnlyDeskew,
+       ThePredictionMissesTheRegisteredPoseLess) {
+  const auto &translated = translated_->registration;
+  const auto &rotation_only = synchronous_->registration;
+  ASSERT_GT(translated.first_round_scans, 1000U);
+
+  EXPECT_NE(translated_->pose[0], synchronous_->pose[0]);
+  EXPECT_LT(translated.meanFirstRoundTranslationMm(),
+            0.8 * rotation_only.meanFirstRoundTranslationMm());
+  EXPECT_LE(translated.meanFinalRmsMm(), rotation_only.meanFinalRmsMm());
+}
+
+TEST_F(SlamIntegrationRotationOnlyDeskew, LiveLoopLosesNothing) {
+  ASSERT_TRUE(live_->finished) << "The live run did not consume the recording";
+  EXPECT_EQ(live_->dropped_scans, 0U);
+  EXPECT_EQ(live_->imu_wait_timeouts, 0U);
+  EXPECT_EQ(live_->result.scans, live_->emitted_scans);
+}
+
+// The live loop is the same computation as the synchronous replay: the same
+// scans with the same IMU windows, so the same velocity and bias at each scan
+// end and the same pose to the last bit.
+TEST_F(SlamIntegrationRotationOnlyDeskew, LiveLoopMatchesTheSynchronousReplay) {
+  ASSERT_TRUE(live_->finished) << "The live run did not consume the recording";
+  const auto &live = live_->result;
+  const auto &sync = *synchronous_;
+
+  EXPECT_EQ(live.scans, sync.scans);
+  EXPECT_EQ(live.registration.imu_scans, sync.registration.imu_scans);
+  EXPECT_EQ(live.registration.lidar_only_scans,
+            sync.registration.lidar_only_scans);
+  EXPECT_EQ(live.preprocess.scans_translated, sync.preprocess.scans_translated);
+  EXPECT_EQ(live.preprocess.scans_rotation_only,
+            sync.preprocess.scans_rotation_only);
+  EXPECT_EQ(live.preprocess.points_selected, sync.preprocess.points_selected);
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_EQ(live.pose[i], sync.pose[i])
+        << "pose[" << i << "] differs by " << live.pose[i] - sync.pose[i];
+  }
+}
+
+TEST_F(SlamIntegrationRotationOnlyDeskew,
+       FourThreadsMatchTheSynchronousReplay) {
+  if (!four_threads_.has_value()) {
+    GTEST_SKIP() << "built without TBB";
+  }
+  const auto &parallel = *four_threads_;
+  const auto &sync = *synchronous_;
+  EXPECT_EQ(parallel.scans, sync.scans);
+  EXPECT_EQ(parallel.preprocess.scans_translated,
+            sync.preprocess.scans_translated);
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_EQ(parallel.pose[i], sync.pose[i])
+        << "pose[" << i << "] differs by " << parallel.pose[i] - sync.pose[i];
+  }
+}
+
 // neighboorhood.pbscan: a 214 m outdoor walk (5954 scans, 286 s) that comes
 // back past its start at about 183 s and then stands still about 1 m from it
 // for the last 90 s. The odometry drifts, the loop closer verifies the return
@@ -515,23 +731,31 @@ TEST_F(SlamIntegration, PoseGraphClosesTheLoop) {
 // and CTest entry, since one replay takes about 40 s.
 //
 // The reference is the map pose of this synchronous replay (dev container,
-// aarch64, GCC 16, 2026-11-26): odom [-0.753209113 0.705919493 -0.909361517
-// 0.073733852 0.141882456 1.288137914], map [-0.285243254 0.836434214
-// -0.153361548 0.064470101 0.144025910 1.268837232], 410 keyframes, 48 of 48
-// loop verifications accepted with gaps 341 to 409. The true final pose is not
-// measured (the owner placed the device about 1 m from the start); the
-// owner's live run through playback_publisher, which may drop scans and so is
-// not reproducible, ended near [-0.835 0.679 -0.656 0.071 0.148 1.259].
+// aarch64, GCC 16, 2026-12-08, the default config of a file: translation
+// deskew, loop_max_rms 0.05; bench_slam gives the same): odom [-0.737045071
+// 0.696935434 -0.896609998 0.074298688 0.138573725 1.289207348], map
+// [-0.280246542 0.839715010 -0.148251595 0.073334800 0.140536577 1.265739075],
+// 411 keyframes, 45 of 48 loop verifications accepted (3 rejected) with gaps
+// 344 / 385 / 410 keyframes (min / median / max), the first revisit at
+// keyframe 366, a map-odom correction of 0.888 m. The rotation-only deskew,
+// with the gate at 0.08 (it rejected every verification at 0.05), gave map
+// [-0.285243254 0.836434214 -0.153361548 0.064470101 0.144025910 1.268837232]
+// (410 keyframes, 48 of 48, gaps 341 to 409, correction 0.90 m): 7.9 mm and
+// 0.009 rad from this one. The true final pose is not measured (the owner
+// placed the device about 1 m from the start); the owner's live run through
+// playback_publisher, which may drop scans and so is not reproducible, ended
+// near [-0.835 0.679 -0.656 0.071 0.148 1.259].
 //
 // What is gated: a revisit closes, late in the recording; it moves the map
-// frame far from the odometry (0.90 m measured); and the map pose stays near
-// the reference (another toolchain rounds differently, so not to the digit).
+// frame far from the odometry (0.888 m measured, so the 0.5 m threshold keeps
+// its margin); and the map pose stays near the reference (another toolchain
+// rounds differently, so not to the digit).
 constexpr double k_neighborhood_min_correction_m = 0.5;
 constexpr double k_neighborhood_max_position_error_m = 0.1;
 constexpr double k_neighborhood_max_rotation_error_rad = 0.02;
 const mslam::Pose3D k_neighborhood_reference_map_pose =
-    (mslam::Pose3D() << -0.285243254, 0.836434214, -0.153361548, 0.064470101,
-     0.144025910, 1.268837232)
+    (mslam::Pose3D() << -0.280246542, 0.839715010, -0.148251595, 0.073334800,
+     0.140536577, 1.265739075)
         .finished();
 
 class NeighborhoodLoopClosure : public ::testing::Test {
@@ -598,6 +822,17 @@ TEST_F(NeighborhoodLoopClosure, ClosesTheLoopNearTheEnd) {
   EXPECT_GT(graph.first_revisit_keyframe, graph.keyframes * 4 / 5)
       << "first revisit at keyframe " << graph.first_revisit_keyframe << " of "
       << graph.keyframes;
+}
+
+// The exported trajectory: one row per scan, each keyframe's first scan on the
+// keyframe's optimized pose, and the last row the pose bench_slam prints.
+TEST_F(NeighborhoodLoopClosure, TheExportedTrajectoryMatchesTheGraph) {
+  ASSERT_TRUE(replay_->graph.has_value());
+  const auto &graph = *replay_->graph;
+  EXPECT_EQ(graph.trajectory_rows, replay_->scans);
+  EXPECT_EQ(graph.keyframes_without_opening_row, 0U);
+  EXPECT_LT(graph.max_opening_row_error, 1e-9);
+  EXPECT_TRUE(graph.last_row_is_the_map_pose);
 }
 
 TEST_F(NeighborhoodLoopClosure, CorrectionMovesTheMapPoseToTheReference) {

@@ -26,6 +26,28 @@ the field to `"info"` to show informational messages and more severe messages:
 
 Restart `mslam` after changing the value for the new level to take effect.
 
+### Deskew
+
+A scan is taken over 48 ms, so its points are not from one pose. The
+`preprocessor` block says how that is undone:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `points_per_second` | required | point rate: point i is taken `i / points_per_second` after the first. 0: no per-point timing, so no deskew and no IMU timestamp sync |
+| `deskew` | required | remove the sensor's rotation over the scan with the gyro (needs `imu` and `points_per_second`) |
+| `deskew_translation` | on when `deskew`, `imu` and `points_per_second` allow it, else off | also remove the translation, with the velocity the IMU prediction has at the scan end and the gyro bias subtracted. Needs `deskew`, `points_per_second` and `imu`: with the key absent it is simply off when one of them is off (a config without an IMU loads as before), and an explicit `true` without them is a configuration error naming the keys. `false` selects the rotation-only deskew. The range test and the removal of misses (exact `0 0 0` points) then run on the raw points, before the deskew |
+
+On (the default of a config file, since 2026-12-08) the pose is the sensor's
+at the scan's last point. Off (`"deskew_translation": false`, or a config
+without `deskew`, `imu` or `points_per_second`), only the rotation is
+compensated, so the translation of each pose lags its rotation by about half a
+scan (1.1 m/s: 53 mm for the first point). A configuration built in code
+(struct `PreProcessor`, as in the unit tests) keeps the rotation-only path
+unless it sets the field. `bench_slam --deskew-translation on|off` overrides
+the resolved value, so one binary and one config give an A/B:
+`--deskew-translation off` runs the old path. The two modes are described in
+`docs/arch.md`, "Deskew".
+
 ### Threads (oneTBB)
 
 `slam.num_threads` (optional, default 1) sets how many threads run the
@@ -290,6 +312,229 @@ numbers, is an error.
 small 2D point-to-point utility for pairwise experiments on `.ply` scans:
 `./build/gcc/register_scans2d scan1.ply scan2.ply`.
 
+## Dense point cloud from a trajectory
+
+`dense_cloud` writes one dense point cloud from a recording and the trajectory
+of a SLAM run over it. No SLAM runs. Every export of the SLAM is thinned (the
+preprocessing voxel per scan, then `map.max_points_per_voxel` per map voxel);
+this is the alternative that keeps every point. It is built with the default
+target and is not installed:
+
+```bash
+cmake --build --preset build-gcc --target bench_slam dense_cloud
+# loop-corrected, from the TUM trajectory (see "Trajectory export (TUM)"):
+build/gcc/test/bench_slam config/mslam.jsonc test/data/living_room_garden.pbscan 1 \
+    --tum run.tum
+build/gcc/dense_cloud -c config/mslam.jsonc -t run.tum -o dense.ply \
+    test/data/living_room_garden.pbscan
+# or from the odom-frame CSV:
+build/gcc/test/bench_slam config/mslam.jsonc test/data/living_room_garden.pbscan 1 --trajectory traj.csv
+build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
+    test/data/living_room_garden.pbscan
+```
+
+- `-c` is the config of the SLAM run that produced the trajectory, `-t` the
+  trajectory and `-o` the output; with the recording they are required. From
+  the config the tool takes what the pipeline uses to pair IMU samples with
+  scans and to deskew (`imu`, `preprocessor.deskew`,
+  `preprocessor.deskew_translation`, `preprocessor.points_per_second`) and the
+  two filter thresholds (`preprocessor.min_distance_to_center`,
+  `preprocessor.min_intensity`).
+- `-t` takes either format, told apart by content: a first line with commas
+  and the column `timestamp_ns` is the CSV, anything else is TUM. Both end as
+  one list of poses (position and rotation, in the map frame for TUM from a
+  pose-graph run, the odom frame for the CSV).
+  - **CSV** (`bench_slam --trajectory`; any producer of the columns
+    `timestamp_ns, x, y, z, roll, pitch, yaw` works, found by name, the first
+    line is the header, other columns are ignored): a row is the pose (m, rad,
+    `R = Rx * Ry * Rz`) of the scan-end frame of the scan whose FIRST point has
+    that timestamp, and a scan takes the row with exactly its header stamp. A
+    missing column, a malformed number or a repeated timestamp is an error
+    naming the line.
+  - **TUM** (`bench_slam --tum`, `mslam -t`, or another tool's file in the same
+    format, not run through `evo` here): the stamp is the time of the scan's
+    LAST point, so a scan takes the row with exactly its end,
+    `ImuScanSynchronizer::scanEndTimestamp()`, else the nearest row within
+    `--max-time-diff <ms>` (default 1, so a file whose stamps another tool
+    rounded still works). A row serves one scan only (the nearest unused one
+    is taken), so two scans never share a pose. It needs
+    `preprocessor.points_per_second` > 0 in the config (without it the end of a
+    scan is not known) and the tool refuses it otherwise. The seed rows (the 10
+    identity rows of the first scans) are deskewed and emitted like any other
+    scan.
+- Each scan with a row is deskewed from the IMU samples the pipeline's
+  synchroniser gives it, then every point is tested (minimum distance to the
+  sensor, intensity, optionally maximum distance) and moved by the pose. Scans
+  without a row are skipped. A point exactly at (0, 0, 0), the driver's miss for
+  a beam without a return, is never written, in any mode, whatever the minimum
+  distance (it would draw a line along the trajectory).
+- `--deskew-translation <on|off>` (default: `preprocessor.deskew_translation`
+  of the config, which is on unless the key says `false`, whenever `deskew`,
+  `imu` and `points_per_second` allow it; `off` is for a trajectory made with
+  the rotation-only deskew) removes the translation of the sensor over the
+  scan as well, with the same code as the online path (`selectRawPoints()` on
+  the raw points, then `deskewSelected()`, `Deskew.hh`); only the velocity
+  differs, since there is no SLAM state.
+  - The velocity is the trajectory's own: for a scan with the row `T_k` at
+    `t_k` and the previous row `T_{k-1}` at `t_{k-1}`,
+    `v_end_body = R_k^T (p_k - p_{k-1}) / (t_k - t_{k-1})`, the chord between
+    the two scan-end poses. It is the translation interpolated linearly, exact
+    for a constant velocity and off by at most `a T^2 / 8` for an acceleration
+    `a` over a scan period `T`.
+  - The previous row counts only if it is the previous scan: `t_k - t_{k-1}`
+    must be positive and at most 1.5 times this scan's period `N /
+    points_per_second`. Without a predecessor (the first row) or across a gap
+    (a dropped scan, a live export) the scan is deskewed by rotation only, and
+    counted.
+  - The gyro bias is zero (a trajectory carries none, the online run subtracts
+    its estimate: about 5 mrad/s on `living_room_garden`, which over a 48 ms
+    scan is 0.24 mrad, 2 mm at 10 m). The rotation comes from the gyro
+    as online. The speed is limited to 20 m/s like online, and counted.
+  - It needs `preprocessor.deskew`, `imu` and `points_per_second`, as the
+    config key does; `--no-deskew` turns it off.
+  - **Use the mode the trajectory was made in.** The header of a TUM file
+    from mslam says it (`# deskew = translation`, `rotation-only` or `off`).
+    The poses of a translation run are the sensor's at the scan end, those of
+    a rotation-only run carry the translation about mid-scan, and those of an
+    `off` run are a scan average. `dense_cloud` works out its own mode from the
+    final settings (config and command line: `translation` if it deskews with
+    the translation, `rotation-only` if it deskews, `off` if not; deskewing
+    needs `preprocessor.deskew`, `imu` and `points_per_second` > 0) and warns
+    on stderr when the header names another of the three, in one line that
+    names both modes, says what goes wrong and gives the option of the
+    trajectory's mode: `--deskew-translation on` (translation),
+    `--deskew-translation off` (rotation-only) or `--no-deskew` (off); when
+    `--no-deskew` is what differs, it says to leave it out. The CSV and TUM
+    files of other tools (no `# deskew` line), or a token this version does not
+    know, say nothing, so nothing is checked.
+- Options: `--voxel <m>` keeps the first point of each voxel of that size over
+  the whole cloud (default 0: every point), `--min-distance <m>` and
+  `--min-intensity <v>` override the config, `--max-distance <m>` drops points
+  farther than that from the sensor (default 0: off), `--every <n>` uses every
+  n-th scan that has a pose, `--no-deskew` keeps the points as recorded. A
+  threshold at or below 0 disables its test.
+- With the CSV the seed scans (the first `SlamPipeline::kInitScans`, 10) have no
+  row: the pipeline puts them into the map at the identity pose without
+  registering them, so they are not in the cloud. The TUM file has them as
+  identity rows and they are.
+- The CSV is the odom-frame trajectory of a pose-graph run: the loop
+  corrections are not applied to its dense cloud, so it is the odometry's map.
+  The TUM file is loop-corrected.
+- The PLY is written scan by scan (binary little-endian `x y z intensity`
+  floats, readable by `viewer/`), so memory stays small whatever the size; with
+  no thinning it is 16 bytes per kept point, about 0.4 GB for the 57 M points
+  of `neighboorhood.pbscan`, 58 MB for `living_room_garden`. The vertex count in
+  the header is a fixed-width field, filled in at the end.
+- The summary on stdout gives the scans (in the recording, with a pose, used,
+  deskewed), the trajectory rows that matched no scan (also a warning on
+  stderr), the matches (exact, near, unmatched rows), the deskew counters
+  (translated, rotation-only, velocity clamps), the IMU synchronisation
+  counters, the points read and kept, and the output size. The exit code is 1
+  on an error, also when no scan matches the trajectory (wrong recording or
+  config), and then no output file is left.
+
+- **Sharpness.** `test/plane_thickness.py` compares clouds at the same places
+  (`uv run test/plane_thickness.py a.ply b.ply [...]` from the repo root, on a
+  host with numpy and scipy): thickness = standard deviation along the PCA
+  normal of the neighbours within 0.1 m (`--radius`) of 20000 fixed query points
+  (`--samples`), over the patches that are planar in every compared cloud, with
+  the median / mean / p90 and the median ratio to the first cloud. Measured
+  2026-12-07 (dev container, aarch64, GCC 16, `test/integration/mslam.jsonc`
+  unless noted, each dense cloud built in the mode of its trajectory unless
+  noted; "on" is `bench_slam --deskew-translation on --tum` then `dense_cloud
+  --deskew-translation on`, written out as then, before translation became the
+  default; "off" is the same with `off`), median / p90 thickness:
+  - Simulator `two_rooms` (measured pattern, 829 scans, noise-free; 4821
+    patches planar in all four clouds): ground-truth poses (msim `--gt-log`
+    converted to TUM) with translation deskew 0.04 / 0.07 mm, the same poses
+    rotation only 6.26 / 11.00 mm; the SLAM's translation-run trajectory with
+    translation deskew 0.20 / 0.73 mm, its rotation-only run rotation only
+    0.87 / 3.80 mm.
+  - `full-house-fast` (odometry; 7305 patches, three clouds compared): on
+    5.37 / 7.12 mm; off 6.51 / 9.26 mm, 1.215 times thicker at the median; the
+    translation trajectory built without the offline translation deskew (the
+    mismatch the warning is for) 11.75 / 14.32 mm. At a 0.05 m radius (on and
+    off only) 5.05 against 5.94 mm.
+  - `living_room_garden` with `mslam_pose_graph.jsonc` (15644 patches): on
+    4.67 / 7.22 mm; off 4.38 / 8.90 mm, median ratio 0.983. The median patch is
+    at the sensor's noise floor and the worst decile gains.
+  - With the right mode the deskew model is not the limit (ground truth plus
+    translation deskew is 0.04 mm on noise-free data); the pose estimate is.
+    Mixing modes is the largest error, hence the warning. The patch set depends
+    on which clouds are compared (on and off alone give 14832 patches, with
+    medians of 5.91 mm on and 8.22 mm off on `full-house-fast`), so compare
+    numbers from the same command only.
+
+## Trajectory export (TUM)
+
+`bench_slam --tum <out.tum>` and `mslam -t <out.tum>` write the trajectory of a
+run in the TUM format, one row per scan, in the loop-corrected map frame with
+the pose-graph strategy (the odom frame with the odometry strategy). It is the
+input for rebuilding a dense cloud from the recording offline (`dense_cloud`,
+above). The format is the one `evo`'s TUM reader expects, but the file has not
+been run through `evo`.
+
+```bash
+build/gcc/test/bench_slam config/mslam.jsonc test/data/living_room_garden.pbscan 1 --tum run.tum
+build/gcc/mslam -c config/mslam.jsonc -t run.tum    # written when the run stops
+```
+
+- Format: `#` header lines, then `t x y z qx qy qz qw` per line, exactly 8
+  columns separated by a space. `t` is in seconds, written from the integer
+  nanoseconds (`1764000000.123456789`, never through a double); position and
+  quaternion have 9 decimals; the quaternion is normalised with `qw >= 0`. The
+  header lists the conventions below, `points_per_second`, the strategy, the
+  config path, the deskew mode, the number of seed rows, the keyframe and loop
+  counts, the number of scans whose deskew found no IMU sample and, in the
+  translation mode, the deskew counters. The deskew line starts with a stable
+  token, `# deskew = translation`, `# deskew = rotation-only` or
+  `# deskew = off`, which tools can read.
+- `t` is the time of the scan's last point (`t_end`, the registration time of
+  `docs/arch.md`, "Time convention"), not the header's time (first point). The
+  pose is the LiDAR sensor frame: the map is built from LiDAR points and no
+  extrinsic is applied.
+- One row per scan that reached the back-end step, in processing order. The
+  first 10 rows are the seed scans: the identity pose, not registered, not
+  deskewed. There are no IMU-rate rows (the IMU samples are in the recording).
+- The pose of a scan is `(poses[k] * poses_odom[k]^-1) * T_odom_scan`, k being
+  the keyframe the scan went into: the correction of its keyframe applied to
+  the odometry pose. It is written once at the end, since a later loop closure
+  moves earlier keyframes. After the last optimization the last row equals the
+  map pose `bench_slam` prints, to the last digit. The correction is constant
+  within a keyframe and changes at the boundaries (a seam): `bench_slam` prints
+  a `seams:` line with the size of that jump between neighbouring scans (count
+  and min / median / max of translation in mm and rotation in mrad). On
+  `living_room_garden` with `mslam_pose_graph.jsonc` it is 0.33 / 1.1 / 9.9 mm
+  and 0.10 / 0.66 / 11.0 mrad (74 seams); on `neighboorhood` with
+  `mslam_neighborhood.jsonc` it is 0.09 / 0.10 / 29.5 mm and 0.05 / 0.08 / 10.4
+  mrad (410 seams), measured 2026-12-08 with the translation deskew. With the
+  rotation-only deskew the same figures were 0.35 / 1.2 / 7.3 mm and 0.11 /
+  0.61 / 9.8 mrad, and on `neighboorhood` (with the 0.08 loop gate it needed
+  then) 0.08 / 0.09 / 137 mm, the largest seams at scan 3574 (about 171 s) and
+  scan 459; where the largest seams are now, and their cause, is not
+  investigated.
+- With `preprocessor.deskew_translation` on (the default of a config file
+  whenever `deskew`, `imu` and `points_per_second` allow it), the deskew removes
+  rotation and translation (IMU-predicted velocity at the scan end, gyro bias
+  subtracted), and the pose is the sensor's at the timestamp. With it off
+  (`"deskew_translation": false`) only the rotation is compensated, so the
+  translation of each pose lags its rotation by about half a scan; the header
+  says which. With deskew or the IMU off, the pose is a scan average.
+- The export is refused before the run when `preprocessor.points_per_second` is
+  0 (the stamp would be the first point's time) or the LiDAR is off.
+- `mslam -t` checks the path and the configuration at start. When the run
+  stops (SIGINT or SIGTERM) it puts both signals back to their default (a
+  second Ctrl-C kills the process), calls `SlamPipeline::finish()` (the open
+  keyframe joins the graph and may close a loop, and viewers get the whole map
+  again) and writes the file. `docker stop` gives the process 10 s before
+  SIGKILL, and a killed process writes nothing. A Reset clears the records, so
+  the file holds the scans since the last one; a Reset requested just before the
+  stop is not applied. The records grow by about 150 bytes per scan (about 12 MB
+  per hour).
+- A live run can drop scans, so the file has no row for them. The reference
+  path is to record the sensor (`remote_recorder`, see "Recording") and run
+  `bench_slam --tum` on the recording, which is deterministic.
+
 ## Inspecting generated SIMD instructions
 
 The project compiles with `-march=native` (x86) / `-mcpu=native` (ARM) by default, set via the `MSLAM_CPU` cache variable (the `pi5` preset and the Docker image use `cortex-a76`). This allows the compiler to emit
@@ -337,10 +582,18 @@ build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_gar
 
 Each line reports the number of scans, the total time and the time spent in
 preprocessing, registration, map insertion and IMU prediction (ms), then the
-final pose with 9 digits. Two more lines give the registration statistics
-(scans through the IMU path vs LiDAR-only, mean size of the first registration
-round's pose increment in mm / mrad, integrated IMU time) and the IMU/scan
-synchronisation counters. The pose is identical from run to run, so a change
+final pose with 9 digits. More lines give the registration statistics
+(`registration:`: scans through the IMU path vs LiDAR-only, mean size of the
+first registration round's pose increment in mm / mrad, the mean final
+point-to-plane RMS in mm and the mean matched fraction, i.e. the last round's
+constraints evaluated at the final pose, and the integrated IMU time), the
+IMU/scan synchronisation counters (`imu sync:`), a scan timing audit
+(`scan timing:`: the fewest and most points in a scan, a packet-loss check, and
+the header gap between scans minus the previous scan's
+`points / points_per_second`, min / max and how many are more than 0.1 ms off)
+and the deskew counters (`deskew:`: translation on or off, scans translated /
+rotation-only because the velocity was not valid / without an IMU sample,
+velocity clamps, points selected and deskewed). The pose is identical from run to run, so a change
 that must not alter the result can be checked by comparing it; the machine is
 noisy, so compare the minimum over several runs, alternating old and new
 binaries. It is not part of CTest.
@@ -357,6 +610,27 @@ default run, without the option, is unchanged.
 ```bash
 build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_garden.pbscan 1 --save-map map.ply
 ```
+
+`--deskew-translation <on|off>` overrides `preprocessor.deskew_translation`
+(see "Deskew"; the config's own value is on unless the key says `false`,
+whenever `deskew`, `imu` and `points_per_second` allow it, so `off` is what
+gives the old rotation-only path); `on` is refused when the config has
+`deskew`, `points_per_second` or `imu` off. The override is in the header of
+`--tum`.
+
+`--trajectory <out.csv>` writes a CSV with one row per registered scan (last
+run only; opened before the first run like `--save-map`): the scan timestamp
+(ns), the pose after it (`x y z roll pitch yaw`), the velocity, the gyro and
+accel biases, the first registration round's correction in mm and mrad
+(empty when that round found no correspondences) and, last, the final
+point-to-plane RMS in mm and the matched fraction (`final_rms_mm`,
+`matched_fraction`; empty when no round found constraints). The first 10 scans only seed
+the map (they are put in at the identity pose and not registered), so they have
+no row. `dense_cloud` reads this file.
+
+`--tum <out.tum>` writes the loop-corrected trajectory in the TUM format (last
+run only, opened before the first run, written after `finish()`; see
+"Trajectory export (TUM)") and, with the pose graph, prints a `seams:` line.
 
 `--threads <n>` overrides `slam.num_threads` of the config (1 sequential, 0
 every hardware thread). The pose must be the same at every value, so it is

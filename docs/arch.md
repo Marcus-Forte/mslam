@@ -177,6 +177,68 @@ ImuRegistration *-- IcpWorkspace
 SlamServer --> ISlamControl : Start/Stop/Reset
 ```
 
+## Scan data flow
+
+The path of one scan from the sensors to the map, and the loops back into
+localization. Solid edges run on the SLAM thread for every scan; dotted edges
+exist only with `slam.strategy` `pose_graph`.
+
+```mermaid
+flowchart LR
+  LID[LiDAR scans] --> SI
+  IMU[IMU samples] --> SI
+  SI["SensorInput (SlamRunner)<br/>newest scan, IMU queue 1000"]
+  SI -- every IMU sample --> SYNC
+  SI -- "scan, held until imuCovers or 50 ms" --> SYNC
+  SYNC["ImuScanSynchronizer<br/>samples ≤ t_end + split at t_end"]
+  SYNC -- "first 10 scans: near-center filter, identity pose" --> MAP
+  SYNC -- IMU window --> PRED["Slam::Predict<br/>dead reckoning + preintegration"]
+  SYNC -- "scan + same window" --> PRE["Preprocessor<br/>deskew → voxel filter"]
+  PRED -- "state at t_end: R^T v, gyro bias" --> PRE
+  PRE -- filtered scan --> REG["Slam::Update<br/>ImuRegistration / PointToPlane"]
+  PRED -- "prior + preintegrated IMU" --> REG
+  MAP[("VoxelHashMap<br/>odom frame")] -- "1-NN + normals" --> REG
+  REG -- "pose, v, biases (next interval)" --> PRED
+  REG -- T_odom_scan --> INS["transform → addScan → prune"]
+  INS --> MAP
+  INS -. pose_graph only .-> BE["PoseGraphBackend<br/>keyframes, loops, optimizer"]
+  BE -. "T_map_odom (output side only)" .-> OUT
+  REG -- pose --> OUT["ISlamOutput / SlamServer"]
+  INS -- "scan, map increment" --> OUT
+```
+
+- **Intake.** `SlamRunner` passes every IMU sample to `SlamPipeline::pushImu`
+  and holds a scan until the IMU covers its `t_end` (or `kMaxImuWait`
+  expires), then calls `processSyncedScan`. `bench_slam` and the integration
+  tests drive the same two calls. See "Time convention".
+- **Seed scans.** The first `SlamPipeline::kInitScans` (10) scans are only
+  range-filtered and inserted at the identity pose (`initScan`); they are not
+  deskewed or registered. With `pose_graph` they form keyframe 0.
+- **Predict.** The scan's IMU window, plus the sample split at `t_end`, is
+  integrated by `Slam::Predict` (`processImu`), so the state sits at `t_end`
+  when the scan is processed.
+- **Predict → deskew.** In translation mode `makeDeskewMotion()` takes the
+  gyro bias and `R^T v` from that predicted state; the deskew uses the same IMU
+  window. See "Deskew".
+- **Map → registration.** `Slam::Update` registers the filtered scan against
+  the map in the odom frame (correspondence search and normals), starting from
+  the predicted prior, with the preintegration factor or dead reckoning. See
+  "IMU fusion modes".
+- **Registration → predict.** The registered pose, velocity and biases are the
+  starting state of the next IMU interval; only the preintegrator restarts at
+  the scan.
+- **Registration → map.** The scan is moved by `T_odom_scan`, inserted
+  (`IMap::addScan`), and the map is pruned around the new pose
+  (`insertAndPublish`, `pruneMap`).
+- **Output.** The pose (after every IMU sample and after the update), the
+  transformed scan and the map increment go to `ISlamOutput`.
+- **Back end (`pose_graph`).** It receives the scan in the odom frame and
+  publishes `T_map_odom`, which the pipeline applies to what it outputs; the
+  published map increment is the voxels the scan added to the open keyframe
+  (`onScan`), not the registration map's increment. It never feeds back into
+  the front end: `Slam` and the registration map stay in the odom frame. See
+  "Pose-graph strategy".
+
 ## Time convention
 
 One timeline, the sensors' nanosecond clock; every scan is registered at its

@@ -1,639 +1,573 @@
 # TODO
 
-- Map saving (dense and sparse). Dense, offline: `dense_cloud` (readme, "Dense
-  point cloud from a trajectory").
-- [x] Trajectory saving for offline dense reconstruction (2026-12-07:
-  `bench_slam --tum`, `mslam -t`; see "Trajectory export" below)
+## Localization-only mode (2026-12-08)
 
-## Deskew (2026-12-07)
+Run mslam against an existing, trusted map without adding to it: the map is
+loaded at start and frozen, every scan is only registered against it, and the
+pose is reported in the map's frame. A design review against the code
+(software architect, Opus, max effort) found two blockers and fourteen
+important issues in the first draft; its findings are folded in below. Tags:
+**[code]** read in the source, **[computed]** worked out numerically,
+**[judgment]** opinion, **[to measure]** not measured yet.
 
-A code review of `deskewInto` (`src/slam/Deskew.cc`), plus a second review of
-that analysis. Tags: **[code]** read in the source, **[msensor]** read in the
-driver at the pinned commit f3618da, **[computed]** from numpy models,
-**[judgment]** opinion, **[measured]** run on the recordings or the simulator.
+**Status (2026-12-08).** Plan, reviewed. Nothing implemented or measured.
+The owner has not decided the design yet; "recommended" marks the proposal.
 
-**Status (2026-12-08).**
-- Implemented and measured: Step 0, Step 1 and the cheap Step 3 items. The
-  translation deskew sits behind `preprocessor.deskew_translation`. Since
-  2026-12-08 (the owner's decision) a config file turns it on by default
-  whenever `deskew`, `imu` and `points_per_second` allow it; `false` keeps the
-  rotation-only path. See the last item of Step 1.
-- Step 1 meets every acceptance point below.
-- Open:
-  - Step 2 and the IMU time-offset sweep it depends on;
-  - the msensor packet padding.
-- The limitations below are the review as written. The plan's notes say what
-  the measurements found.
-- Figures: dev container, aarch64, GCC 16; `test/integration/mslam.jsonc`
-  unless noted; one binary, switch off / on.
+### Terms
 
-### Limitations
+- **Mapping session**: the run that made the map, for example
+  `bench_slam --strategy pose_graph --save-map map.ply` on a recording. Its
+  frame is the **map frame**: the sensor frame of its seed scans, z up when
+  that session started level.
+- **Localization session**: loads the map, takes a pose hint (the "origin":
+  where the sensor is in the map frame), aligns once, then tracks.
+- **Heading**: the direction of the sensor's x axis in the map's horizontal
+  plane, `atan2(R(1,0), R(0,0))` (the ZYX yaw). It is not mslam's Euler `rz`.
 
-1. **Translation is not compensated (highest impact).** Only the rotation to
-   the scan-end orientation is applied (`Deskew.cc:184-221`) [code].
-   - The error left on point i is `v·(t_end − t_i)`: 53 / 72 mm for the first
-     point at 1.1 / 1.5 m/s, about 0.48 m at 10 m/s.
-   - The Mid360 elevation nods up and down every ~102 ms, so one 48 ms scan is
-     about half a nod. A point's time is therefore tied to its elevation. The
-     skew shows up as a per-scan pose error that depends on where the nod is,
-     not as a constant lag.
-     - Toy box room, 1 m/s [computed]: translation error 0 to −48 mm and pitch
-       error ±2.3 mrad, alternating from scan to scan.
-     - With the old rosette pattern (full field of view every scan) the error
-       is a steady lag of about v·24 ms. This matches the simulator result in
-       AGENTS.md (16.3 / 27.3 mm measured against 15.4 / 24.3 mm predicted).
-   - The header's reason (`Deskew.hh:52-54`, "accelerometer dead-reckoning is
-     too noisy") does not hold [computed]. Over 48 ms, ½aT² is about 1.2 mm per
-     m/s². The missing piece was the starting velocity, and the state already
-     has it.
-   - The joint solve does not pull the translation back to t_end [computed].
-     With `kImuWeight` 0.003 the IMU factor's one-sigma is about 20 mm per
-     scan, so the scan decides the translation.
-   - The idea that this explains the 54-74 mm outdoor loop-verification RMS on
-     `neighboorhood` is weak: the leftover skew RMS is about v·T/√12 ≈ 19 mm
-     [computed]. Test it, don't rely on it.
-2. **Gyro bias not subtracted.** `angularVelocityOf()` uses the raw gyro, while
-   `Slam::Predict` subtracts `state_.gyro_bias` [code]. With a 5 mrad/s bias,
-   about ±0.12 mrad survives the rigid fit: 1.2 mm at 10 m, 6 mm at 50 m
-   [computed]. The 5 mrad/s figure predates the 2026-11-17 Q fix, so re-check
-   it from the `--trajectory` bias columns. Mode B always has bias 0.
-3. **The two integrators hold the gyro rate in opposite directions** [code].
-   - Deskew holds sample k forward over `[t_k, t_k+1]`. At the head it holds
-     the first in-window sample backward. At the tail (last sample to t_end) it
-     holds forward, so the tail is extrapolated in every scan. The split
-     sample goes to `Predict` but not to the deskew (`SlamPipeline.cc:71-74`).
-   - `Slam::Predict` and the preintegrator hold backward.
-   - Which hold is right depends on the gyro output [computed]:
-     - instantaneous samples: first-order hold (linear interpolation) is exact;
-     - samples averaged over the previous 5 ms (typical MEMS filtering): the
-       backward hold is exact and first-order is 2.5 ms late.
-   - The Mid360's behaviour is unknown. Size: 2.5-6 mm at 10 m for a
-     0.2-0.5 rad/s change in rate across a scan.
-4. **Point time comes from the index:** `t_i = t0 + i/points_per_second`; points
-   carry no timestamp [code]. What the driver does [msensor]:
-   - It keeps misses as `(0,0,0)` and copies `min(dot_num, 96)` points per
-     packet.
-   - A scan is 100 *received* packets, with no gap detection. The timestamps of
-     packets 2-100 are discarded.
-   - A lost packet makes later points 0.48 ms late and places t_end early. It
-     does not accumulate, because the next scan's t0 is correct.
-   - The same rule defines t_end for the IMU sync and for the registration
-     time.
-5. **Degraded or silent paths** [code].
-   - The tail extrapolation is silent. IMU-wait timeouts are already warned and
-     counted by `SlamRunner`.
-   - `imu: false` with `deskew: true` is accepted, warns every scan and
-     deskews nothing. There is no constant-velocity fallback; those overloads
-     are used only in tests.
-   - Every scan logs an info line from `Deskew.cc:142-148`.
-   - Stale comments:
-     - `IConfig.hh:192` and `config/mslam.jsonc:15` say "constant-velocity
-       twist";
-     - `IConfig.hh:190-191` and `config/mslam.jsonc:16` ("0 to disable
-       time-aware deskew"): `points_per_second: 0` also turns off the timestamp
-       sync and the split.
-6. **Extrinsics fixed to identity.** This is fine for the Mid360's internal IMU
-   and for rotation-only deskew. It is wrong for an external IMU, and the lever
-   arm (a few cm, not verified) matters once translation is added. Low
-   priority.
-7. **Seed scans (first 10) are not deskewed.** Each one also zeroes the
-   velocity. Already known; low priority.
-8. **Cost:** all 9600 points are deskewed, on one thread, before the range
-   filter. How much the range filter and the misses would remove has never
-   been measured (AGENTS' "11% survive" covers all filters). Filtering first
-   needs each point's original index to be carried along.
-9. **Timestamps are doubles in ns.** With an epoch clock the resolution is
-   256 ns, which is negligible today [computed]. It becomes a bug once
-   boundary samples are passed in: the split sample (stamped at the integer
-   t_end) would fall outside the double window in about 47% of scans. Use
-   int64 offsets from t0.
+### Facts the design rests on [code]
 
-### Plan
+1. The pipeline is the only writer of the map, in three places: `addScan`
+   (`SlamPipeline.cc:238`, from `insertAndPublish()` for seed and registered
+   scans), `prune` (`:261`) and `clear` (`:343`, in `reset()`). `Slam` only
+   reads it. `getPointCloudRepresentation()` is const but rebuilds a full copy
+   (`VoxelHashMap.cc:287`); `initScan` calls it on every seed scan only to log
+   a count (`SlamPipeline.cc:220`).
+2. `Slam::ResetPose()` puts the state at the identity. The first IMU sample's
+   `TryInitializeGravityAlignment()` (`Slam.cc:107`, called at `:133`) writes
+   accelerometer roll and pitch into `rotation.x/y` and zeroes the velocity.
+   `processImu` runs `Slam::Predict` and publishes the pose for every IMU
+   sample (`SlamPipeline.cc:87-100`). Nothing can set the pose from outside.
+3. Euler convention `R = Rx(roll) * Ry(pitch) * Rz(yaw)` (`Transform.cc`): yaw
+   is innermost. The accelerometer formula (`estimateGravityAlignedRollPitch`)
+   is only right at yaw 0.
+   - A hint's heading must never be written into `rz` next to accelerometer
+     roll and pitch: at a 90 deg heading that tilts gravity by 10 deg for a
+     5/5 deg tilt and by 39 deg for 20/20 deg [computed].
+   - `Rz(h) * Rx(r) * Ry(p)` is exact for gravity, but its heading is off by
+     `atan2(sin r sin p, cos p)`: 0.44 deg at 5/5 deg, 1.75 deg at 10/10 deg,
+     7.1 deg at 20/20 deg [computed]. The fine basin is a few degrees (fact 5).
+   - The right composition: `R = Rz(h) * Ry(theta) * Rx(phi)` with
+     `phi = atan2(g_y, g_z)` and `theta = atan2(-g_x, hypot(g_y, g_z))` from
+     the mean specific force g, then `rotationToEuler(R)` (exact to 1e-16
+     [computed by the review]).
+4. Seeding assumes a still sensor: the first `kInitScans` = 10 scans are only
+   range-filtered, inserted at the identity, each followed by
+   `ResetImuPreintegration()`; `init_scan_count_` is never re-armed after a
+   reset. The other map points went through the full preprocessing (range,
+   intensity, voxel); `min_intensity` 50 alone drops about half the points.
+5. The registration's basin is small: the gate (0.3 m in the integration
+   config, 0.2 m in the owner's) and the map's search reach (`search_radius`
+   x `resolution`, 0.1 m by default). `register_scans` (2026-11-16): a prior
+   1.4 m / 0.47 rad off converged to a wrong pose and exited 0 (32 % matched,
+   110 mm RMS); a prior 5 cm / 0.02 rad off was recovered.
+6. Two different fits exist and their thresholds do not transfer.
+   - `Slam::lastFit()` re-evaluates the last round's constraints at the final
+     pose, over the preprocessed scan (`IcpWorkspace.cc:102`).
+   - `ScanSequenceRegistration::add` searches afresh at the final pose in a
+     second workspace, over the centroid-thinned cloud, on a private map whose
+     search radius is `ceil(gate / resolution)`
+     (`ScanSequenceRegistration.cc:40-46`, `72-90`). `LoopCloser` gates on
+     that one and also needs a valid first round (`LoopCloser.cc:94-112`).
+7. `NormalEstimator` is reset at every `Align` (`IcpWorkspace.cc:49`).
+   - A normal is a pure function of the map content, the search radius, k and
+     the query point; slots are only indices and constraints are assembled in
+     correspondence order. Keeping the cache while the map is unchanged is
+     therefore bitwise neutral.
+   - Normals take 688 of 1759 ms on `living_room_garden`.
+   - `setNumAdjacentVoxelSearch` changes every normal.
+8. Maps on disk: `readPlyPointCloud` (`slam_io`) reads ascii and binary PLY,
+   x y z, intensity optional, and skips unknown header keywords.
+   - `bench_slam --save-map` writes the published map: with the pose graph the
+     loop-corrected keyframe-owned voxels in the map frame
+     (`living_room_garden`: 90311 points in 38234 voxels of 0.1 m); with
+     odometry the registration map's increments.
+   - `dense_cloud` writes the full-density cloud (3.67M points, 58.8 MB).
+   - Live `mslam` cannot save a map.
+9. Memory and transport limits:
+   - `VoxelHashMap` reserves `max_points_per_voxel` slots per voxel
+     (`VoxelHashMap.cc:45`): memory is voxels x N x 16 B, not 16 B per point.
+   - `GetMap` fails above 64 MiB (`SlamServer.cc:17`).
+   - `StreamMap` sends an oversized increment alone. The default chunk is
+     65536 points, and a client may ask for up to 200000.
+   - The viewer's map channel allows 64 MiB (`client/viewer.py:41`, `:323`);
+     gRPC's default is 4 MiB.
+10. Layering: `slam` (core) does no file I/O and does not link `slam_io`.
+11. Control: gRPC handlers reach the SLAM thread through `ISlamControl`, and
+    requests are applied between scans.
+    - `requestReset` stops processing; the loop stays stopped until a Start
+      RPC (`SlamRunner.cc:31`, `:65`).
+    - `SlamPipeline::reset()` clears the map and calls `output_.reset()`. That
+      bumps the map epoch, so every viewer drops its map
+      (`SlamServer.cc:208`).
+12. Strategy switch points that treat anything but `pose_graph` as odometry
+    or fail on a new value:
+    - `SlamServer.cc:734` (GetStatus);
+    - `TumTrajectory.cc:132-141` ("frame = odom");
+    - `toString(SlamStrategy)` throws on an unknown value (`IConfig.hh:95`);
+    - the parsers in `JsonConfig.cc:40` and `bench_slam.cc:400`;
+    - the server, which learns the strategy only from `updateGraphStatus`,
+      called by the pose graph alone.
+13. The live integration test counts `updateMapIncrement` calls as processed
+    scans (`CountingOutput`, `test/integration/test_slam_integration.cc:209`).
+14. On the first IMU-path update `previous_state_` is anchored at the
+    predicted end state (`Slam.cc:273`).
+15. `requirements.md`: MSLAM-REQ-005 says no scan shall be dropped because the
+    previous one overran; MSLAM-REQ-007.1/.2 ask for a confidence figure and
+    an interface for it.
 
-**Step 0: measure first.** Bench-only additions; no estimator change.
+### Design (recommended)
 
-- [x] Baselines: `bench_slam --trajectory`, in odometry and pose_graph mode, on
-      every recording in `test/data/` (`rooms` was removed in 1c0b5d0; the
-      `rooms` references in AGENTS.md are stale).
-      Done: odometry on all seven recordings, pose graph on `living_room_garden`
-      and `neighboorhood` only.
-- [x] Add the mean final-round point-to-plane RMS and the matched fraction per
-      scan to `bench_slam`. Done:
-      - the `registration:` line (`Slam::lastFit()`, `IcpWorkspace::fitAfter`);
-      - the last two `--trajectory` columns.
-- [x] Real-data signature: regress the high-frequency position residual
-      (`x_k − (x_k−1 + x_k+1)/2`), the roll/pitch jitter and the first-round
-      correction against smoothed speed. Skew predicts they grow with speed,
-      are about 0 when static, and alternate from scan to scan.
-      [measured] The residual grows with speed, and the translation deskew
-      removes most of it:
-      - at 1–1.5 m/s: 11.6 → 3.2 mm on `full-house`, 12.4 → 3.4 mm on
-        `living-room-v2`;
-      - above 1.5 m/s on `full-house-fast` it still grows (8.8 mm with the
-        deskew).
-      - Roll/pitch jitter: unchanged.
-      - Alternation: not checked.
-- [x] Simulator ground truth (macOS host): `two_rooms` with `--pattern rosette`
-      and with the measured pattern. `msim compare` matches exact timestamps,
-      so project the position error onto the ground-truth velocity rather than
-      using a time offset.
-      [measured] The projection and fit were a scratch script; `msim compare`
-      is unchanged. Rotation-only:
-      - measured pattern: 18.7 mm mean / 43.8 max position error, 18.2 of it
-        along-track; fitted lag 26.3 ms; rotation 2.70 mrad;
-      - rosette: 22.8 / 42.0 mm, lag 25.9 ms, rotation 3.73 mrad.
-- [x] Time audit: histogram of the t0 gaps between scans (expected
-      48.000 ms) and of points per scan, i.e. the packet-loss rate.
-      [measured] `bench_slam`'s `scan timing:` line:
-      - every scan of all seven recordings has 9600 points;
-      - largest gap error 0.42 ms (`neighboorhood`), then 0.26 (`full-house-fast`),
-        0.24 (`living-room-v2`), 0.20 (`full-house`), 0.14 (`outside`),
-        0.06 (`living_room_garden`), 0.02 (`outdside2`);
-      - gaps more than 0.1 ms off: 53 on `living-room-v2`, 31 on `full-house`,
-        28 on `full-house-fast`, 6 on `outside`, 3 on `neighboorhood`, 0 on
-        the others;
-      - no gap reaches one packet (0.48 ms), so no packet loss is seen.
-- [ ] Optional: an IMU time-offset sweep (−5 to +5 ms) on walking recordings.
-      It decides item 3. Not done.
-- **Go/no-go for Step 1:** an error that grows with speed in the real-data
-  signature or in the simulator. **Go** (both, see above).
+- **A. Frozen-map tracking.** The estimator runs directly in the map frame.
+  The loaded map is the registration map and is never written. One
+  registration per scan, as now; no odom frame.
+  - For: the smallest change; no drift while the map covers the scene; no
+    insertion cost.
+  - Against: in unmapped or changed areas the scan finds few matches and the
+    pose falls back to IMU-assisted dead reckoning. Every re-initialization is
+    a jump in the only published pose.
+- **B is rejected for v1.** B keeps odometry with its own local map and adds
+  map matching that estimates `T_map_odom`.
+  - It needs two registrations, still appends to a scratch map, and its
+    output jumps at each correction.
+  - Revisit only if a robot controller needs a continuous odom frame.
+- **C comes later.** C is A plus a bounded scratch layer, used where the frozen
+  map has no match and cleared at re-initialization. Build it only if
+  measurements show the sensor getting lost in practice.
+- **Where the code goes.**
+  - The pipeline owns a `Localizer` only for this strategy, as it owns
+    `backend_` only for the pose graph.
+  - It dispatches to it at the top of `processSyncedScan`, `processScan` and
+    `reset`, into methods used only by localization, so the odometry and
+    pose-graph code stays textually unchanged.
+  - The `Localizer` holds a pure `InitialAligner`, a pure state machine, and
+    a `FrozenMap` value (fine map, coarse map, published chunks, statistics).
+  - No second pipeline class: the runner, `bench_slam` and the tests share one
+    `SlamPipeline`.
+  - No general strategy interface yet: it would refactor the interleaved
+    pose-graph code against the bit-exact references.
+- **A third value of `slam.strategy`**, not a separate mode flag, so "pose
+  graph + localization" cannot be represented.
+- **Synchronous, on the SLAM thread.**
+  - No result depends on timing.
+  - Results are bit-identical at any thread count: the sweep runs in a fixed
+    order, ties are broken by index, and the existing slot rules apply.
+  - The live loop equals the synchronous replay.
 
-**Step 1: translation and bias deskew** (items 1, 2, 8, 9), behind a
-`preprocessor.deskew_translation` switch, default off until accepted.
+### Switching to localization
 
-- [x] `DeskewMotion{gyro_bias, velocity_end_body, valid}`, built in
-      `SlamPipeline::processScan` from `slam_.state()`. After Predict has run
-      through the window and the split, that state is the IMU prediction at
-      t_end, the same in live and replay.
-  - Mark it invalid after seed scans, a reset, a LiDAR-only scan, or with
-    imu off. Clamp |v| and count the clamps.
-  - Take only velocity and bias from the state. Keep the deskew's own SO(3)
-    integration so the Euler singularity does not leak in.
-  - Done as `DeskewMotion{gyro_bias, velocity_end_body, translate}`
-    (`SlamPipeline::makeDeskewMotion()`).
-  - The IMU off case is refused by the config (`validateDeskewTranslation()`).
-  - |v| is limited to 20 m/s (`kMaxDeskewSpeed`, an arbitrary bound) and
-    counted.
-- [x] `deskewInto`:
-  - subtract the bias;
-  - `q_i = (R_endᵀ R_i)·p_i − v_body_end·τ_i`;
-  - leave misses at `(0,0,0)`;
-  - integer time offsets.
-  - Done as a new `deskewSelected()` (`Deskew.hh`). `deskewInto` is unchanged
-    apart from its logging, so the switch-off path stays bit-identical.
-  - Misses never reach it: they are dropped first.
-- [x] Preprocessor: apply the range and miss filter to raw points first,
-      carrying each point's index; the voxel filter then runs with its range
-      test off. This is required: once translated, misses become ghost points
-      and carrier/operator points escape the filter. Done as `selectRawPoints()`.
-      [measured] About 73 % of the raw points survive it.
-- [x] Config key validation in `JsonConfig` and its tests; fix the stale
-      comments and `docs/arch.md` (its "Deskew" section).
-- [x] Tests (`test_deskew`, `test_preprocessor`, `test_slam_pipeline`,
-      `test_json_config`; integration suite `SlamIntegrationDeskewTranslation`,
-      renamed `SlamIntegrationRotationOnlyDeskew` when the default flipped):
-  - a translating, yawing sensor gives deskewed points equal to the landmark in
-    the t_end frame;
-  - a gyro reading equal to the bias leaves the points unchanged;
-  - misses stay at the origin;
-  - the range filter uses raw distances;
-  - the pipeline's deskew velocity equals the predicted state;
-  - switch off is bit-identical to today;
-  - update the memo reference test and `ProcessDeskewsBeforeFiltering`.
-- [x] Validation:
-  - `ctest --preset gcc`;
-  - `gcc-integration` with the switch on (0.1 m gate, 4-thread bit-identity,
-    live == sync);
-  - `bench_threads.py`;
-  - an interleaved on/off A/B with one binary on all recordings, in modes A
-    and B;
-  - simulator ground truth.
-  - Done, with three gaps:
-    - `bench_threads.py` was not run. The suite's 4-thread test covers
-      thread bit-identity.
-    - The seven-recording A/B is single runs. Only `living_room_garden`,
-      `living-room-v2` and `full-house-fast` also have minima of 3 interleaved
-      runs.
-    - Mode B was run on `living_room_garden`, `full-house` and
-      `full-house-fast` only.
-  - Switch off: on all seven recordings and both simulator runs, every
-    `--trajectory` row (pose, velocity, biases, first-round correction) equals
-    the pre-change binary's exactly.
-- **Acceptance** [judgment] — all met [measured]:
-  - simulator mean position error ≤ 1/3 of the baseline, rotation error not
-    worse;
-    - measured pattern 18.7 → 2.3 mm (max 43.8 → 22.9), fitted lag
-      26.3 → 0.0 ms, rotation 2.70 → 0.45 mrad;
-    - rosette 22.8 → 0.9 mm (max 42.0 → 4.1), rotation 3.73 → 0.79 mrad.
-  - first-round translation correction and speed-related jitter lower on the
-    walking recordings, and none worse beyond noise;
-    - first round in mm, lower on all seven: `living_room_garden`
-      9.0 → 4.5, `living-room-v2` 13.1 → 5.4, `full-house` 13.7 → 5.5,
-      `full-house-fast` 17.1 → 9.4, `outside` 6.0 → 4.7, `outdside2`
-      6.2 → 4.5, `neighboorhood` 4.1 → 3.3;
-    - final RMS also lower on all seven (`full-house-fast` 15.5 → 12.4 mm);
-    - jitter as in Step 0.
-    - `full-house` ends 0.270 → 0.013 m from its start; whether that
-      recording loops is not known.
-  - `living_room_garden` still < 0.1 m from the origin;
-    - 0.0446 m (pose `0.044527819 -0.000733203 0.001518596 -0.003633488
-      0.002219126 0.487132320`).
-  - pose graph: no fewer accepted loops and lower RMS ranges; on `neighboorhood`,
-    check whether the default `loop_max_rms` 0.05 now closes the loop;
-    - `living_room_garden`: 32 of 32 → 31 of 31. One candidate fewer is
-      attempted, so no loop is rejected. RMS 10.7/13.8/36.4 → 9.2/12.5/35.5 mm.
-    - `neighboorhood`, 0.08 gate: 48 of 48 both, RMS 21.4/32.1/70.3 →
-      21.9/30.6/68.3 mm.
-    - `neighboorhood`, default 0.05: **off 11 of 48**, all keyframe gaps 10–14,
-      so no revisit is closed and the map pose stays at the odometry's.
-      **On 45 of 48**, gaps 344–410, RMS 21.9/29.9/49.4 mm, map pose
-      0.8976 m from the origin as with the 0.08 gate. So the translation skew
-      was a cause of the failed outdoor verifications (limitation 1).
-  - no new LiDAR-only scans; preprocess time not higher.
-    - No LiDAR-only scans and no clamps.
-    - Preprocess time on `living_room_garden` is about 4 % higher (minima
-      267 → 277 ms): the selection pass, and memo misses on the gaps the
-      dropped points leave.
-    - On the six others it is lower, but that is from single runs.
-    - The registration gets faster, and the total is lower everywhere.
-- [x] Then flip the default, re-measure every reference in AGENTS.md, re-pin
-      `NeighborhoodLoopClosure` and revisit its "correction > 0.5 m" assertion.
-      The owner's decision. Re-pinning would also let the test use the default
-      `loop_max_rms` 0.05 (see above).
-  - Done 2026-12-08, on the owner's decision.
-  - The rule (`JsonConfig`):
-    - key absent: on exactly when `deskew`, `points_per_second` > 0 and `imu`,
-      never an error (a config without the IMU loads as before);
-    - `true`: validated as before;
-    - `false`: the rotation-only path.
-    - The struct default stays false, so configs built in code (the unit
-      tests) keep the old path.
-  - `config/mslam.jsonc` and `deployment/config/mslam.jsonc` set no key, so
-    live runs translate. Only their comments changed.
-  - [measured] A config without the key gives the explicit-on poses bit for
-    bit. `living_room_garden` gives `0.044527819 -0.000733203 0.001518596
-    -0.003633488 0.002219126 0.487132320` (live loop and 4 threads equal), and
-    the pose graph gives 31 of 31 loops. `--deskew-translation off` still gives
-    the old `0.043684327 ...`. The TUM header says `translation`.
-  - Tests:
-    - `SlamIntegration` runs the default and checks that 1118 of 1119 scans
-      translate.
-    - The translation suite became `SlamIntegrationRotationOnlyDeskew`
-      (`mslam_rotation_only_deskew.jsonc` = `mslam.jsonc` plus `false`). It
-      keeps the old path covered: origin gate, live and 4 threads bit for bit,
-      no scan translated, and the default predicts better.
-    - `NeighborhoodLoopClosure` runs at the default 0.05 gate: 45 of 48 accepted,
-      first revisit at keyframe 366, correction 0.888 m (the 0.5 m assertion
-      stays). It is re-pinned at map `-0.280246542 0.839715010 -0.148251595
-      0.073334800 0.140536577 1.265739075`, 7.9 mm and 0.009 rad from the old
-      0.08-gate pin.
-    - 452 unit tests; integration 7.1 / 32.7 / 6.5 s.
-  - [measured] Every reference was re-measured on 2026-12-08 and put in
-    AGENTS.md, "Current references (2026-12-08, translation deskew on by
-    default)". The older figures there are marked rotation-only.
-    - All seven odometry poses equal the explicit-on poses above to the last
-      digit.
-    - The pose graph is unchanged from the explicit-on run.
-    - `bench_threads.py` at 1, 4 and 0 threads: same pose, exit 0.
-    - `dense_cloud` keeps the same counts.
-    - `neighboorhood` seams now reach at most 29.5 mm (below).
-    - Not re-measured: the x86-64 references and `register_scans` (it does
-      not deskew).
-- **Risks:**
-  - A wrong velocity shears the scan: after a reset, in mode B (finite-difference
-    velocity) and in degenerate geometry.
-    - [measured] Mode B **diverges on `full-house` and `full-house-fast`
-      with the switch OFF** (it ends 0.9 to 1.3 km from the start), so it is
-      not caused by this change.
-    - With the switch on, the 20 m/s clamp fires 262 / 248 times there and
-      the run still diverges.
-    - Mode B on `living_room_garden` is fine: first round 21.1 → 14.1 mm.
-    - See "Found while implementing" below.
-  - Velocity noise can feed back through the deskew; check v in `--trajectory`.
-  - One full reference re-measure.
-  - The lever arm is still ignored.
+- v1, at start: `slam.strategy: "localization"` with a top-level
+  `localization` block (unknown keys rejected, like `pose_graph`).
+  - `mslam --map <file.ply>` implies the strategy and overrides
+    `localization.map`.
+  - `bench_slam --strategy localization --map <file.ply>
+    [--initial-pose x,y,z,heading]`.
+- Later: a `FreezeMap` RPC that turns a running mapping session into
+  localization.
+  - With odometry it only means "stop inserting".
+  - With the pose graph the registration map is in the odom frame while the
+    trusted map is the keyframe map, so it means rebuilding the registration
+    map from the corrected keyframes.
+- Later: `LoadMap(path)` at runtime.
 
-**Step 2: hold convention** (item 3), only if the time-offset sweep or the
-simulator supports it. Not started: the sweep was not run, and the simulator's
-gyro is the instantaneous body rate, so it cannot decide this.
+### Getting the map in
 
-- [ ] Default: give the deskew `Predict`'s backward hold by passing it the
-      split sample. This needs Step 1's integer times.
-- [ ] If the gyro is shown to be instantaneous, move `Predict`, the
-      preintegrator and the deskew to a first-order hold together (an unused
-      midpoint overload exists in `ImuPreintegration.cc`). This needs:
-  - the previous sample (a pipeline member);
-  - the next sample with its true timestamp (a sync change);
-  - a replacement for `RotationIncrementMemo`, whose premise is a constant
-    rate per interval.
-  - All references move again.
+- v1: a PLY file, read at start by the program (`main.cc`, `bench_slam`, the
+  tests) and handed to the core as points. A path in the config resolves
+  against the config file's directory; a path on the command line, against
+  the working directory. Recommended sources, all in the mapping session's
+  frame:
+  - `bench_slam --strategy pose_graph --save-map map.ply` (loop-corrected);
+  - `dense_cloud -t traj.tum --voxel <m> -o dense.ply` (the densest). At load
+    the first N points per voxel in file order survive, so thin it first.
+  - `register_scans -o merged.ply`, or any external PLY in a z-up frame.
+- v1, small: `mslam --save-map <file.ply>`.
+  - On exit, after `finish()`, it writes the server's map (the `GetMap`
+    concatenation). Today `finish()` only runs with `-t` (`main.cc:229-235`).
+  - Live mapping can then feed localization without `bench_slam`.
+  - Refused with the localization strategy: the map is the input.
+- Provenance, as `comment` lines in the PLY header: strategy,
+  `map.resolution`, `max_points_per_voxel`, the preprocessor settings, the
+  recording and the config.
+  - Readers that skip unknown keywords keep working; `plyFileSize()` must
+    count the comment bytes.
+  - At load, warn on a mismatch with the config, and check that the dominant
+    floor normal is near +z.
+- Later: a map bundle, `<name>.ply` plus `<name>.json` (format version, the
+  mapping trajectory's TUM file, named poses such as `"dock"`), for named
+  start poses and global search.
 
-**Step 3: robustness.**
+### Passing the origin
 
-- [x] Scan-timing counter (t0 gap against N / points_per_second) in
-      `ImuSyncStats`, printed by `bench_slam`. Results: Step 0, time audit.
-- [ ] msensor driver: compare each packet's timestamp with the previous one +
-      0.48 ms and pad gaps with 96 misses, so that index = time still holds.
-      Low priority: the audit finds no lost packet in the seven recordings.
-- [x] `imu: false` with `deskew: true`: warn once, or use a constant-velocity
-      fallback from the last relative motion. Done: one warning at startup,
-      no fallback.
-- [x] Move the per-scan deskew info log to debug, and turn the per-scan "no IMU
-      samples" warning into a counter. Done:
-      - the counter is `Preprocessor::Stats::scans_deskew_without_imu`, with
-        one warning at the first such scan;
-      - it is printed by `bench_slam` and written in the TUM header.
-- Items 6 and 7 stay documented limitations unless an external IMU or a moving
-  start is needed.
+The hint is `[x, y, z, heading]` (m, rad) in the map frame.
+- Roll and pitch always come from the accelerometer (the map frame is z up),
+  and the alignment refines all six degrees of freedom.
+- A hint also carries a search window: `position_sigma` (m) and
+  `heading_sigma` (rad; pi or more is a full sweep). This is the role the
+  covariance of rviz's `/initialpose` plays for AMCL.
 
-## Trajectory export for offline dense reconstruction (2026-12-07)
+| # | Way | When | For | Against |
+| --- | --- | --- | --- | --- |
+| 1 | Default: the identity, i.e. start where the mapping session started | robot with a dock | nothing to give | wrong if started elsewhere; the gates then reject it |
+| 2 | Config `localization.initial_pose` (with the two sigmas) | fixed, known start | deterministic replays and tests | static |
+| 3 | `--initial-pose x,y,z,heading` on `mslam` and `bench_slam` | scripts | no config edit | |
+| 4 | gRPC `SetPose`: from `client/tools/set_pose.py`, a viewer tool (click the position, drag the heading, as rviz's 2D Pose Estimate) or a robot controller | someone knows roughly where | at runtime; the way out of `Lost` and `WaitingForPose` | proto and client work; hold still for the window |
+| 5 | Resume: the last good pose, written by the program (temp file, then rename) every few seconds and at exit, read at the next start | robot switched off where it stopped | automatic | stale if moved while off (rejected, then 4) |
+| 6 | Global search, no hint: candidates from the mapping trajectory x a heading sweep (or BBS, or FPFH + RANSAC as hdl_global_localization does), scored, refined, accepted only if unique | kidnapped robot | no operator | cost; symmetric places; needs the bundle |
 
-Export a loop-corrected trajectory, then rebuild a dense cloud from the raw
-`.pbscan` with it. A second pass reviewed the design against the code and its
-findings are folded in. Tags as in the Deskew section.
+v1 is 1 to 4.
+- `Initializing` works through an ordered list of hint candidates.
+- v1 fills the list with one hint: the command line's, else the config's,
+  else the identity. 5 and 6 later append theirs.
+- `SetPose` replaces the list at any time.
 
-**Status (2026-12-07, later the same day).**
-- Done: Part A, and Part B's baseline and its measurement of Δ.
-- `dense_cloud` reads the TUM file. With `--deskew-translation` it removes the
-  translation too, using the velocity of the trajectory's chord.
-- The continuous variant is not built (see below).
-- User docs: readme, "Trajectory export (TUM)" and "Dense point cloud from a
-  trajectory".
+The `SetPose` contract (an additive proto change):
+- `rpc SetPose(SetPoseRequest) returns (SetPoseReply)`, with
+  `SetPoseRequest { double x; double y; optional double z; double heading;
+  double position_sigma_m; double heading_sigma_rad; }`: the config's hint
+  format.
+  - Without z, the current z is used. Later: the map's floor height plus the
+    sensor height seen in the scan, as Autoware's `map_height_fitter` does.
+  - The review proposed a `PoseQuat` with roll and pitch ignored. The hint
+    format is used instead so that heading is defined in one place.
+- The reply returns at once with a `request_id`. `GetStatus` reports the
+  outcome: accepted, rejected with a reason, or ambiguous.
+- The latest request wins. It is applied between scans and does not stop
+  processing, unlike `requestReset`.
+- Errors:
+  - FAILED_PRECONDITION for another strategy;
+  - INVALID_ARGUMENT for non-finite values or a negative sigma;
+  - UNAVAILABLE with no control attached (the server starts before
+    `setControl`, `main.cc:155` against `:221`).
 
-### Why
+### Behaviour
 
-- The published map is thinned on purpose (`min_intensity`, range filter,
-  voxel filter, `max_points_per_voxel`) and `--save-map` writes that map. The
-  raw recording holds everything: 10.8M points on `living_room_garden`.
-- `bench_slam --trajectory` cannot be used for this [code]:
-  - it writes `slam.state()`, i.e. the odom frame without the pose-graph
-    corrections;
-  - its timestamp is the scan header (first point) while the state is at the
-    last point, 47.995 ms later;
-  - rotation is in Euler angles.
-  It stays as it is: `plot_imu_fusion.py` and `msim compare` read it.
-- The live viewer looks corrected only because `SlamPipeline` applies
-  `T_map_odom` on the output side and re-sends keyframe poses after each
-  optimization. No corrected per-scan trajectory exists anywhere [code].
+States: `Initializing`, `Tracking`, `Lost`, `WaitingForPose`.
 
-### Facts the design rests on
+- **At construction:** publish the frozen map once, in chunks of at most
+  65536 points (what `addScan` kept, in file order), and tell the output the
+  strategy.
+- **`Initializing`.**
+  - The `Slam` estimator is not touched.
+  - Every scan still goes through `sync_.take()`, or the 1000-sample
+    synchronizer queue overflows.
+  - Its IMU samples go to the `Localizer` (stillness check, mean specific
+    force), not to `Slam::Predict`.
+  - The window accumulates the normal `Preprocessor::process` output of
+    `init_scans` scans (default 10). Ten scans cover the Mid360's elevation
+    band; each scan sees only part of it.
+  - Motion in the window restarts it: the gyro norm, or the specific force's
+    distance from 1 g, above a threshold over contiguous samples.
+  - When the window is full: compose the prior from the hint and the window's
+    mean specific force (fact 3), align coarse to fine against the
+    `FrozenMap` over the hint's window, then gate.
+  - **Accepted:** `Slam::resetTo(T)`.
+    - It sets position and rotation and zero velocity.
+    - It keeps the biases: zero at start, the last good ones after a
+      re-initialization.
+    - It resets the preintegrator with those biases, sets
+      `previous_state_ = state_` (fact 14), and marks the gravity alignment
+      done.
+    - Then `Tracking`. The window's scans get trajectory records at the
+      accepted pose, because the sensor was still.
+  - **Rejected:** a reason code goes into the status, and the next window
+    starts, up to `init_attempts`; then `WaitingForPose`.
+- **`Tracking`:** the normal per-scan path (predict, deskew, `Slam::Update`,
+  publish), without insertion, pruning, back end or map increments. After
+  each scan, `lastFit()` below `lost_min_matched_fraction` or above
+  `lost_max_rms` for `lost_scans` consecutive scans moves to `Lost`.
+- **`Lost`:** tracking goes on; ICP from the IMU prediction may recover when
+  the scene comes back within the gate.
+  - Back to `Tracking` after `recover_scans` scans that pass gates stricter
+    than the Lost ones.
+  - After `lost_timeout_s`, to `WaitingForPose`.
+  - Never insert.
+- **`WaitingForPose`:** no registration and no prediction. Only `SetPose` or
+  Reset leaves it.
+- **Reset RPC:**
+  - The estimator (biases zeroed), the `Localizer` (back to `Initializing`
+    with the start hints), the synchronizer and the records are reset.
+  - The map is not cleared and `output_.reset()` is not called, so the map
+    epoch stays and no viewer reloads the map.
+  - Reset still leaves the loop stopped until Start, as for the other
+    strategies.
+- **`SetPose` RPC:** `Initializing` with the given hint; the window restarts.
 
-- Per scan, `T_map_scan = (poses[k] · poses_odom[k]⁻¹) · T_odom_scan`, k = the
-  keyframe the scan went into. It is the model of the published map
-  (`pose_k · mini_map_k`) [code].
-  - `Keyframe::pose_odom` is the odom pose of the scan that opened it
-    (`KeyframeBuilder.cc:273`).
-  - Keyframe 0 is the gauge at the exact identity, so seed rows resolve to the
-    identity.
-  - A keyframe not yet in the result gets `T_map_odom · pose_odom` when it is
-    inserted, so `T_map_odom · T_odom_scan` is the right fallback for the open
-    keyframe and for keyframes queued for the worker.
-  - After `finish()` synchronous and worker mode end with the same graph.
-- One row per scan, no IMU-rate rows: the per-IMU-sample states are open-loop
-  predictions overwritten at each registration (they jump by the first-round
-  correction, about 9 mm / 1.2 mrad on `living_room_garden`), and the IMU
-  samples are in the recording anyway [code].
-- The exported pose is the LiDAR frame's: the map is built from LiDAR points
-  and the driver applies no extrinsic [code, msensor]. The IMU sits a few cm
-  away (not verified). Gyro rotation does not need the lever arm; any use of
-  the accelerometer would.
-- **Translation lags rotation.** The online deskew is rotation-only (Deskew
-  item 1), so the point-to-plane fit puts the translation at about mid-scan
-  while the rotation is at t_end [computed]. The IMU factor (weight 0.003,
-  previous pose fixed) does not pull it back. The simulator figures fit:
-  16.3 / 27.3 mm mean / max position error with 0.41 mrad rotation error,
-  against v·24 ms = 15 / 30 mm at that trajectory's 0.63 m/s mean and 1.25 m/s
-  peak. If Deskew Step 1 lands, the lag goes away and the file's meaning
-  changes.
-- Scans are contiguous only in the normal case: 100 packets × 96 points,
-  48 ms, t_end = header + 47.995 ms, 5 µs to the next header [msensor]. It
-  breaks at the first row, after a Reset, at live drops, at raw-empty scans
-  (both loops skip them), at stale data or clock jumps, and at UDP packet loss
-  (the scan then spans more than 48 ms and `t_i = header + i·5 µs` is wrong
-  after the gap).
+Per processed scan the output gets exactly one `updateTransformedScan`, in
+every state, and no `updateMapIncrement` after the initial publication. In
+`Tracking` and `Lost` the pose is published per IMU sample, as now. In the
+other states it is published once per scan:
 
-### Part A: export
+| State | Pose | Transformed scan |
+| --- | --- | --- |
+| `Initializing` | the prior, constant (no prediction) | the scan at the prior, so the misalignment is visible |
+| `Tracking` | the estimate | the scan at the estimate |
+| `Lost` | the estimate, flagged | the scan at the estimate |
+| `WaitingForPose` | the last good pose (or the prior), frozen | the scan at that pose |
 
-Results stay bit-identical; only new outputs.
+The localization state travels in a new field of the pose message (`Pose3D`
+field 7, stamped by the server from the last status) and in `GetStatus`.
 
-- [x] Record per back-end scan: `{stamp_ns, T_odom_scan, keyframe_id}`.
-      Done as `SlamPipeline::scanRecords()` (`ScanRecord`, `ScanTrajectory.hh`),
-      as specified below.
-  - One helper, called where `backend_->onScan` is called (`processScan` and
-    `initScan`), in both strategies (odometry: no keyframe). Not in
-    `processSyncedScan`: `processScan` is public and the tests call it
-    directly, and seed scans and `!with_lidar` return inside it.
-  - `stamp_ns` = `registrationTimeNs(scan)` (t_end). Seed scans record the
-    identity, not `slam_.getTransform()` (the state moves during the seed
-    scans: roll and pitch from the accelerometer, IMU integration).
-  - keyframe id = `backend_->sealedKeyframes()` right after `onScan` and
-    before `sealOpenKeyframe()`, so the 10th seed scan stays in keyframe 0. No
-    `onScan` signature change.
-  - `reset()` clears the records and logs it. After a Reset there are no seed
-    scans and the first scan opens keyframe 0.
-  - Size: 144–160 B per record (`Affine3d` is 4×4 doubles), about 12 MB per
-    hour at 20.8 Hz. Unbounded, accepted.
-- [x] `PoseGraphResult::poses_odom` (one per keyframe).
-- [x] Pure `resolveTrajectory(records, result)` using the expression
-      `(poses[k] * inverseRigid(poses_odom[k])) * T` of
-      `PoseGraphBackend.cc:354-355` and `bench_slam.cc:214`, so the last row
-      equals the printed map pose bit for bit once an optimization ran (before
-      that, to rounding). Fallback as above.
-      [measured] On `living_room_garden` and `neighboorhood` the last row
-      equals the printed map pose.
-- [x] TUM writer: 8 columns (`t x y z qx qy qz qw`; evo rejects more), t =
-      t_end in seconds formatted from the integer ns, written once at the end
-      (a later loop closure changes earlier rows). `#` header lines: t_end
-      convention, `points_per_second`, strategy, config, deskew mode with the
-      translation-lag caveat, keyframe and loop counts.
-  - Refuse to export, or flag it in the header, where the stamp or the pose
-    means something else: `points_per_second` 0 (stamp falls back to the
-    header); deskew off, IMU off or no IMU sample in a scan (the pose is a
-    scan average); LiDAR off (`bench_slam` would write 10 identity seed rows,
-    live none).
-  - Done (`TumTrajectory.hh`):
-    - the header carries a stable token, `# deskew = translation |
-      rotation-only | off`, which `dense_cloud` reads;
-    - scans whose deskew found no IMU sample are counted in the header;
-    - the export is refused for `points_per_second` 0 and for LiDAR off.
-  - The reader takes the stamps as integer ns and refuses non-increasing
-    stamps.
-  - Not run through `evo`.
-- [x] `bench_slam --poses <out.tum>` (name open), written after `finish()`.
-      Fix the `--trajectory` doc comment (`bench_slam.cc:28`): it writes one
-      row per processed scan, seed scans included.
-      Done as `--tum <out.tum>`.
-      The comment needed no fix: the CSV has NO seed rows (1119 rows for 1129
-      scans on `living_room_garden`), which is what the comment says.
-- [x] `mslam` flag: after `runner.run()` returns (the main thread is the SLAM
-      thread), restore `SIG_DFL`, call `pipeline.finish()`, write. Today
-      `main.cc` never calls `finish()`, so the last keyframe, and a loop it
-      would close, are lost.
-  - Caveats: a Reset requested just before the stop is not applied; the held
-    scan is dropped; `finish()` re-sends the whole map to viewers;
-    `docker stop` gives 10 s before SIGKILL. If killed, nothing is written:
-    the recording is the source of truth and `bench_slam` reproduces it.
-  - Live runs drop scans, so the reference path is: record, then
-    `bench_slam`. In local mode there is no sensor server for
-    `remote_recorder`; use `sensor_publisher` and remote mode.
-  - Done as `mslam -t <out.tum>`. It checks the path and the configuration at
-    start.
-  - Not run end to end (no live or `playback_publisher` session with
-    `mslam -t` yet). It shares the resolve step and the writer with
-    `bench_slam --tum`.
-- [x] Tests:
-  - `resolveTrajectory` unit: a synthetic two-keyframe graph with a known
-    correction; an empty result gives the odom poses; the fallback for a
-    keyframe not in the result.
-  - `test_slam_pipeline` (synthetic scans): one row per back-end scan in both
-    strategies; odometry rows equal the recorded `T_odom_scan` (seed rows are
-    the identity); the 10th seed scan in keyframe 0 and the next scan in
-    keyframe 1; Reset clears; synchronous and worker mode give identical rows
-    after `finish()`.
-  - `NeighborhoodLoopClosure` (reuse its replay): each keyframe's opening row
-    equals `poses[k]` within 1e-9; the last row equals
-    `mapFromOdom() * getTransform()` bit for bit.
-  - `bench_slam` references unchanged.
-  - Done in `test_trajectory_export` (19 tests), `SlamPipelineRecords.*` and
-    `NeighborhoodLoopClosure.TheExportedTrajectoryMatchesTheGraph`.
-- [x] Measure the seams at keyframe boundaries on `neighboorhood`: at the
-      first scan s of each keyframe,
-      `se3Log((T_map(s−1)⁻¹ T_map(s)) · (T_odom(s−1)⁻¹ T_odom(s))⁻¹)`. Not
-      the total correction: a correction rotation difference δθ moves a point
-      at distance |p| from the map origin by δθ·|p|. Add SE(3) interpolation
-      of the correction between keyframes only if the seams show against the
-      map noise.
-      [measured] `bench_slam` prints a `seams:` line: count, then
-      min / median / max of translation and of rotation.
-      - `living_room_garden`: 74 seams, 0.35/1.16/7.30 mm, 0.11/0.61/9.77 mrad.
-      - `neighboorhood`, 0.08 gate (the test config): 409 seams, 0.08/0.09/137.2
-        mm, 0.03/0.08/8.75 mrad. The largest are at scan 3574 (about 171 s)
-        and scan 459.
-      - With translation deskew: 127.4 mm at the 0.08 gate, and only 29.5 mm at
-        the default 0.05, where the loop now closes (Deskew, acceptance).
-      - So the big seams come with the looser gate, probably from the poorer
-        loops it accepts. The cause is not investigated.
-      - Interpolation is not needed for the median seam (far below the map
-        noise). It is not built.
+### Steps
 
-### Part B: dense reconstruction
+Each step is one engineer task with its tests, reviewed before the next.
 
-- [x] Baseline first, the "mslam model": a tool (or a `bench_slam` pass)
-      reusing `ScanPlayer`, `deskewInto` and `writePlyPointCloud`. Per scan:
-      rotation-only deskew to t_end, `T_map_scan`, drop misses `(0,0,0)`
-      (they would draw a line along the trajectory) and near points, own
-      intensity and range filters. This matches what the map and the loop
-      verification saw.
-  - Match rows to scans by recomputing t_end with the integer formula of
-    `ImuScanSync.cc:32-38`, so a live export with dropped scans still matches;
-    a scan without a row is skipped. Refuse repeated or backward stamps.
-  - Done: `dense_cloud` (readme).
-    - It reads the CSV (keyed by header stamp) or the TUM file (keyed by
-      t_end). For TUM: exact match first, else the nearest unused row within
-      `--max-time-diff`, and a row serves one scan.
-    - Misses are never written, in any mode.
-    - With `--deskew-translation on` it runs the online translation path,
-      using the trajectory's chord velocity
-      `R_kᵀ (p_k − p_{k−1}) / (t_k − t_{k−1})` (exact at constant velocity).
-      Rotation only across a gap, and the gyro bias is zero.
-    - It warns when the trajectory's header names another deskew mode.
-    - The PLY is streamed, never held in memory.
-  - [measured] The pipeline is reproduced exactly: every point of the
-    `--save-map` map is within 2 µm of the dense cloud.
-  - [measured] Plane thickness (`test/plane_thickness.py`; median / p90 mm,
-    each cloud built in its trajectory's mode). Simulator `two_rooms`:
-    - ground-truth poses, translation deskew: 0.04 / 0.07;
-    - ground-truth poses, rotation only: 6.26 / 11.00;
-    - SLAM trajectory, translation: 0.20 / 0.73;
-    - SLAM trajectory, rotation only: 0.87 / 3.80.
-  - Real data:
-    - `full-house-fast`, on the 7305 patches planar in all three clouds:
-      5.37 / 7.12 translation against 6.51 / 9.26 rotation only. A translation
-      trajectory built without the offline translation gives 11.75 / 14.32
-      (the mode warning).
-    - `living_room_garden` (pose graph): 4.67 / 7.22 against 4.38 / 8.90. The
-      median patch sits at the sensor's noise.
-- [x] Measure Δ, the translation lag: make `msim compare` interpolate the
-      ground truth and sweep the time offset; on real data, the Deskew Step 0
-      signature.
-      [measured] Δ was fitted as the along-track error over the ground-truth
-      speed, with a scratch script; `msim compare` is unchanged.
-      - Rotation-only deskew: 26.3 ms (measured pattern) and 25.9 ms
-        (rosette).
-      - With the translation deskew: 0.0 and 0.2 ms.
-- [ ] Continuous variant, only once Δ is known:
-  - **Not built, and not needed now** [measured, judgment]:
-    - with the translation deskew Δ is about 0;
-    - ground-truth poses give 0.04 mm thick walls through the current
-      per-scan model, against 0.20 mm with the SLAM's own poses.
-    - So the remaining error is in the poses, not in the deskew model.
-    - Build it only if a recording shows otherwise. The plane-thickness test
-      of opposite-direction passes is what would show it.
-  - rotation from the gyro between the scan poses, closed on both ends (the
-    residual spread in the tangent space), with one hold convention chosen
-    explicitly (Deskew item 3). Linear rotation interpolation is not enough:
-    a 1 rad/s rate change within a scan gives α·T²/8 ≈ 6 mrad, 6 cm at 10 m
-    [computed];
-  - translation interpolated linearly with knots at t_end − Δ (needs rows
-    k−1, k, k+1); no accelerometer double integration (a·T²/8 = 0.3 mm at
-    1 m/s²);
-  - gap rule: where scans are not contiguous (see above), fall back to the
-    baseline for that scan;
-  - keep it only if it beats the baseline on msim ground truth and on the
-    plane thickness of opposite-direction passes.
-- Expected quality [judgment]: about 2 cm indoors (Mid360 range noise; loop
-  verification RMS 7–29 mm on `living_room_garden`), worse outdoors (54–74 mm
-  RMS on the `neighboorhood` return). The translation lag alone (15–30 mm at
-  walking speed) takes most of the 0.05 m of REQ-007 and REQ-009 until Deskew
-  Step 1 or the continuous variant removes it.
-  [measured] With Step 1 on:
-  - the simulator's position error is 2.3 mm mean (measured pattern), and
-    the lag is gone;
-  - the `neighboorhood` return verifies at 21.9–49.4 mm RMS, so it closes at
-    the default 0.05 m gate;
-  - real walls are 4.7–5.4 mm thick at the median (`living_room_garden`,
-    `full-house-fast`).
-  These are not checked against REQ-007 / REQ-009 themselves.
+- [ ] **Step 0a, feasibility probe.**
+  - Add `register_scans --first-scans N` for `.pbscan` inputs. It drops the
+    (0,0,0) misses, which `readPbscanPointCloud` keeps today
+    (`PointCloudIO.cc:307`), and applies `min_distance_to_center`.
+  - Measure the basin of the first scans of `living_room_garden` against its
+    own pose-graph map: gates 0.3 / 0.5 / 1.0 m, map resolutions 0.1 / 0.25 /
+    0.5 m, hint errors from 0.1 to 2 m and from 5 to 180 deg.
+  - Find which recordings overlap (`living_room_garden`, `living-room-v2`,
+    `full-house` and `full-house-fast` look like one house).
+  - This only sizes the coarse stage. The numbers are optimistic: the first
+    10 scans are keyframe 0 of that map, and they come from
+    `ScanSequenceRegistration`'s settings, not the aligner's.
+- [ ] **Step 1, configuration and switch points.**
+  - `SlamStrategy::Localization`, and `LocalizationParameters` in
+    `IConfig.hh`:
+    - `map`, `initial_pose` (4 numbers), `initial_position_sigma`,
+      `initial_heading_sigma`;
+    - `init_scans`, `init_attempts`, the init gates and the stillness
+      thresholds;
+    - `lost_*`, `recover_*` and `lost_timeout_s`.
 
-### Stale documentation found
+    The defaults are placeholders until Step 0b.
+  - `parseLocalization`, with `rejectUnknownKeys`.
+  - `validateLocalization(config)`, run after the command-line overrides as
+    `validateDeskewTranslation` is (`JsonConfig.cc:142`, `bench_slam.cc:487`):
+    a map is required, and `imu` and `lidar` must be on.
+  - Every switch point of fact 12. The server is told the strategy at pipeline
+    construction, for every strategy.
+  - `mslam` moves to `getopt_long` (`--map`, `--initial-pose`, `--save-map`).
+  - `bench_slam --strategy localization --map --initial-pose`.
+  - Tests in `test_json_config`.
+- [ ] **Step 2, the frozen map.**
+  - A `FrozenMap`, built from points in the core:
+    - the fine `VoxelHashMap` (the config's resolution, points per voxel and
+      search radius), filled in file order;
+    - the published chunks: what `addScan` kept, at most 65536 points each,
+      as `shared_ptr<const PointCloud>`. The raw cloud is then freed.
+    - statistics: points read and kept, voxels, bounding box, and the memory
+      of the pool, the hash table, the chunks and later the normal caches;
+    - an empty map is refused.
+  - `VoxelHashMap::freeze()`: after it, `addScan`, `prune`, `clear` and
+    `setNumAdjacentVoxelSearch` throw, so "never written" is enforced. The
+    review proposed a read-only decorator instead; that would add a virtual
+    hop to every neighbour query.
+  - `std::optional<std::uint64_t> IMap::contentVersion() const`.
+    - The default, `nullopt`, means unknown, which is today's behaviour, so
+      the test doubles `StaticMap` and `TestMap` need no change.
+    - `VoxelHashMap` takes a value from one process-wide atomic counter at
+      construction and on every change: an `addScan` that inserted, a `prune`
+      that erased, `clear`, `setNumAdjacentVoxelSearch`. The rebuild of the
+      point copy is not a change.
+  - `NullSlamOutput` overrides the shared `updateMapIncrement` overload as a
+    no-op; today it copies (`SlamOutput.hh:42`).
+  - PLY provenance comments: the writer, `plyFileSize`, the reader's warnings.
+  - Tests: PLY round trip, chunk sizes, `freeze()` throws, the version changes
+    exactly on changes.
+- [ ] **Step 3, `Slam::resetTo(T)`.** Not `setPose`, which is a free function
+  in `Transform.hh:28-30`. It does what Behaviour describes.
+  - A helper composes a rotation from heading and specific force (fact 3). It
+    refuses a pose whose x axis is within about 5 deg of vertical.
+  - Tests in `test_slam`:
+    - `R^T e_z = g` and `heading(R) = h` at several tilts and headings, 90 deg
+      included;
+    - the next IMU sample does not overwrite roll and pitch;
+    - the first IMU factor after `resetTo` starts at the reset state.
+- [ ] **Step 4a, the fresh fit, extracted.**
+  - Move the fit measurement out of `ScanSequenceRegistration::add` into
+    `RegistrationFit measureFit(IcpWorkspace &, const IMap &, const
+    PointCloud &, const Eigen::Affine3d &)`.
+  - It is a pure move: the same objects, the same call order, the same
+    in-order RMS loop.
+  - Accepted when the `register_scans` references (b and c on
+    `test/data/registration`) and the pose-graph references are unchanged,
+    compared with a binary built before the change with the same toolchain.
+- [ ] **Step 4b, `InitialAligner`.** Pure: fine and coarse maps in, prior and
+  window out.
+  - The coarse map holds centroid-thinned frozen points at
+    `init_coarse_resolution`, with its own search radius `ceil(gate /
+    resolution)`.
+  - The fine map's radius is never changed. At a radius of 8, a query with
+    nothing near probes (2*8+1)^3 = 4913 voxels, and a radius change would
+    invalidate the normal cache.
+  - The window is thinned per stage with VoxelGrid centroids.
+  - Candidates: a heading sweep from `heading_sigma` and position offsets
+    from `position_sigma`. Score every candidate cheaply, run ICP on the best
+    k, and keep the scores.
+  - Acceptance, on the fresh fit:
+    - a minimum absolute number of matches, a matched fraction and an RMS;
+    - uniqueness: the best candidate must beat, by a margin, the best one
+      that converged more than `d_sep` / `theta_sep` away;
+    - degeneracy: the smallest eigenvalues of the 6x6 point-to-plane
+      information `sum [n; q x n][n; q x n]^T` at the final pose. This is
+      also a first confidence figure for MSLAM-REQ-007.1.
+  - It returns pose, fit, ambiguity, degeneracy and a reason code.
+  - A time budget, measured on the Pi 5: target 1 s or less.
+  - Synthetic tests:
+    - the basin, and rejection outside it;
+    - a square room, whose 90 deg symmetry inside the sweep must come out
+      ambiguous;
+    - a tilted sensor at a 90 deg heading.
+- [ ] **Step 4c, the `Localizer` state machine.** Pure, tested with a fake
+  aligner.
+  - It covers:
+    - the states and their transitions;
+    - the hint candidates, the attempts and the stillness check;
+    - the Lost hysteresis and timeout;
+    - Reset, and `SetPose` (latest wins);
+    - the outputs of the table above.
+  - It adds `lastScanTracked()`, answered after the scan is processed.
+    `seeding()` is queried before a scan is processed (`bench_slam.cc:540`), so
+    it cannot say whether the last init scan got a pose.
+- [ ] **Step 0b, the real basin and gates.**
+  - Measured with the aligner on the cross-session pairs of Step 0a, and in
+    the simulator on a second scripted `two_rooms` trajectory that starts
+    elsewhere after a still period (also used in Step 8).
+  - What it measures:
+    - the success rate per hint error;
+    - the gate table (init and Lost) and its false-accept rate;
+    - the coarse resolution and the sweep defaults;
+    - the time per alignment.
+  - Also try a robust loss against changed scenes, for localization only and
+    off by default. moptim has Huber, Cauchy and Geman-McClure
+    (`LossFunction.hh`, used by `ChunkedCost`).
+  - The defaults of Step 1 are set from these results.
+- [ ] **Step 4d, pipeline integration.**
+  - The early dispatch, and the map published at construction.
+  - The output contract above: one transformed scan per processed scan.
+  - Records:
+    - the accepted window's rows are written at acceptance;
+    - rejected and waiting scans get no rows;
+    - Lost rows are kept.
+  - The TUM header says "frame = map (localized against <file>, frozen)" and
+    carries the map path and a content hash.
+  - A `bench_slam` `localization:` line:
+    - the attempts, and the scan the alignment was accepted at;
+    - tracked and Lost scans, with the longest Lost run;
+    - the fit ranges, map points and voxels, and the time per alignment.
+  - An exemption from MSLAM-REQ-005, in the docs, for the states other than
+    `Tracking`: a synchronous alignment drops scans live.
+  - The sensor must stay still until the first tracked scan. Motion, or a gap
+    in the IMU stream, before it discards the acceptance. After about 5 s of
+    stall the `SensorInput` IMU queue starts dropping samples
+    (`SensorInput.hh:29`).
+- [ ] **Step 4e, test harness and integration suite.**
+  - `CountingOutput` counts transformed scans: one per processed scan in every
+    strategy, so odometry and the pose graph keep working.
+  - Suite `SlamLocalization` (one CTest entry): map `living_room_garden` with
+    `mslam_pose_graph.jsonc` inside the test (no binary map checked in),
+    freeze it, and localize the same recording from the identity.
+  - It checks the plumbing, not accuracy, because the init window is the
+    map's own keyframe 0. It checks:
+    - no Lost scan;
+    - the per-scan deviation from the mapping run's rows stays below the
+      mapping trajectory's own seams (max 9.9 mm and 11.0 mrad);
+    - `contentVersion()` unchanged;
+    - 1 and 4 threads equal bit for bit, and the live loop equal to the
+      synchronous replay.
+  - A hint perturbed inside the basin converges to within [to measure] mm of
+    the unperturbed run. A hint far outside ends in `WaitingForPose`.
+  - Cross-session pairs from Step 0b, if any exist (for example the
+    `full-house` map with `full-house-fast` localized).
+- [ ] **Step 5, control and status (C++).**
+  - `ISlamControl::requestSetPose`: latest wins, applied between scans, no
+    stop.
+  - The proto changes:
+    - `SetPose`;
+    - `SLAM_STRATEGY_LOCALIZATION = 2`;
+    - the pose's state field;
+    - in `SlamStatus`: the state, the reason of the last rejection, the request
+      id it answers, the last fit, the init confidence, map points, and Lost
+      scans.
+  - `ISlamOutput::updateLocalizationStatus()`, a no-op by default.
+  - The error codes above.
+  - `test_slam_server` cases over the wire.
+- [ ] **Step 6, clients (Python).**
+  - Regenerate only `slam_pb2*`.
+  - `client/tools/set_pose.py`.
+  - The state next to the viewer's LEDs.
+  - Then the viser tool: click the position, drag the heading, with the scan
+    drawn at the prior as feedback.
+  - Tests in `client/tests`. The viewer already treats an unknown strategy
+    value as the `StreamMap` path (`keyframe_stream.py`, `sensor_status.py`).
+- [ ] **Step 7, normals across scans.**
+  - `IcpWorkspace::begin` keeps the normal cache when the map pointer and
+    `contentVersion()` are equal and not `nullopt`.
+  - A size cap clears it in `begin()`; that stays neutral.
+  - Bitwise neutral in every strategy (fact 7).
+  - Measure the normals time and the cache memory on `living_room_garden`.
+- [ ] **Step 8, ground truth and references.**
+  - Simulator, on the macOS host:
+    - a `two_rooms` map built from the ground truth (`--gt-log`, then TUM,
+      then `dense_cloud`);
+    - the second trajectory of Step 0b, localized with the true start pose
+      and with perturbed ones;
+    - the error measured with `msim compare`. This is the only accuracy check
+      against truth.
+  - The odometry and pose-graph `bench_slam` poses and the `register_scans`
+    references are unchanged to the last digit.
+  - `ctest --preset gcc` and every integration suite pass.
+- [ ] **Step 9, docs.**
+  - readme: the strategy table, and a Localization section (making a map, the
+    origin, the command line, the states, the REQ-005 exemption, the `GetMap`
+    limit, the limits).
+  - `docs/arch.md`: the frames, and the rule that the frozen map is never
+    written.
+  - `AGENTS.md` references and `client/README.md`.
+  - A localization requirement in `requirements.md`, worded with the owner.
 
-- [x] AGENTS.md says `main.cc` requests a scan queue of 1; `main.cc:32` has 5
-  (`SensorInput` itself keeps 1).
-  - AGENTS.md and `docs/arch.md` now say 5.
-  - Still open for the owner: the value or the comment. The comment above
-    `k_remote_scan_queue` argues for 1 (a deeper queue is discarded on
-    arrival), but the value became 5 in 8a27792 with no reason given.
-- [x] `bench_slam.cc:28` says "one row per registered scan" (see Part A).
-  It is right: seed scans have no row.
-- [x] The `rooms` references in AGENTS.md: the recordings section now lists
-  the seven recordings, and marks `rooms` as removed in 1c0b5d0 (its
-  figures are history).
+### Acceptance
 
-### Found while implementing (2026-12-07)
+- Odometry, pose-graph and `register_scans` results unchanged to the last
+  digit.
+- In localization the map is never written: `contentVersion()` is the same
+  from load to the end, and `freeze()` throws on any write.
+- `living_room_garden` self-localization: no Lost scan, and the per-scan
+  deviation from the mapping trajectory stays within its seams.
+- Over the Step 0b grid of perturbed hints, every accepted initialization lies
+  within d / theta of the reference. A symmetry inside the sweep window is
+  rejected as ambiguous; symmetries outside it are a documented limit.
+- Bit-identical at 1, 4 and 0 threads, and live = synchronous.
+- Simulator error within a bound set by the first measurement.
+- Time per scan no more than odometry's on the same recording, and lower once
+  Step 7 lands. Without the normal cache it only saves `map_insert`: 13.8 of
+  1759 ms.
 
-- **Mode B (`imu_fusion: dead_reckoning`) diverges** on `full-house` and
-  `full-house-fast`: they end 0.9 to 1.3 km from the start with the
-  translation deskew off. With it on, the speed clamp fires about 250 times
-  and the run still diverges. On `living_room_garden` mode B is fine. Also
-  noted in AGENTS.md (IMU fusion mode).
-  - Not investigated. A likely suspect [judgment]: its finite-difference
-    velocity after a poor registration.
-  - Mode B is not gated anywhere.
-- **Seams of up to 137 mm** on `neighboorhood` with the test's 0.08 gate
-  (scan 3574, about 171 s; scan 459). See Part A. The cause is not
-  investigated.
-  - With the default since 2026-12-08 (translation deskew, 0.05 gate) the
-    largest of the 410 seams is 29.5 mm (median 0.10 mm). Where it is now was
-    not looked at.
-- Offline, `dense_cloud` translates the first scan after the seeds (and after
-  a reset or a LiDAR-only scan) by the chord. The online run deskewed that
-  scan by rotation only, so its pose is half a scan off for that one scan.
-  A TUM row carries no per-scan mode, so this is accepted.
-- The offline gyro bias is zero. The online estimate's run means are 3.7,
-  4.7 and 5.8 mrad/s on `living_room_garden`, `full-house-fast` and
-  `neighboorhood`. That is 0.2–0.3 mrad over a scan.
-- `kMaxDeskewSpeed` (20 m/s) is an arbitrary bound. It never fired in mode A
-  on any recording.
-- The `neighboorhood` odometry pose (no loop closure) moves 1.6 m between
-  off and on over the 214 m walk. There is no ground truth, so neither run
-  is known to be better.
+### Limits and open questions
+
+- The map frame must be z up for the IMU factor. mslam's maps are, when the
+  mapping session started level (the "Tilted start" open issue); an external
+  map may need a transform first.
+- Changed scenes (moved furniture, people): there is no robust loss today, and
+  only the gate rejects outliers. Step 0b measures one.
+- Unmapped areas end in `Lost`, then `WaitingForPose` (option C later).
+- The sensor must be still for the init window (about 0.5 s) and until the
+  first tracked scan, as mapping's seeding assumes.
+- The hint's z: the viewer cannot give one, so it takes the current z.
+- Large maps:
+  - memory: voxels x N x 16 B, plus the hash table, the chunks and the normal
+    caches;
+  - load time;
+  - `GetMap` fails above 64 MiB;
+  - the Pi 5 is unmeasured.
+- Self-similar places (square rooms, corridors, a window that sees mostly
+  floor and ceiling) are rejected as ambiguous or degenerate only inside the
+  sweep.
+- Preprocessing should match the mapping session's (`min_intensity`, voxel,
+  range): the map's points went through it, and the PLY comments make a
+  mismatch visible.
+- Out of scope: extending a map in a later session (multi-session mapping).
+
+### Found during the review (not fixed)
+
+- Start, Stop and Reset return OK silently when no control is attached
+  (`SlamServer.cc:660-684`), and the server starts before `setControl`.
+- `ResetImuPreintegration()` resets the preintegrator with
+  `previous_state_`'s biases, which `ResetPose()` never clears
+  (`Slam.cc:92-105`). After a Reset, the first window integrates with stale
+  biases.
+- `initScan` rebuilds the map's full point copy on every seed scan, only to
+  log its size (`SlamPipeline.cc:220`).

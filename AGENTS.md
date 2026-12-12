@@ -1,6 +1,6 @@
 # mslam
 
-C++20 LiDAR/IMU SLAM (Eigen, jsoncpp, gRPC). Entrypoint `src/main.cc`; libs in `src/{slam,map,config}`; proto in `grpc/slam.proto`; architecture notes in `docs/arch.md`.
+C++20 LiDAR/IMU SLAM (Eigen, jsoncpp, gRPC). Entrypoint `src/main.cc`; libs in `src/{slam,map,config}`; proto in `grpc/slam.proto`; architecture notes in `docs/arch.md`; an onboarding manual (theory and code walk-through, figures copied from this file on 2026-12-11, not kept in step with it) in `docs/study_manual.md`.
 
 Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publishes to an `ISlamOutput`) <- `SlamRunner` (live loop over `SensorInput`, `ISlamControl`). `SlamServer` is the gRPC `ISlamOutput`; `src/main.cc` wires them and owns the signal handlers.
 

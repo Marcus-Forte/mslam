@@ -667,7 +667,8 @@ Each step is one engineer task with its tests, reviewed before the next.
       binaries (poses and statistics lines, timings aside); the pose-graph
       `--save-map` file has the same 90311 points byte for byte after its
       header, which gains 648 bytes of comments.
-- [ ] **Step 3, `Slam::resetTo(T)` and `Slam::changeFrame(T)`.** Not
+- [x] **Step 3, `Slam::resetTo(T)` and `Slam::changeFrame(T)`** (done
+  2026-12-13). Not
   `setPose`, which is a free function in `Transform.hh:28-30`. `resetTo` does
   what Behaviour describes.
   - `changeFrame(T_new_old)` (added 2026-12-13, for the runtime switch with
@@ -684,6 +685,58 @@ Each step is one engineer task with its tests, reviewed before the next.
     - the first IMU factor after `resetTo` starts at the reset state;
     - after `changeFrame` with a yaw and translation, the same IMU samples
       predict the transformed trajectory.
+  - Result (2026-12-13, dev container, aarch64, GCC 16):
+    - Built as written. `ImuMath`: `headingOf(R)` and
+      `rotationFromHeadingAndGravity(heading, f)` (exact to 1e-12 at every tilt
+      tried, 90 deg heading and 20/20 deg tilt included, where the naive Euler
+      composition is more than 10 deg off; refused for a non-finite or zero
+      (norm below 1e-3) force and when `hypot(f_y, f_z) < sin(5 deg) |f|`, i.e.
+      the x axis within 5 deg of vertical; 84.9 deg of elevation is accepted).
+    - `Slam::resetTo(T, timestamp_ns = nullopt)`: pose through `setPose`,
+      zero velocity, the state's own biases kept, the preintegrator reset with
+      them, `previous_state_ = state_` with `has_previous_state_` on, gravity
+      alignment marked done. **Time semantics:** `T` holds at `timestamp_ns`,
+      which becomes the IMU clock. `Slam::Predict` then integrates
+      `[timestamp_ns, first sample]` and every later interval once, and the
+      next `Update` relates the reset state to the scan with exactly those
+      samples (the localizer passes the stamp of the last sample or split
+      sample it consumed, i.e. the init window's last `t_end`). Without the
+      timestamp the clock is cleared as at seeding and the first sample only
+      seeds it (at most one IMU period skipped). The timestamp parameter is the
+      one addition to the brief: the pipeline feeds the window's samples to the
+      localizer, not to `Slam`, so `Slam` cannot know the time otherwise.
+    - Biases: `resetTo` takes `state_`'s, which is what `Update` carries on the
+      IMU and dead-reckoning paths. A LiDAR-only `Update` leaves zeros in
+      `state_` (`toSlamState`), so a re-initialization after one starts from
+      zero biases; the stale `previous_state_` biases of `ResetPose()` are not
+      used (test `FollowsTheStatesBiasesNotAStalePreviousState`). Step 4d may
+      want to pass the last good biases explicitly.
+    - `Slam::changeFrame(T_new_old)`: world-frame members audited. Handled:
+      `state_` and `previous_state_` (position `T p`, rotation `R_T R` through
+      the Euler conversion, velocity `R_T v`). `previous_state_` matters in
+      dead-reckoning mode, which differences poses against it to get the
+      velocity, and in the IMU path, where it is the factor's fixed pose and
+      the prior of velocity and biases (tested for both). Left alone: biases,
+      preintegrator deltas, IMU clock (body frame); statistics, first-round
+      increment and last fit (norms and counts). Nothing in the registrations
+      survives an `Update` in the world frame: `IcpWorkspace` rebuilds its
+      source cloud from the scan and the state, the constraints and normals
+      each round (the `NormalEstimator` is reset in every `Align`), and the
+      kept `Solver`s are refreshed with `setData`/`setModel` and the previous
+      state each scan. The registration map is the caller's: `Slam` has no
+      setter, so the pipeline has to give the next `Update` a map in the new
+      frame (Step 5/6). A tilt in `T_new_old` above 1 deg is logged as a
+      warning and applied.
+    - Added: `Slam::preintegrator()` (const accessor, for the tests).
+    - Checked: 25 new tests (14 in `test_imu_math`, 11 in `test_slam`);
+      `ctest --preset gcc` 551 tests, 25 s; `ctest --preset
+      gcc-integration` 3 suites, 46.5 s. The odometry and pose-graph
+      `bench_slam` runs and `register_scans` equal the baseline binaries
+      (poses and statistics lines, timings aside). Mutation checks: with
+      `has_previous_state_` left off, `TheFirstImuFactorStartsAtTheResetState`
+      fails (0.5 m against 0.125 m) and `DeadReckoningVelocityIsRelativeToTheResetState`
+      too; without the `previous_state_` transform `ThePreviousStateIsMovedToo`
+      fails.
 - [ ] **Step 4a, the fresh fit, extracted.**
   - Move the fit measurement out of `ScanSequenceRegistration::add` into
     `RegistrationFit measureFit(IcpWorkspace &, const IMap &, const

@@ -134,4 +134,26 @@ void IcpWorkspace::attachObserver(
   optimizer.setObserver(&*observer_);
 }
 
+RegistrationFit measureFit(IcpWorkspace &workspace, const IMap &map,
+                           const PointCloud &cloud,
+                           const Eigen::Affine3d &pose) {
+  workspace.begin(map, cloud, pose);
+  RegistrationFit fit;
+  fit.points = cloud.size();
+  fit.matched = workspace.findPlaneConstraints(map);
+  double sum_squares = 0.0;
+  const auto inputs = workspace.planeInputs();
+  const auto offsets = workspace.planeOffsets();
+  for (std::size_t i = 0; i < fit.matched; ++i) {
+    const double residual =
+        offsets[i] - inputs[i].tail<3>().dot(inputs[i].head<3>());
+    sum_squares += residual * residual;
+  }
+  if (fit.matched > 0) {
+    fit.valid = true;
+    fit.rms_m = std::sqrt(sum_squares / static_cast<double>(fit.matched));
+  }
+  return fit;
+}
+
 } // namespace mslam

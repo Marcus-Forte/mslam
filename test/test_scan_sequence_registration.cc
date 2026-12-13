@@ -1,11 +1,14 @@
 #include "SyntheticScene.hh"
 
+#include "mslam/map/VoxelHashMap.hh"
+#include "mslam/slam/CorrespondenceFinder.hh"
 #include "mslam/slam/ScanSequenceRegistration.hh"
 #include "mslam/slam/Transform.hh"
 
 #include <gtest/gtest.h>
 #include <spdlog/spdlog.h>
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -230,3 +233,64 @@ TEST(ScanSequenceRegistration, SearchRadiusFollowsTheCorrespondenceGate) {
 }
 
 } // namespace
+
+// measureFit is the fit ScanSequenceRegistration::add reports, moved out. The
+// same cloud, map content, search radius and pose give the same numbers to the
+// last digit.
+TEST(MeasureFit, EqualsTheFitOfScanSequenceRegistrationAdd) {
+  const mslam::ScanSequenceParameters parameters;
+  mslam::ScanSequenceRegistration sequence(parameters, silentLogger());
+  const auto first_cloud = reference();
+  const auto second_cloud =
+      seenFrom(sampling(2), makePose(0.05, -0.03, 0.02, 0.01, -0.02, 0.03));
+  const auto first = sequence.add(first_cloud);
+  const auto second = sequence.add(second_cloud);
+  ASSERT_TRUE(second.registered);
+  ASSERT_GT(second.matched_points, 0U);
+
+  // The map as it was for the second alignment: the thinned first cloud.
+  mslam::VoxelFilter filter;
+  mslam::PointCloud first_thinned;
+  mslam::PointCloud second_thinned;
+  filter.apply(first_cloud, -1.0F, parameters.voxel_size,
+               mslam::DownsampleFilter::VoxelGrid, 0.0F, first_thinned);
+  filter.apply(second_cloud, -1.0F, parameters.voxel_size,
+               mslam::DownsampleFilter::VoxelGrid, 0.0F, second_thinned);
+  mslam::transformCloud(mslam::toAffine(first.pose), first_thinned);
+  mslam::VoxelHashMap map(parameters.map_resolution,
+                          parameters.max_points_per_voxel);
+  map.setNumAdjacentVoxelSearch(sequence.searchRadiusVoxels());
+  map.addScan(first_thinned);
+
+  mslam::IcpWorkspace workspace(
+      parameters.icp, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  const auto fit = mslam::measureFit(workspace, map, second_thinned,
+                                     mslam::toAffine(second.pose));
+
+  EXPECT_TRUE(fit.valid);
+  EXPECT_EQ(fit.points, second.used_points);
+  EXPECT_EQ(fit.points, second_thinned.size());
+  EXPECT_EQ(fit.matched, second.matched_points);
+  EXPECT_EQ(fit.rms_m, second.rms_m);
+  EXPECT_GT(fit.rms_m, 0.0);
+}
+
+TEST(MeasureFit, NoCorrespondenceIsAnInvalidFitWithZeroRms) {
+  mslam::VoxelHashMap map(0.1F, 8);
+  map.addScan(sampling(1));
+  mslam::PointCloud far_away = sampling(2);
+  mslam::transformCloud(
+      Eigen::Affine3d(Eigen::Translation3d(100.0, 100.0, 100.0)), far_away);
+
+  mslam::IcpWorkspace workspace(
+      mslam::IcpParameters{30, 5, 0.3F}, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  const auto fit =
+      mslam::measureFit(workspace, map, far_away, Eigen::Affine3d::Identity());
+  EXPECT_FALSE(fit.valid);
+  EXPECT_EQ(fit.matched, 0U);
+  EXPECT_EQ(fit.points, far_away.size());
+  EXPECT_EQ(fit.rms_m, 0.0);
+  EXPECT_EQ(fit.matchedFraction(), 0.0);
+}

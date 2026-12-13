@@ -74,20 +74,10 @@ ScanSequenceRegistration::add(const PointCloud &cloud,
     step.first_round = registration_.lastFirstRound();
 
     // Fit of the result, measured against the map as it was for the alignment.
-    fit_.begin(map_, thinned_, toAffine(step.pose));
-    step.matched_points = fit_.findPlaneConstraints(map_);
-    double sum_squares = 0.0;
-    const auto inputs = fit_.planeInputs();
-    const auto offsets = fit_.planeOffsets();
-    for (std::size_t i = 0; i < step.matched_points; ++i) {
-      const double residual =
-          offsets[i] - inputs[i].tail<3>().dot(inputs[i].head<3>());
-      sum_squares += residual * residual;
-    }
-    if (step.matched_points > 0) {
-      step.rms_m =
-          std::sqrt(sum_squares / static_cast<double>(step.matched_points));
-    }
+    const RegistrationFit fit =
+        measureFit(fit_, map_, thinned_, toAffine(step.pose));
+    step.matched_points = fit.matched;
+    step.rms_m = fit.rms_m;
   } else {
     step.pose = step.prior;
   }

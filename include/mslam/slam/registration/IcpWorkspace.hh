@@ -187,4 +187,30 @@ private:
   RegistrationTimings timings_;
 };
 
+/// The fresh fit of @p pose: the fit that `ScanSequenceRegistration` reports
+/// (`SequenceStep::matched_points`, `rms_m`) and `LoopCloser` gates on.
+///
+/// @p cloud is moved by @p pose, a new correspondence search runs against
+/// @p map in @p workspace (distance gate and search of the workspace's
+/// `IcpParameters`), and the RMS of the point-to-plane residuals of the
+/// resulting constraints is taken at that pose, in constraint order. `points`
+/// is @p cloud's size, `matched` the number of constraints; `valid` is true
+/// when there is at least one (as in IcpWorkspace::fitAfter), and then
+/// `rms_m` is the RMS; with none, `rms_m` is 0.
+///
+/// It is not `Slam::lastFit()` / IcpWorkspace::fitAfter, which re-evaluates the
+/// constraints of the last registration round at the final pose (no new
+/// search, a little optimistic, over the preprocessed scan) and whose
+/// thresholds do not transfer: this one searches afresh, over whatever cloud
+/// and map the caller passes (for `ScanSequenceRegistration`, the centroid
+/// thinned cloud against its private map, whose search radius is
+/// `ceil(gate / resolution)`). The localization aligner gates on this one.
+///
+/// @p workspace is used as scratch (begin() is called on it, which resets its
+/// normal cache for @p map) and should be a second workspace, not the one an
+/// alignment is running in. @p cloud must outlive the call.
+RegistrationFit measureFit(IcpWorkspace &workspace, const IMap &map,
+                           const PointCloud &cloud,
+                           const Eigen::Affine3d &pose);
+
 } // namespace mslam

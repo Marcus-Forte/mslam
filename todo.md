@@ -737,7 +737,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       fails (0.5 m against 0.125 m) and `DeadReckoningVelocityIsRelativeToTheResetState`
       too; without the `previous_state_` transform `ThePreviousStateIsMovedToo`
       fails.
-- [ ] **Step 4a, the fresh fit, extracted.**
+- [x] **Step 4a, the fresh fit, extracted.**
   - Move the fit measurement out of `ScanSequenceRegistration::add` into
     `RegistrationFit measureFit(IcpWorkspace &, const IMap &, const
     PointCloud &, const Eigen::Affine3d &)`.
@@ -746,6 +746,26 @@ Each step is one engineer task with its tests, reviewed before the next.
   - Accepted when the `register_scans` references (b and c on
     `test/data/registration`) and the pose-graph references are unchanged,
     compared with a binary built before the change with the same toolchain.
+  - Result (2026-12-13). `measureFit(IcpWorkspace &, const IMap &, const
+    PointCloud &, const Eigen::Affine3d &)` is declared next to
+    `RegistrationFit` (`IcpWorkspace.hh`, with the contrast to
+    `fitAfter` / `Slam::lastFit()`, fact 6) and defined in `IcpWorkspace.cc`:
+    `begin`, `findPlaneConstraints`, the same in-order RMS loop; `points` is the
+    cloud's size, `valid` is `matched > 0` (as in `fitAfter`), RMS 0 with none.
+    `ScanSequenceRegistration::add` calls it on its second workspace and copies
+    `matched` / `rms_m` into `SequenceStep`, whose fields are unchanged
+    (`LoopCloser`, `register_scans` read them as before). Tests
+    `MeasureFit.*` (`test_scan_sequence_registration`): equals the step's
+    `matched_points` / `rms_m` with `EXPECT_EQ` on an independently built map,
+    and the no-correspondence case. Against the pre-change binaries
+    (`build/baseline/`, same toolchain): `bench_slam` on `living_room_garden`
+    with `mslam.jsonc` and `mslam_pose_graph.jsonc`, `bench_slam` on
+    `neighboorhood` with `mslam_neighborhood.jsonc`, and `register_scans` on
+    `test/data/registration` give identical poses (odom and map), `registration:`
+    first round and final RMS / matched, `loops:` ranges, `map:` and
+    `pose_graph:` counters, and identical `register_scans` lines (matched, rms,
+    first_round, pose); only timings differ. `ctest --preset gcc` 553 tests and
+    `ctest --preset gcc-integration` 3 suites pass.
 - [ ] **Step 4b, `InitialAligner`.** Pure: fine and coarse maps in, prior and
   window out.
   - The coarse map holds centroid-thinned frozen points at

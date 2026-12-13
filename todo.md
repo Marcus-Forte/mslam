@@ -19,6 +19,29 @@ important issues in the first draft; its findings are folded in below. Tags:
 **Status (2026-12-08).** Plan, reviewed. Nothing implemented or measured.
 The owner has not decided the design yet; "recommended" marks the proposal.
 
+**Update (2026-12-13).** The owner started the work (Steps 0a, 1, 2, 3 and
+4a first, on the `localization` branch, then a stop before 4b) and added a
+requirement: **the mode is mutable at runtime.** A `SetMode` gRPC call,
+exposed in the Python client, switches mapping ⇄ localization while running,
+and a config that starts in localization may switch to mapping. The owner's
+choices:
+- **mapping → localization** freezes the map built so far, i.e. what the
+  session published: the loop-corrected keyframe map with `pose_graph`, every
+  published increment with `odometry` (not the pruned registration map).
+  Tracking goes on from the current map-frame pose, without an init window.
+  Refused when the map is empty.
+- **localization → mapping** extends the frozen map: it is unfrozen and
+  mapping goes on into it from the current pose, in the same map frame, with
+  `slam.strategy` from the config. With `pose_graph` the keyframes start at the
+  switch and the loaded map is a fixed background (no loop closure against
+  it).
+
+So localization is a **mode** beside the strategy, not a third strategy value:
+`slam.strategy` (`odometry` | `pose_graph`) stays the mapping strategy and a
+new `slam.mode` (`mapping` | `localization`, default `mapping`) is the start
+mode. The sections below are amended accordingly; see "Switching modes at
+runtime".
+
 ### Terms
 
 - **Mapping session**: the run that made the map, for example
@@ -151,8 +174,13 @@ The owner has not decided the design yet; "recommended" marks the proposal.
     `SlamPipeline`.
   - No general strategy interface yet: it would refactor the interleaved
     pose-graph code against the bit-exact references.
-- **A third value of `slam.strategy`**, not a separate mode flag, so "pose
-  graph + localization" cannot be represented.
+- **A mode beside the strategy** (amended 2026-12-13): `slam.mode` (`mapping`
+  | `localization`) is the start mode and can change at runtime; `slam.strategy`
+  (`odometry` | `pose_graph`) is the mapping strategy used whenever the mode is
+  mapping. "Pose graph + localization" now means: localizing, and mapping with
+  the pose graph after a switch back. (The first draft made localization a
+  third strategy value so that this combination could not be represented; the
+  runtime switch needs it.)
 - **Synchronous, on the SLAM thread.**
   - No result depends on timing.
   - Results are bit-identical at any thread count: the sweep runs in a fixed
@@ -161,19 +189,53 @@ The owner has not decided the design yet; "recommended" marks the proposal.
 
 ### Switching to localization
 
-- v1, at start: `slam.strategy: "localization"` with a top-level
-  `localization` block (unknown keys rejected, like `pose_graph`).
-  - `mslam --map <file.ply>` implies the strategy and overrides
-    `localization.map`.
-  - `bench_slam --strategy localization --map <file.ply>
+- v1, at start: `slam.mode: "localization"` with a top-level `localization`
+  block (unknown keys rejected, like `pose_graph`; parsed in every mode).
+  - `mslam --map <file.ply>` implies the mode and overrides
+    `localization.map`; `mslam --mode <mapping|localization>`.
+  - `bench_slam --mode localization --map <file.ply>
     [--initial-pose x,y,z,heading]`.
-- Later: a `FreezeMap` RPC that turns a running mapping session into
-  localization.
-  - With odometry it only means "stop inserting".
-  - With the pose graph the registration map is in the odom frame while the
-    trusted map is the keyframe map, so it means rebuilding the registration
-    map from the corrected keyframes.
+- v1, at runtime (added 2026-12-13): a `SetMode` RPC, both directions; see
+  "Switching modes at runtime" below. It replaces the earlier "later: a
+  `FreezeMap` RPC". With the pose graph the registration map is in the odom
+  frame while the trusted map is the keyframe map, which is why the switch
+  freezes the published map and not the registration map.
 - Later: `LoadMap(path)` at runtime.
+
+### Switching modes at runtime (added 2026-12-13)
+
+Implemented in Steps 4d to 6; Steps 1 to 3 lay the ground.
+- `SetMode(mode)` is applied between scans like the other controls, does not
+  stop processing, and the latest request wins. Switching to the current mode
+  is a no-op that returns OK.
+- **mapping → localization:**
+  - Build a `FrozenMap` from the session's published clouds: with the pose
+    graph the latest result's `map_clouds` plus any loaded background; with
+    odometry every increment published since start, which the pipeline then
+    keeps as shared pointers (no copy, no change to the results).
+  - With the pose graph, move the estimator into the map frame with
+    `Slam::changeFrame(T_map_odom)` (pose and velocity; biases and the
+    preintegrator are body-frame and stay). The back end goes idle.
+  - State `Tracking` directly: the pose is known, so no init window and no
+    stillness requirement.
+  - Nothing is re-published and the map epoch stays.
+  - The build is synchronous on the SLAM thread: scans dropped during it are
+    a documented MSLAM-REQ-005 exemption, like the init alignment.
+- **localization → mapping:**
+  - The frozen `VoxelHashMap` is unfrozen and becomes the registration map;
+    the current map frame is the new odom frame (`T_map_odom` = identity).
+  - With the pose graph a fresh keyframe sequence starts at the switch; the
+    loaded map is a fixed background, not part of the graph, so no loop
+    closes against it. Open point for the 4d design review: how keyframe ids
+    and the keyframe-stream epoch continue across segments.
+  - Pruning resumes on the registration map; the published map keeps
+    everything for the next switch to localization.
+- **Refusals:** FAILED_PRECONDITION when `imu` or `lidar` is off, or the map to
+  freeze is empty; UNAVAILABLE with no control attached.
+- **Status and output:** `GetStatus` and the pose message carry the mode; the
+  TUM rows are always map-frame poses and the header lists the mode segments.
+- **Replays:** `bench_slam --switch <scan>=<mode>[,...]` drives switches
+  deterministically, so a switch is testable bit for bit.
 
 ### Getting the map in
 
@@ -190,7 +252,8 @@ The owner has not decided the design yet; "recommended" marks the proposal.
   - On exit, after `finish()`, it writes the server's map (the `GetMap`
     concatenation). Today `finish()` only runs with `-t` (`main.cc:229-235`).
   - Live mapping can then feed localization without `bench_slam`.
-  - Refused with the localization strategy: the map is the input.
+  - Allowed in every mode (amended 2026-12-13): a localization start may
+    switch to mapping and extend the map. Refused when it names the input map.
 - Provenance, as `comment` lines in the PLY header: strategy,
   `map.resolution`, `max_points_per_voxel`, the preprocessor settings, the
   recording and the config.
@@ -251,7 +314,7 @@ States: `Initializing`, `Tracking`, `Lost`, `WaitingForPose`.
 
 - **At construction:** publish the frozen map once, in chunks of at most
   65536 points (what `addScan` kept, in file order), and tell the output the
-  strategy.
+  mode (`ISlamOutput::updateMode`, every mode).
 - **`Initializing`.**
   - The `Slam` estimator is not touched.
   - Every scan still goes through `sync_.take()`, or the 1000-sample
@@ -329,36 +392,55 @@ Each step is one engineer task with its tests, reviewed before the next.
   - This only sizes the coarse stage. The numbers are optimistic: the first
     10 scans are keyframe 0 of that map, and they come from
     `ScanSequenceRegistration`'s settings, not the aligner's.
-- [ ] **Step 1, configuration and switch points.**
-  - `SlamStrategy::Localization`, and `LocalizationParameters` in
-    `IConfig.hh`:
+- [ ] **Step 1, configuration, mode and switch points** (amended 2026-12-13).
+  - `enum class SlamMode { Mapping, Localization }` with `toString`, and
+    `slam.mode` (optional, default `mapping`). `SlamStrategy` keeps its two
+    values.
+  - `LocalizationParameters` in `IConfig.hh`:
     - `map`, `initial_pose` (4 numbers), `initial_position_sigma`,
       `initial_heading_sigma`;
-    - `init_scans`, `init_attempts`, the init gates and the stillness
-      thresholds;
+    - `init_scans`, `init_attempts`, the init gates (`init_min_matches`,
+      `init_min_matched_fraction`, `init_max_rms`) and the stillness
+      thresholds (`still_max_gyro`, `still_max_accel_deviation`,
+      `still_min_samples`);
     - `lost_*`, `recover_*` and `lost_timeout_s`.
 
-    The defaults are placeholders until Step 0b.
-  - `parseLocalization`, with `rejectUnknownKeys`.
+    The defaults are placeholders until Step 0b; the aligner's keys come in
+    Step 4b.
+  - `parseLocalization`, with `rejectUnknownKeys`, parsed in every mode; a
+    relative `map` resolves against the config file's directory.
   - `validateLocalization(config)`, run after the command-line overrides as
     `validateDeskewTranslation` is (`JsonConfig.cc:142`, `bench_slam.cc:487`):
-    a map is required, and `imu` and `lidar` must be on.
-  - Every switch point of fact 12. The server is told the strategy at pipeline
-    construction, for every strategy.
-  - `mslam` moves to `getopt_long` (`--map`, `--initial-pose`, `--save-map`).
-  - `bench_slam --strategy localization --map --initial-pose`.
-  - Tests in `test_json_config`.
-- [ ] **Step 2, the frozen map.**
-  - A `FrozenMap`, built from points in the core:
+    the value checks always; with a localization start also a map, and `imu`
+    and `lidar` on. A mapping start needs no map.
+  - Every switch point of fact 12. The proto gets `enum SlamMode` and a `mode`
+    field in `SlamStatus` now (additive; `SetMode` itself is Step 5).
+    `ISlamOutput::updateMode(SlamMode)` (no-op default) is called by the
+    pipeline at construction in every mode; `updateGraphStatus` stays pose
+    graph only.
+  - Until Step 4d the pipeline refuses a localization start with a clear
+    error, so no binary silently runs mapping instead.
+  - `mslam` moves to `getopt_long` (`--mode`, `--map`, `--initial-pose`,
+    `--save-map`; `-c`, `-t`, `-h` kept).
+  - `bench_slam --mode localization --map --initial-pose`.
+  - Tests in `test_json_config`, `test_trajectory_export`, `test_slam_server`
+    and `test_slam_pipeline`.
+- [ ] **Step 2, the frozen map** (reversible since 2026-12-13).
+  - A `FrozenMap`, built in the core from a list of clouds (the PLY's points
+    at start, or the session's published clouds at a switch):
     - the fine `VoxelHashMap` (the config's resolution, points per voxel and
-      search radius), filled in file order;
-    - the published chunks: what `addScan` kept, at most 65536 points each,
-      as `shared_ptr<const PointCloud>`. The raw cloud is then freed.
+      search radius), filled in list and then point order;
+    - at start, the published chunks: what `addScan` kept, at most 65536
+      points each, as `shared_ptr<const PointCloud>`; the raw cloud is then
+      freed. A build at a switch publishes nothing (already published);
     - statistics: points read and kept, voxels, bounding box, and the memory
       of the pool, the hash table, the chunks and later the normal caches;
-    - an empty map is refused.
-  - `VoxelHashMap::freeze()`: after it, `addScan`, `prune`, `clear` and
-    `setNumAdjacentVoxelSearch` throw, so "never written" is enforced. The
+    - an empty map is refused;
+    - `releaseForMapping()` unfreezes the `VoxelHashMap` and hands it to the
+      pipeline for a switch to mapping.
+  - `VoxelHashMap::freeze()` / `unfreeze()`: while frozen, `addScan`, `prune`,
+    `clear` and `setNumAdjacentVoxelSearch` throw, so "never written" is
+    enforced. Freezing and unfreezing do not change the content version. The
     review proposed a read-only decorator instead; that would add a virtual
     hop to every neighbour query.
   - `std::optional<std::uint64_t> IMap::contentVersion() const`.
@@ -373,15 +455,23 @@ Each step is one engineer task with its tests, reviewed before the next.
   - PLY provenance comments: the writer, `plyFileSize`, the reader's warnings.
   - Tests: PLY round trip, chunk sizes, `freeze()` throws, the version changes
     exactly on changes.
-- [ ] **Step 3, `Slam::resetTo(T)`.** Not `setPose`, which is a free function
-  in `Transform.hh:28-30`. It does what Behaviour describes.
+- [ ] **Step 3, `Slam::resetTo(T)` and `Slam::changeFrame(T)`.** Not
+  `setPose`, which is a free function in `Transform.hh:28-30`. `resetTo` does
+  what Behaviour describes.
+  - `changeFrame(T_new_old)` (added 2026-12-13, for the runtime switch with
+    the pose graph): re-expresses the state and `previous_state_` (pose and
+    velocity) in another frame; biases, preintegrator and IMU clock stay
+    (body-frame quantities). Valid for z-up frames; a tilt in the transform
+    tilts gravity by as much.
   - A helper composes a rotation from heading and specific force (fact 3). It
     refuses a pose whose x axis is within about 5 deg of vertical.
   - Tests in `test_slam`:
     - `R^T e_z = g` and `heading(R) = h` at several tilts and headings, 90 deg
       included;
     - the next IMU sample does not overwrite roll and pitch;
-    - the first IMU factor after `resetTo` starts at the reset state.
+    - the first IMU factor after `resetTo` starts at the reset state;
+    - after `changeFrame` with a yaw and translation, the same IMU samples
+      predict the transformed trajectory.
 - [ ] **Step 4a, the fresh fit, extracted.**
   - Move the fit measurement out of `ScanSequenceRegistration::add` into
     `RegistrationFit measureFit(IcpWorkspace &, const IMap &, const
@@ -460,6 +550,13 @@ Each step is one engineer task with its tests, reviewed before the next.
     in the IMU stream, before it discards the acceptance. After about 5 s of
     stall the `SensorInput` IMU queue starts dropping samples
     (`SensorInput.hh:29`).
+  - The runtime switch (2026-12-13, "Switching modes at runtime"):
+    `SlamPipeline::requestMode()` applied between scans; in odometry the
+    pipeline keeps its published increments as shared pointers; the
+    map-to-localization build and `changeFrame`; the localization-to-mapping
+    hand-over; `bench_slam --switch <scan>=<mode>[,...]`; the TUM header's
+    mode segments. Design review first on keyframe ids and the keyframe-stream
+    epoch across pose-graph segments.
 - [ ] **Step 4e, test harness and integration suite.**
   - `CountingOutput` counts transformed scans: one per processed scan in every
     strategy, so odometry and the pose graph keep working.
@@ -478,13 +575,22 @@ Each step is one engineer task with its tests, reviewed before the next.
     the unperturbed run. A hint far outside ends in `WaitingForPose`.
   - Cross-session pairs from Step 0b, if any exist (for example the
     `full-house` map with `full-house-fast` localized).
+  - The runtime switch on `living_room_garden`, with odometry and with the
+    pose graph: mapping → localization → mapping with `--switch`; no pose jump
+    at either switch, `contentVersion()` constant while localizing, the map
+    after the switch back contains the frozen one, 1 and 4 threads and the
+    live loop equal to the synchronous replay bit for bit.
 - [ ] **Step 5, control and status (C++).**
   - `ISlamControl::requestSetPose`: latest wins, applied between scans, no
     stop.
+  - `ISlamControl::requestSetMode` (2026-12-13): the same rules, with the
+    refusals of "Switching modes at runtime".
   - The proto changes:
     - `SetPose`;
-    - `SLAM_STRATEGY_LOCALIZATION = 2`;
-    - the pose's state field;
+    - `rpc SetMode(SetModeRequest) returns (SetModeReply)` (the `SlamMode`
+      enum and `SlamStatus.mode` already came with Step 1, instead of a
+      `SLAM_STRATEGY_LOCALIZATION` value);
+    - the pose's state and mode fields;
     - in `SlamStatus`: the state, the reason of the last rejection, the request
       id it answers, the last fit, the init confidence, map points, and Lost
       scans.
@@ -494,7 +600,10 @@ Each step is one engineer task with its tests, reviewed before the next.
 - [ ] **Step 6, clients (Python).**
   - Regenerate only `slam_pb2*`.
   - `client/tools/set_pose.py`.
-  - The state next to the viewer's LEDs.
+  - `client/tools/set_mode.py`, and a mode control (mapping / localization)
+    next to the viewer's Start, Stop and Reset buttons (`client/viewer.py`),
+    showing a refusal's reason (2026-12-13).
+  - The state and the mode next to the viewer's LEDs.
   - Then the viser tool: click the position, drag the heading, with the scan
     drawn at the prior as feedback.
   - Tests in `client/tests`. The viewer already treats an unknown strategy
@@ -537,6 +646,9 @@ Each step is one engineer task with its tests, reviewed before the next.
   within d / theta of the reference. A symmetry inside the sweep window is
   rejected as ambiguous; symmetries outside it are a documented limit.
 - Bit-identical at 1, 4 and 0 threads, and live = synchronous.
+- The runtime switch: mapping → localization → mapping in a replay shows no
+  pose jump at either switch, the frozen map is not written while localizing,
+  and the extended map contains it; the same over gRPC from the client.
 - Simulator error within a bound set by the first measurement.
 - Time per scan no more than odometry's on the same recording, and lower once
   Step 7 lands. Without the normal cache it only saves `map_insert`: 13.8 of
@@ -565,7 +677,10 @@ Each step is one engineer task with its tests, reviewed before the next.
 - Preprocessing should match the mapping session's (`min_intensity`, voxel,
   range): the map's points went through it, and the PLY comments make a
   mismatch visible.
-- Out of scope: extending a map in a later session (multi-session mapping).
+- Extending a loaded map is only the runtime switch to mapping (2026-12-13):
+  the loaded map is a fixed background, so no loop closes against it and it
+  is never corrected. Full multi-session mapping (merging graphs) is out of
+  scope.
 
 ### Found during the review (not fixed)
 

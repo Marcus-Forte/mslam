@@ -380,18 +380,154 @@ field 7, stamped by the server from the last status) and in `GetStatus`.
 
 Each step is one engineer task with its tests, reviewed before the next.
 
-- [ ] **Step 0a, feasibility probe.**
-  - Add `register_scans --first-scans N` for `.pbscan` inputs. It drops the
-    (0,0,0) misses, which `readPbscanPointCloud` keeps today
-    (`PointCloudIO.cc:307`), and applies `min_distance_to_center`.
-  - Measure the basin of the first scans of `living_room_garden` against its
-    own pose-graph map: gates 0.3 / 0.5 / 1.0 m, map resolutions 0.1 / 0.25 /
-    0.5 m, hint errors from 0.1 to 2 m and from 5 to 180 deg.
-  - Find which recordings overlap (`living_room_garden`, `living-room-v2`,
-    `full-house` and `full-house-fast` look like one house).
-  - This only sizes the coarse stage. The numbers are optimistic: the first
-    10 scans are keyframe 0 of that map, and they come from
-    `ScanSequenceRegistration`'s settings, not the aligner's.
+- [x] **Step 0a, feasibility probe** (2026-12-13).
+  - Done: `register_scans --first-scans N [--min-distance m]` for `.pbscan`
+    inputs (`readPbscanFirstScans`, next to `readPbscanPointCloud`, which is
+    unchanged): the first N scans only, the file is not read further, the
+    (0,0,0) misses dropped, and the points closer than `m` dropped (`|p|^2 >=
+    m^2` in float, as `selectRawPoints`; default 0). `--min-distance` without
+    `--first-scans` is an error, and so is `--first-scans` with no `.pbscan`
+    input: a raw `.pbscan` keeps its misses and near points on purpose. The
+    probe is `test/localization_basin.py` (`sweep`, `summarize`, `overlap`;
+    stdlib only, kept for Step 0b). Reference runs of `bench_slam` (odometry and
+    pose graph) and `register_scans` equal the pre-change binaries (poses and
+    statistics lines, timings aside).
+  - Setup of the numbers below (dev container, aarch64, GCC 16, 1 thread per
+    run, 2026-12-13): map = `bench_slam mslam_pose_graph.jsonc
+    living_room_garden --save-map` (90311 points, 0.1 m voxels, keyframe 0 =
+    the 10 seed scans at the identity); cloud 1 = the first 10 scans of
+    `living_room_garden`, `--min-distance 1.0` (the config's
+    `min_distance_to_center`; no intensity filter, nothing deskewed, 26570
+    points after the 0.05 m thinning); the hint is the pose of that cloud
+    (horizontal offset in 4 directions, 8 at resolution 0.1 m; heading about z;
+    roll and pitch 0); the truth is the identity; success = within 2 cm and
+    0.5 deg. The registration is `config/registration.jsonc` with the swept
+    `max_correspondence_distance` and `map.resolution` (`max_points_per_voxel`
+    stays 8, `voxel_size` 0.05, 30 x 5 iterations). All 1743 runs of the grid
+    ran (602 s with 9 in parallel), none cut; the 2 m / 180 deg corners are in.
+    CSVs: `build/localization_probe/sweep.csv` (the grid),
+    `sweep_heading_fine.csv` (20 and 25 deg), `timing_{1,2,3}.csv`,
+    `overlap.csv`, `overlap_lattice.csv`, and `summary.md` (the 9 full tables;
+    `build/` is a docker volume, so they are not in the repository).
+  - Success rate, successes / runs, per gate x resolution. Position-error
+    columns pool the headings 0, 5 and 15 deg (3 runs at 0 m, 3 x 8 or 3 x 4
+    at the others). The radius is `ceil(gate / resolution)` voxels, at most 8:
+    gate 1.0 / resolution 0.1 is clamped, an effective gate of about 0.8 m.
+
+    | gate | res | radius | 0 m | 0.1 m | 0.25 m | 0.5 m | 1 m | 2 m | 30 deg, pos <= 0.5 | 30 deg, pos 1-2 | 60, 90, 180 deg |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | 0.3 | 0.1 | 3 | 3/3 | 24/24 | 24/24 | 24/24 | 23/24 | 8/24 | 0/25 | 0/16 | 0/123 |
+    | 0.3 | 0.25 | 2 | 3/3 | 12/12 | 12/12 | 12/12 | 12/12 | 5/12 | 0/13 | 0/8 | 0/63 |
+    | 0.3 | 0.5 | 1 | 3/3 | 12/12 | 12/12 | 12/12 | 9/12 | 3/12 | 0/13 | 0/8 | 0/63 |
+    | 0.5 | 0.1 | 5 | 3/3 | 24/24 | 24/24 | 24/24 | 24/24 | 11/24 | 0/25 | 4/16 | 0/123 |
+    | 0.5 | 0.25 | 2 | 3/3 | 12/12 | 12/12 | 12/12 | 12/12 | 6/12 | 0/13 | 2/8 | 0/63 |
+    | 0.5 | 0.5 | 1 | 3/3 | 12/12 | 12/12 | 12/12 | 12/12 | 5/12 | 0/13 | 2/8 | 0/63 |
+    | 1.0 | 0.1 | 8 (clamped) | 3/3 | 24/24 | 24/24 | 24/24 | 24/24 | 17/24 | 0/25 | 4/16 | 0/123 |
+    | 1.0 | 0.25 | 4 | 3/3 | 12/12 | 12/12 | 12/12 | 12/12 | 9/12 | 1/13 | 3/8 | 0/63 |
+    | 1.0 | 0.5 | 2 | 3/3 | 12/12 | 12/12 | 12/12 | 11/12 | 9/12 | 0/13 | 1/8 | 0/63 |
+
+  - Reading the table:
+    - Up to 0.5 m and 15 deg every run succeeds in every configuration.
+      Inside 1 m and 15 deg 5 of 603 runs fail: one at gate 0.3 / 0.1 (1 m,
+      15 deg: ends 10 cm / 10 deg off), three at gate 0.3 / 0.5 (1 m: 5.5 cm /
+      0.2 deg, 37.5 cm / 0.2 deg, 3.5 cm / 5.1 deg) and one at gate 1.0 / 0.5
+      (3.7 cm / 13 deg).
+    - The heading limit is between 15 and 30 deg and depends on the settings
+      (`sweep_heading_fine.csv`: 20 and 25 deg at 0 m and at 0.5 m in 4
+      directions, 5 runs each). Successes of 5 at 20 deg, gate 0.3: 4 / 5 / 2
+      for resolution 0.1 / 0.25 / 0.5, gate 0.5: 5 / 5 / 5, gate 1.0: 5 / 5 /
+      4. At 25 deg, gate 0.3: 0 / 0 / 0, gate 0.5: 3 / 4 / 3, gate 1.0: 1 / 5 /
+      0. At 30 deg and more almost nothing works (the few successes are at
+      0.5 to 2 m; none at gate 0.3); 60, 90 and 180 deg never did (0 of 747).
+      So a heading hint has to be within about 15 deg, and a sweep of the
+      heading in steps of 30 deg or less would be needed when it is unknown
+      (the sweep itself was not run).
+    - At 2 m the result depends on the direction (gate 0.3 / 0.1, heading 0:
+      directions 180, 225 and 270 deg succeed, the other five do not; gate
+      1.0 / 0.1: six of eight). That is the room's geometry, not a basin: do
+      not read 2 m as supported. A larger gate widens it (8/24 at gate 0.3,
+      17/24 at gate 1.0, resolution 0.1); the resolution matters less than the
+      gate.
+    - Resolution sets the RMS floor of a success: 5.5 mm (10.4 mm at most) at
+      0.1 m, 12.9 mm (14.4) at 0.25 m, 45 to 47 mm at 0.5 m (probably the
+      8-points-per-voxel map being a thin sample of the walls at 0.5 m; not
+      checked). An RMS threshold does not transfer across resolutions, and
+      fact 6 says it does not transfer across fits either.
+  - Timing, `register_scans` as one process (reads the map and the scans,
+    single thread, hint 0.5 m / 5 deg, always a success, 10 to 12 rounds;
+    minimum of 3 runs, seconds): gate 0.3: 0.38 / 0.15 / 0.09 for resolution
+    0.1 / 0.25 / 0.5; gate 0.5: 0.78 / 0.14 / 0.07; gate 1.0: 2.17 / 0.34 /
+    0.11. A failing run uses all 30 rounds, so it costs about 3 times that.
+    In the grid (9 processes in parallel, so inflated) the median per run was
+    0.23 s (resolution 0.5) to 14.8 s (gate 1.0 / 0.1). Gate 1.0 / 0.1 is the
+    expensive case, and its radius is clamped anyway. This is the cost to keep
+    in mind for a heading sweep: 12 hints at 30 deg steps cost at least 12
+    times this.
+  - False-accept candidates (converged-wrong runs: outside 2 cm / 0.5 deg, 83
+    to 181 per configuration in the grid):
+    - No wrong run is at once as well matched and as small in RMS as the worst
+      success of its configuration. The smallest wrong RMS against the largest
+      successful RMS (mm): gate 0.3: 41 vs 10 (res 0.1), 74 vs 14 (0.25), 46
+      vs 45.5 (0.5); gate 0.5: 20 vs 9.5, 132 vs 13, 87 vs 47; gate 1.0: 90 vs
+      5.5, 26 vs 14, 243 vs 47.
+    - The close calls are near misses, not far-off poses (within 10 cm and
+      2 deg): gate 0.3 / 0.1, 2 m @ 180 deg, 5 deg hint: 9.8 cm / 0.18 deg,
+      matched 100 %, RMS 41 mm; gate 0.3 / 0.5: 5.5 cm / 0.18 deg (RMS 52 mm,
+      99.4 % matched) and 2.0 cm / 0.18 deg; gate 0.5 / 0.1: 1.4 cm /
+      0.60 deg (matched 100 %, RMS 20 mm) and 2.9 cm / 1.9 deg; gate 1.0 /
+      0.25: 0.25 m @ 270 deg, 30 deg hint: 1.5 cm / 0.74 deg, matched 100 %,
+      RMS 26 mm (twice the 13.6 mm of its worst success). At resolution 0.5 m
+      the RMS of the 2.0 cm miss (46 mm) equals that of a success (45.5 mm) and
+      that of the 5.5 cm miss is 52 mm: that resolution hardly tells them
+      apart.
+    - The matched fraction alone does not separate them at the large gates:
+      wrong runs with at least 99 % matched, gate 1.0 / 0.1: 2 of 167; gate
+      1.0 / 0.25: 10 of 83; at least 90 %: 47 and 43. The median matched
+      fraction of a wrong run is 89 to 90 % at gate 1.0, 76 to 77 % at gate 0.5
+      and 56 to 60 % at gate 0.3, so the large gate needs the RMS (and the
+      pose change) as well.
+    - At gate 1.0 / 0.25 the wrong runs that look good in the matched fraction
+      are 30 deg hints that end 4 to 6 cm and 2.7 to 5.5 deg off, matched
+      100 %, RMS 79 to 149 mm: visible in the RMS only.
+  - Overlap between recordings (first 10 scans of one recording against the
+    pose-graph map of another, gate 1.0 m, resolution 0.25 m, `overlap.csv`,
+    `overlap_lattice.csv`; maps of `full-house` 117264 points,
+    `living-room-v2` 75969 and `living_room_garden` 90311):
+    - `full-house`, `full-house-fast` and `living-room-v2` overlap pairwise,
+      from the identity: matched 100 %, RMS 15.6 to 16.7 mm (self-fits 11.8 to
+      12.4 mm), poses 1.4 to 3.4 cm and up to 4 deg from the identity. Found
+      pose of the first 10 scans of `full-house-fast` in the `full-house` map
+      `0.011 0.013 0.003 0.000 -0.002 0.046`; `living-room-v2` in `full-house`
+      `-0.012 -0.008 0.001 -0.001 -0.001 0.069` (and `full-house` in
+      `living-room-v2` `0.015 0.009 0.001 0.001 0.001 -0.069`, roughly the
+      inverse); `full-house-fast` in `living-room-v2` `0.027 0.020 0.003
+      0.001 -0.002 -0.023`. They start at the same place, within a few
+      centimetres and degrees, so a cross-session pair exists (Step 0b).
+      Hint headings 0 and 315 deg (-45) reached the fit, 45 deg and the
+      others did not.
+    - `living_room_garden` is not found in the house maps, and the house
+      recordings are not found in its map: from the identity at 8 headings no
+      RMS below 59.9 mm, and on a lattice of 7 x 7 positions 1 m apart (3 m
+      each way) x 8 headings (392 runs per pair, 1960 in all, 5 pairs) none
+      below 25 mm. The lowest RMS is 60 to 72 mm, in each case with matched
+      99.9 to 100 % at a similar pose near `0.13..0.18 0.17..0.22 0`, yaw
+      +-2.9 to 3.0 rad. That is a place-alike attractor, not a match, and the
+      false accept to remember: matched 100 % at the 1.0 m gate with an RMS
+      about 4 times that of a true overlap. Only the RMS (or a gate much
+      tighter than 1 m) rejects it.
+    - Inconclusive: this only covers starts within 3 m of the identity of the
+      other's frame, with 10 still scans; `living_room_garden` may overlap the
+      house elsewhere. No ground truth says the three house recordings are one
+      place; the near-inverse poses above and the 16 mm RMS are the evidence.
+  - Caveats: the numbers are optimistic. The first 10 scans are the map's own
+    keyframe 0 (the same points, so a perfect overlap), the map is the
+    session's own, the registration is `ScanSequenceRegistration`'s (centroid
+    thinning, the map's 8-point voxels, no robust loss, 30 x 5 iterations),
+    not the future aligner's, and the scan is not deskewed (the still start
+    needs none). Nothing measured here covers a changed scene, a second
+    session or a sensor that does not start still. The success bound of 2 cm
+    / 0.5 deg is tighter than a coarse stage needs: several wrong runs are
+    near misses that a refinement would fix.
 - [ ] **Step 1, configuration, mode and switch points** (amended 2026-12-13).
   - `enum class SlamMode { Mapping, Localization }` with `toString`, and
     `slam.mode` (optional, default `mapping`). `SlamStrategy` keeps its two

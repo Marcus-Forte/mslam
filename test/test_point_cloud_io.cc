@@ -219,6 +219,104 @@ TEST(PointCloudIOPbscan, AMissingFileThrows) {
                std::runtime_error);
 }
 
+// Scan `id` with the points (1,0,0), (0,0,0) (a miss), (0.5,0,0), (0,3,4) and
+// (0,0,0) again, so that a minimum distance of 1 keeps only (0,3,4).
+msensor::Scan3DI makeScanWithMisses(std::uint32_t id) {
+  msensor::Scan3DI scan;
+  scan.header = msensor::Header{1'000ULL * id, id};
+  scan.points = {{1.0F, 0.0F, 0.0F, 10.0F},
+                 {0.0F, 0.0F, 0.0F, 0.0F},
+                 {0.5F, 0.0F, 0.0F, 11.0F},
+                 {0.0F, 3.0F, 4.0F, 12.0F},
+                 {0.0F, 0.0F, 0.0F, 0.0F}};
+  return scan;
+}
+
+TEST(PointCloudIOPbscanFirstScans, ReadsOnlyTheFirstScansInOrder) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScan(1, 3), makeScan(2, 2), makeScan(3, 4)}, true);
+  const auto cloud = mslam::readPbscanFirstScans(path, 2, -1.0F);
+  std::filesystem::remove(path);
+
+  // Scan 1 point 0 is (1, 0, 1) and scan 2 point 0 is (2, 0, 2): none is a
+  // miss.
+  ASSERT_EQ(cloud.size(), 5U);
+  EXPECT_EQ(cloud[0].x, 1.0F);
+  EXPECT_EQ(cloud[2].x, 1.0F);
+  EXPECT_EQ(cloud[3].x, 2.0F);
+  EXPECT_EQ(cloud[4].x, 2.0F);
+}
+
+TEST(PointCloudIOPbscanFirstScans, StopsReadingAfterTheLastWantedScan) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScan(1, 3), makeScan(2, 2), makeScan(3, 4)}, false);
+  // Cut the file inside scan 3: reading all of it fails (the player rejects
+  // the truncated entry), while the first two scans never reach it.
+  std::filesystem::resize_file(path, std::filesystem::file_size(path) - 5);
+  EXPECT_THROW(mslam::readPbscanPointCloud(path), std::runtime_error);
+  const auto cloud = mslam::readPbscanFirstScans(path, 2, -1.0F);
+  EXPECT_EQ(cloud.size(), 5U);
+  EXPECT_THROW(mslam::readPbscanFirstScans(path, 3, -1.0F), std::runtime_error);
+  std::filesystem::remove(path);
+}
+
+TEST(PointCloudIOPbscanFirstScans, DropsTheMissesButKeepsNearPointsByDefault) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScanWithMisses(1), makeScanWithMisses(2)}, true);
+  const auto all = mslam::readPbscanFirstScans(path, 2, -1.0F);
+  const auto zero = mslam::readPbscanFirstScans(path, 2, 0.0F);
+  std::filesystem::remove(path);
+
+  ASSERT_EQ(all.size(), 6U);
+  EXPECT_EQ(zero.size(), 6U);
+  EXPECT_EQ(all[0].intensity, 10.0F);
+  EXPECT_EQ(all[1].intensity, 11.0F);
+  EXPECT_EQ(all[2].intensity, 12.0F);
+  EXPECT_EQ(all[3].intensity, 10.0F);
+}
+
+TEST(PointCloudIOPbscanFirstScans,
+     MinDistanceDropsClosePointsAndKeepsTheBoundary) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScanWithMisses(1)}, false);
+  const auto at_one = mslam::readPbscanFirstScans(path, 1, 1.0F);
+  const auto at_five = mslam::readPbscanFirstScans(path, 1, 5.0F);
+  const auto beyond = mslam::readPbscanFirstScans(path, 1, 5.5F);
+  std::filesystem::remove(path);
+
+  // (1,0,0) is exactly at the boundary and stays: the test is >=.
+  ASSERT_EQ(at_one.size(), 2U);
+  EXPECT_EQ(at_one[0].intensity, 10.0F);
+  EXPECT_EQ(at_one[1].intensity, 12.0F);
+  ASSERT_EQ(at_five.size(), 1U);
+  EXPECT_EQ(at_five[0].intensity, 12.0F);
+  EXPECT_TRUE(beyond.empty());
+}
+
+TEST(PointCloudIOPbscanFirstScans, MoreScansThanTheFileHasReadsItAll) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScan(1, 3), makeScan(2, 2)}, true);
+  const auto cloud = mslam::readPbscanFirstScans(path, 100, -1.0F);
+  std::filesystem::remove(path);
+  EXPECT_EQ(cloud.size(), 5U);
+}
+
+TEST(PointCloudIOPbscanFirstScans, ZeroScansAndMissingFiles) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScan(1, 3)}, false);
+  EXPECT_TRUE(mslam::readPbscanFirstScans(path, 0, -1.0F).empty());
+  std::filesystem::remove(path);
+  EXPECT_THROW(mslam::readPbscanFirstScans(path, 1, -1.0F), std::runtime_error);
+}
+
+TEST(PointCloudIOPbscanFirstScans, AnEmptyScanCountsAsAScan) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScan(1, 0), makeScan(2, 2), makeScan(3, 2)}, false);
+  const auto cloud = mslam::readPbscanFirstScans(path, 2, -1.0F);
+  std::filesystem::remove(path);
+  EXPECT_EQ(cloud.size(), 2U);
+}
+
 TEST(PointCloudIOPbscan, ReadPointCloudDispatchesOnTheExtension) {
   const auto ply = makeTemporaryPath(".ply");
   const auto pbscan = makeTemporaryPath(".pbscan");

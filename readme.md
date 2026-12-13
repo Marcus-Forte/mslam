@@ -243,13 +243,24 @@ default target and is not installed:
 ```bash
 cmake --build --preset build-gcc --target register_scans
 ./build/gcc/register_scans [-c registration.jsonc] [--poses poses.jsonc] \
-    [-o merged.ply] [--save-poses out.jsonc] a.ply b.ply c.pbscan
+    [-o merged.ply] [--save-poses out.jsonc] \
+    [--first-scans N [--min-distance m]] a.ply b.ply c.pbscan
 ```
 
 - Inputs are `.ply` files or `.pbscan` recordings. A recording is read as one
   cloud: the points of every LiDAR scan are concatenated as recorded (IMU
   entries are skipped, nothing is deskewed), so it only makes sense for a
   static recording.
+- `--first-scans N` reads only the first N scans of each `.pbscan` instead (the
+  file is not read past them, so it is fast on a long recording), drops the
+  driver's misses (points exactly at (0,0,0)) and, with `--min-distance m`,
+  every point closer than `m` to the sensor origin (default 0; give the mapping
+  config's `preprocessor.min_distance_to_center`). It is for the still start of
+  a moving recording, which is what the mapping session seeds its map from (a
+  point-to-plane step against that session's own map). Nothing is deskewed.
+  `.ply` inputs are not affected. `--min-distance` without `--first-scans` is an
+  error, and so is `--first-scans` with no `.pbscan` input, because a raw
+  `.pbscan` keeps its misses and near points on purpose.
 - The first cloud defines the common frame: it is placed at identity (or at its
   pose from `--poses`) and is not registered. Every later cloud is registered
   against a map holding all clouds registered so far, and its result is the

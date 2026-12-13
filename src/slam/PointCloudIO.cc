@@ -318,6 +318,37 @@ PointCloud readPbscanPointCloud(const std::filesystem::path &path) {
   return cloud;
 }
 
+PointCloud readPbscanFirstScans(const std::filesystem::path &path,
+                                std::size_t num_scans, float min_distance) {
+  PointCloud cloud;
+  if (num_scans == 0) {
+    return cloud;
+  }
+  msensor::ScanPlayer player{path};
+  const bool range_test = min_distance >= 0.0F;
+  const float min_distance_squared = min_distance * min_distance;
+  std::size_t scans_read = 0;
+  while (scans_read < num_scans && player.next()) {
+    const auto &entry = player.getLastEntry();
+    if (entry.entry_case() != sensors::RecordingEntry::kScan) {
+      continue;
+    }
+    ++scans_read;
+    const auto scan = msensor::fromProtobuf(entry.scan());
+    for (const auto &point : scan.points) {
+      if (point.x == 0.0F && point.y == 0.0F && point.z == 0.0F) {
+        continue;
+      }
+      const float squared =
+          point.x * point.x + point.y * point.y + point.z * point.z;
+      if (!range_test || squared >= min_distance_squared) {
+        cloud.push_back(point);
+      }
+    }
+  }
+  return cloud;
+}
+
 void replayRecording(
     const std::filesystem::path &path,
     const std::function<void(const msensor::IMUData &)> &on_imu,

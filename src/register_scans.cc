@@ -2,6 +2,7 @@
 //
 //   register_scans [-c registration.jsonc] [--poses poses.jsonc]
 //                  [-o merged.ply] [--save-poses out.jsonc]
+//                  [--first-scans N [--min-distance m]]
 //                  <a.ply|a.pbscan> <b> [<c> ...]
 //
 // Cloud 0 defines the common frame (identity, or its pose from --poses) and is
@@ -12,7 +13,12 @@
 //
 // `.ply` inputs are read as they are; the points of every LiDAR scan of a
 // `.pbscan` are concatenated raw (no SLAM, no deskew), so a recording must be
-// static. See config/registration.jsonc and readme.md.
+// static. With `--first-scans N` only the first N scans of each `.pbscan` are
+// read (the file is not read further), the (0,0,0) misses are dropped and, with
+// `--min-distance`, so is every point closer than that to the sensor origin;
+// it is meant for the start of a moving recording whose first scans are still
+// (the mapping session seeds its map from them). See config/registration.jsonc
+// and readme.md.
 //
 // One line per cloud goes to stdout; logging goes to stderr. The exit code is
 // 1 on an error and 2 if a registration step found no correspondences (its
@@ -25,7 +31,12 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -43,6 +54,7 @@ int usage(const char *program) {
       stderr,
       "usage: %s [-c registration.jsonc] [--poses poses.jsonc] "
       "[-o merged.ply] [--save-poses out.jsonc] "
+      "[--first-scans N [--min-distance m]] "
       "<a.ply|a.pbscan> <b> [<c> ...]\n"
       "  Registers every cloud against all clouds before it (point to "
       "plane) and prints its pose in the frame of the first.\n"
@@ -51,7 +63,13 @@ int usage(const char *program) {
       "from the previous estimate\n"
       "  -o            writes all clouds, full resolution, in the common "
       "frame\n"
-      "  --save-poses  writes the poses in the --poses format\n",
+      "  --save-poses  writes the poses in the --poses format\n"
+      "  --first-scans N  reads only the first N scans of each .pbscan, "
+      "without the (0,0,0) misses (without it a .pbscan is concatenated raw)\n"
+      "  --min-distance m with --first-scans: also drops the points closer "
+      "than m to the sensor (the mapping config's "
+      "preprocessor.min_distance_to_center); default 0; an error without "
+      "--first-scans\n",
       program);
   return 1;
 }
@@ -62,7 +80,33 @@ struct Arguments {
   std::string merged_path;
   std::string save_poses_path;
   std::vector<std::string> inputs;
+  // --first-scans: unset keeps the raw concatenation of a .pbscan.
+  std::optional<std::size_t> first_scans;
+  std::optional<float> min_distance;
 };
+
+bool parseCount(const char *text, std::size_t &value) {
+  char *end = nullptr;
+  errno = 0;
+  const long long parsed = std::strtoll(text, &end, 10);
+  if (end == text || *end != '\0' || errno != 0 || parsed < 1) {
+    return false;
+  }
+  value = static_cast<std::size_t>(parsed);
+  return true;
+}
+
+bool parseDistance(const char *text, float &value) {
+  char *end = nullptr;
+  errno = 0;
+  const double parsed = std::strtod(text, &end);
+  if (end == text || *end != '\0' || errno != 0 || !std::isfinite(parsed) ||
+      parsed < 0.0) {
+    return false;
+  }
+  value = static_cast<float>(parsed);
+  return true;
+}
 
 // Returns false (after the caller prints the usage) on a malformed command
 // line. Options may appear anywhere.
@@ -78,6 +122,33 @@ bool parseArguments(int argc, char **argv, Arguments &arguments) {
       target = &arguments.merged_path;
     } else if (arg == "--save-poses") {
       target = &arguments.save_poses_path;
+    } else if (arg == "--first-scans" || arg == "--min-distance") {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "error: %s needs a value\n", argv[i]);
+        return false;
+      }
+      const char *text = argv[i + 1];
+      if (arg == "--first-scans") {
+        std::size_t count = 0;
+        if (!parseCount(text, count)) {
+          std::fprintf(stderr,
+                       "error: --first-scans needs an integer >= 1, got %s\n",
+                       text);
+          return false;
+        }
+        arguments.first_scans = count;
+      } else {
+        float distance = 0.0F;
+        if (!parseDistance(text, distance)) {
+          std::fprintf(stderr,
+                       "error: --min-distance needs a number >= 0, got %s\n",
+                       text);
+          return false;
+        }
+        arguments.min_distance = distance;
+      }
+      ++i;
+      continue;
     } else if (arg.size() > 1 && arg[0] == '-') {
       std::fprintf(stderr, "error: unknown option %s\n", argv[i]);
       return false;
@@ -95,6 +166,13 @@ bool parseArguments(int argc, char **argv, Arguments &arguments) {
     std::fprintf(stderr, "error: at least two input clouds are needed\n");
     return false;
   }
+  if (arguments.min_distance && !arguments.first_scans) {
+    // Without --first-scans a .pbscan is the raw concatenation, which keeps its
+    // misses and near points on purpose; silently ignoring the option would
+    // hide that.
+    std::fprintf(stderr, "error: --min-distance needs --first-scans\n");
+    return false;
+  }
   return true;
 }
 
@@ -110,6 +188,18 @@ void validateInputs(const std::vector<std::string> &inputs) {
       throw std::runtime_error("input not found: " + input);
     }
   }
+}
+
+// A `.ply` is read as it is. A `.pbscan` is the raw concatenation, or with
+// --first-scans only its start, without misses and near points.
+mslam::PointCloud readInput(const std::string &input,
+                            const Arguments &arguments) {
+  const std::filesystem::path path(input);
+  if (arguments.first_scans && path.extension() == ".pbscan") {
+    return mslam::readPbscanFirstScans(path, *arguments.first_scans,
+                                       arguments.min_distance.value_or(0.0F));
+  }
+  return mslam::readPointCloud(path);
 }
 
 std::ofstream openForWriting(const std::string &path) {
@@ -152,6 +242,14 @@ void printStep(std::size_t index, const std::string &name,
 int run(const Arguments &arguments) {
   // Everything that can fail cheaply fails before the first cloud is loaded.
   validateInputs(arguments.inputs);
+  if (arguments.first_scans &&
+      std::none_of(arguments.inputs.begin(), arguments.inputs.end(),
+                   [](const std::string &input) {
+                     return std::filesystem::path(input).extension() ==
+                            ".pbscan";
+                   })) {
+    throw std::runtime_error("--first-scans given but no input is a .pbscan");
+  }
   mslam::RegistrationConfig config;
   if (!arguments.config_path.empty()) {
     config = mslam::loadRegistrationConfig(arguments.config_path);
@@ -187,7 +285,7 @@ int run(const Arguments &arguments) {
   std::vector<std::pair<std::string, mslam::Pose3D>> poses;
   bool all_converged = true;
   for (std::size_t i = 0; i < arguments.inputs.size(); ++i) {
-    mslam::PointCloud cloud = mslam::readPointCloud(arguments.inputs[i]);
+    mslam::PointCloud cloud = readInput(arguments.inputs[i], arguments);
     const auto step = sequence.add(cloud, measured[i]);
     printStep(i, arguments.inputs[i], step);
     all_converged =

@@ -296,6 +296,56 @@ TEST(TumTrajectory, TheHeaderDescribesTheRun) {
   EXPECT_EQ(all.find("rotation-only"), std::string::npos);
 }
 
+// The header of a mapping start is byte for byte what it was before the mode
+// existed: tools and the saved references read these lines.
+TEST(TumTrajectory, TheMappingHeaderIsUnchanged) {
+  mslam::TumExportInfo info;
+  info.points_per_second = 200000;
+  const std::vector<std::string> expected{
+      "# TUM trajectory written by mslam",
+      "# columns: timestamp x y z qx qy qz qw",
+      "# timestamp = time of the scan's last point (registration time), "
+      "seconds",
+      "# frame = odom (odometry strategy: no loop correction)",
+      "# pose = LiDAR sensor frame in that frame (position in m, unit "
+      "quaternion)",
+      "# points_per_second = 200000",
+      "# strategy = odometry",
+      "# deskew = off: each pose is an average over the scan",
+      "# seed rows = 0 (identity, not registered, not deskewed)",
+      "# scans whose deskew found no IMU sample = 0"};
+  EXPECT_EQ(mslam::tumHeaderLines(info), expected);
+
+  // A map path only matters to a localization start.
+  info.mode = mslam::SlamMode::Mapping;
+  info.localization_map = "maps/house.ply";
+  EXPECT_EQ(mslam::tumHeaderLines(info), expected);
+
+  info.strategy = mslam::SlamStrategy::PoseGraph;
+  const auto lines = mslam::tumHeaderLines(info);
+  EXPECT_EQ(lines[3], "# frame = map (loop-corrected: each scan carries the "
+                      "correction of its keyframe)");
+}
+
+TEST(TumTrajectory, ALocalizationHeaderNamesTheFrozenMap) {
+  mslam::TumExportInfo mapping;
+  mapping.points_per_second = 200000;
+  auto info = mapping;
+  info.mode = mslam::SlamMode::Localization;
+  info.localization_map = "maps/house.ply";
+  const auto lines = mslam::tumHeaderLines(info);
+  const auto reference = mslam::tumHeaderLines(mapping);
+  ASSERT_EQ(lines.size(), reference.size());
+  for (std::size_t i = 0; i < lines.size(); ++i) {
+    if (lines[i].rfind("# frame =", 0) == 0) {
+      EXPECT_EQ(lines[i],
+                "# frame = map (localized against maps/house.ply, frozen)");
+    } else {
+      EXPECT_EQ(lines[i], reference[i]);
+    }
+  }
+}
+
 TEST(TumTrajectory, TheHeaderNamesTheDeskewModeFirst) {
   mslam::TumExportInfo info;
   info.deskew = true;

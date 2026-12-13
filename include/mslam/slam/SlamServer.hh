@@ -47,6 +47,8 @@ public:
   /// Keeps the pointer: O(1) on the SLAM thread whatever the cloud's size.
   void updateMapIncrement(std::shared_ptr<const PointCloud> increment) override;
   void updateGraphStatus(const GraphStatus &status) override;
+  /// Thread-safe: GetStatus reports it. Not reset by reset().
+  void updateMode(SlamMode mode) override;
   void updateTransformedScan(PointCloud scan) override;
   /// Full reset: drops the map (see clearMap()) and the keyframes, and starts
   /// a new keyframe epoch (open StreamKeyframes streams announce it).
@@ -64,7 +66,17 @@ public:
 
   void updateCorrespondences(const PointCloud &correspondences);
 
+  /// The accumulated map: every published increment since the last reset,
+  /// concatenated in order (what GetMap serves, without the gRPC message
+  /// limit). Callable from any thread; the SLAM thread is never held for long
+  /// (the pointer list is copied in bounded slices, as GetMap does).
+  PointCloud accumulatedMap() const;
+
 private:
+  /// Pointers to the map history of one epoch, copied in bounded slices of the
+  /// map_increment_mutex_ hold time; starts over if a reset intervenes.
+  std::vector<std::shared_ptr<const PointCloud>> copyMapHistory() const;
+
   grpc::Status GetMap(grpc::ServerContext *, const sensors::Empty *,
                       sensors::PointCloud3 *response) override;
 
@@ -133,6 +145,7 @@ private:
 
   mutable std::mutex graph_status_mutex_;
   GraphStatus graph_status_;
+  std::atomic<SlamMode> mode_{SlamMode::Mapping};
 
   mutable std::mutex map_increment_mutex_;
   mutable std::mutex transformed_scan_mutex_;

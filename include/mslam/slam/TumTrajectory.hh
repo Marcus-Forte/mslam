@@ -25,6 +25,8 @@ std::optional<std::string> tumExportRefusal(const SlamConfiguration &config);
 /// field and a line in tumHeaderLines() when a convention changes.
 struct TumExportInfo {
   SlamStrategy strategy = SlamStrategy::Odometry;
+  SlamMode mode = SlamMode::Mapping; ///< the start mode
+  std::string localization_map;      ///< the frozen map's path (Localization)
   unsigned int points_per_second = 0;
   std::string config_path; ///< empty: not known
   bool deskew = false;

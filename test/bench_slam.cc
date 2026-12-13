@@ -12,6 +12,8 @@
 //              [--deskew-translation <on|off>]
 //              [--trajectory out.csv] [--tum out.tum] [--threads <n>]
 //              [--strategy <odometry|pose_graph>]
+//              [--mode <mapping|localization>] [--map <map.ply>]
+//              [--initial-pose x,y,z,heading]
 //
 // Prints one line per run: the scan count, the total and per-stage wall time
 // in milliseconds and the final pose. It is not registered with CTest.
@@ -65,6 +67,16 @@
 //
 // --log-level shows the log at that level (the run is silent otherwise); with
 // the pose graph each optimization logs its error in physical units at info.
+//
+// --mode overrides slam.mode of the config (mapping or localization, the start
+// mode). --map <file.ply> names the map to localize in: it overrides
+// localization.map (a relative path is relative to the working directory) and
+// implies --mode localization (an error with --mode mapping). --initial-pose
+// x,y,z,heading (m, rad, in the map's frame) overrides
+// localization.initial_pose and needs a localization start. The localization
+// block is validated after the overrides. Until the pipeline implements the
+// mode (todo.md, Step 4d) a localization run ends with the pipeline's error and
+// exit code 1.
 //
 // --strategy overrides slam.strategy. With pose_graph the run ends with
 // SlamPipeline::finish() (the open keyframe joins the graph and the back end
@@ -315,6 +327,8 @@ int usage(const char *program) {
                "[--deskew-translation on|off] "
                "[--trajectory out.csv] [--tum out.tum] [--threads n] "
                "[--strategy odometry|pose_graph] "
+               "[--mode mapping|localization] [--map map.ply] "
+               "[--initial-pose x,y,z,heading] "
                "[--log-level level]\n"
                "  --save-map writes the final map (all published increments) "
                "of the last run\n"
@@ -329,6 +343,12 @@ int usage(const char *program) {
                "  --tum writes the loop-corrected trajectory in the TUM "
                "format, one row per scan (last run)\n"
                "  --strategy overrides slam.strategy of the config\n"
+               "  --mode overrides slam.mode of the config (the start mode; "
+               "localization is not implemented yet)\n"
+               "  --map is the map (PLY) to localize in; overrides "
+               "localization.map and implies --mode localization\n"
+               "  --initial-pose x,y,z,heading (m, rad, map frame) overrides "
+               "localization.initial_pose; needs a localization start\n"
                "  --log-level trace|debug|info|warning|error shows the log "
                "(default: off)\n",
                program);
@@ -337,7 +357,7 @@ int usage(const char *program) {
 
 } // namespace
 
-int main(int argc, char **argv) {
+static int runBench(int argc, char **argv) {
   std::vector<const char *> positional;
   std::string save_map_path;
   bool save_map = false;
@@ -349,6 +369,7 @@ int main(int argc, char **argv) {
   std::optional<bool> deskew_translation;
   std::optional<unsigned> num_threads;
   std::optional<mslam::SlamStrategy> strategy;
+  mslam::LocalizationOverrides localization;
   std::optional<spdlog::level::level_enum> log_level;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
@@ -401,13 +422,35 @@ int main(int argc, char **argv) {
       if (i + 1 >= argc) {
         return usage(argv[0]);
       }
-      const std::string_view value = argv[++i];
-      if (value == mslam::toString(mslam::SlamStrategy::Odometry)) {
-        strategy = mslam::SlamStrategy::Odometry;
-      } else if (value == mslam::toString(mslam::SlamStrategy::PoseGraph)) {
-        strategy = mslam::SlamStrategy::PoseGraph;
-      } else {
+      strategy = mslam::parseSlamStrategy(argv[++i]);
+      if (!strategy) {
         std::fprintf(stderr, "error: invalid --strategy %s\n", argv[i]);
+        return usage(argv[0]);
+      }
+    } else if (arg == "--mode") {
+      if (i + 1 >= argc) {
+        return usage(argv[0]);
+      }
+      localization.mode = mslam::parseSlamMode(argv[++i]);
+      if (!localization.mode) {
+        std::fprintf(stderr, "error: invalid --mode %s\n", argv[i]);
+        return usage(argv[0]);
+      }
+    } else if (arg == "--map") {
+      if (i + 1 >= argc) {
+        return usage(argv[0]);
+      }
+      localization.map = argv[++i];
+    } else if (arg == "--initial-pose") {
+      if (i + 1 >= argc) {
+        return usage(argv[0]);
+      }
+      localization.initial_pose = mslam::parseInitialPose(argv[++i]);
+      if (!localization.initial_pose) {
+        std::fprintf(stderr,
+                     "error: invalid --initial-pose %s: expected four finite "
+                     "numbers x,y,z,heading\n",
+                     argv[i]);
         return usage(argv[0]);
       }
     } else if (arg == "--log-level") {
@@ -492,6 +535,12 @@ int main(int argc, char **argv) {
   }
   if (strategy.has_value()) {
     config.strategy = *strategy;
+  }
+  try {
+    mslam::applyLocalizationOverrides(config, localization);
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "error: %s\n", error.what());
+    return 1;
   }
 
   // Same: refuse a run that cannot be exported before it starts.
@@ -684,4 +733,15 @@ int main(int argc, char **argv) {
     }
   }
   return 0;
+}
+
+int main(int argc, char **argv) {
+  // An error the pipeline raises (a localization start before it exists) is
+  // printed like the other errors instead of aborting.
+  try {
+    return runBench(argc, argv);
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "error: %s\n", error.what());
+    return 1;
+  }
 }

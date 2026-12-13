@@ -528,7 +528,8 @@ Each step is one engineer task with its tests, reviewed before the next.
     session or a sensor that does not start still. The success bound of 2 cm
     / 0.5 deg is tighter than a coarse stage needs: several wrong runs are
     near misses that a refinement would fix.
-- [ ] **Step 1, configuration, mode and switch points** (amended 2026-12-13).
+- [x] **Step 1, configuration, mode and switch points** (amended 2026-12-13;
+  done 2026-12-13, result below).
   - `enum class SlamMode { Mapping, Localization }` with `toString`, and
     `slam.mode` (optional, default `mapping`). `SlamStrategy` keeps its two
     values.
@@ -538,7 +539,8 @@ Each step is one engineer task with its tests, reviewed before the next.
     - `init_scans`, `init_attempts`, the init gates (`init_min_matches`,
       `init_min_matched_fraction`, `init_max_rms`) and the stillness
       thresholds (`still_max_gyro`, `still_max_accel_deviation`,
-      `still_min_samples`);
+      `still_motion_samples`: contiguous samples above a
+      threshold that count as motion);
     - `lost_*`, `recover_*` and `lost_timeout_s`.
 
     The defaults are placeholders until Step 0b; the aligner's keys come in
@@ -561,6 +563,41 @@ Each step is one engineer task with its tests, reviewed before the next.
   - `bench_slam --mode localization --map --initial-pose`.
   - Tests in `test_json_config`, `test_trajectory_export`, `test_slam_server`
     and `test_slam_pipeline`.
+  - Result (2026-12-13, dev container, aarch64, GCC 16):
+    - Done as written. `SlamMode` and `LocalizationParameters` (with an
+      `InitialPose` struct) are in `IConfig.hh`, with one `parseSlamStrategy`
+      and one `parseSlamMode` shared by `JsonConfig.cc` and `bench_slam`.
+      `parseLocalization` rejects unknown keys and is parsed in every mode;
+      a relative `map` resolves against the config file's directory.
+      `validateLocalization` runs at the end of `load()` and, through
+      `applyLocalizationOverrides` (shared by `mslam` and `bench_slam`: `--mode`,
+      `--map`, `--initial-pose`), after the command-line overrides. Errors name
+      the key (`localization.<key>`).
+    - Beyond the brief's list, `validateLocalization` also requires the
+      stillness thresholds (`still_max_gyro`, `still_max_accel_deviation`) > 0
+      and `still_motion_samples` >= 1: a zero threshold would make the sensor
+      never still. The key is `still_motion_samples` (renamed from the plan's
+      `still_min_samples`).
+    - Switch points of fact 12: the TUM header's frame line for a localization
+      start, `enum SlamMode` and `SlamStatus.mode = 9` in the proto (additive;
+      the Python stubs in `client/proto_gen` are not regenerated, Step 6),
+      `ISlamOutput::updateMode` (called once at construction in every mode;
+      `SlamServer` stores it in an atomic and `GetStatus` reports it), and
+      `SlamServer::accumulatedMap()` (`GetMap` and it share
+      `copyMapHistory()`). The pipeline throws `std::invalid_argument` for a
+      localization start, before publishing anything.
+    - `mslam` uses `getopt_long` (`-c/--config`, `-t/--trajectory`,
+      `-h/--help`, `--mode`, `--map`, `--initial-pose`, `--save-map`). With `-t`
+      or `--save-map` it runs `finish()` after the run, then writes the TUM
+      file, then the map (checked live: `playback_publisher` at speed 1 into
+      `mslam --save-map x.ply -t x.tum`, SIGTERM after 12 s: 54979 points,
+      250 TUM rows). `main()` of both binaries prints a pipeline error as
+      `error: ...` with exit code 1.
+    - Checked: 31 new tests (`ctest --preset gcc` 490 tests, 25 s;
+      `ctest --preset gcc-integration` 3 suites, 47.8 s). `bench_slam`
+      odometry and pose-graph runs and `register_scans` equal the baseline
+      binaries (poses and statistics lines, timings aside), and the `--tum`
+      file of the pose-graph run is byte-identical.
 - [ ] **Step 2, the frozen map** (reversible since 2026-12-13).
   - A `FrozenMap`, built in the core from a list of clouds (the PLY's points
     at start, or the session's published clouds at a switch):

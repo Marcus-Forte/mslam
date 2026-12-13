@@ -1,9 +1,11 @@
 #pragma once
 
+#include <optional>
 #include <ostream>
 #include <spdlog/logger.h>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace mslam {
 
@@ -19,6 +21,13 @@ enum class ImuFusion { PreintegrationFactor, DeadReckoning };
 /// PoseGraph: the same odometry plus a keyframe pose-graph back end with loop
 /// closure; see `PoseGraphParameters`.
 enum class SlamStrategy { Odometry, PoseGraph };
+/// What the run does with the map. Mapping: the map is built from the scans
+/// (with the strategy above). Localization: a given map is frozen and every
+/// scan is only registered against it; the pose is in that map's frame. The
+/// config's `slam.mode` is the START mode; it is not a third strategy so that
+/// a later runtime switch can go either way and keep `SlamStrategy` as the
+/// mapping strategy (todo.md, "Localization-only mode").
+enum class SlamMode { Mapping, Localization };
 
 inline constexpr std::string_view toString(spdlog::level::level_enum level) {
   switch (level) {
@@ -103,6 +112,40 @@ inline constexpr std::string_view toString(SlamStrategy strategy) {
   throw std::runtime_error("Invalid SLAM strategy");
 }
 
+inline constexpr std::string_view toString(SlamMode mode) {
+  switch (mode) {
+  case SlamMode::Mapping:
+    return "mapping";
+  case SlamMode::Localization:
+    return "localization";
+  }
+
+  throw std::runtime_error("Invalid SLAM mode");
+}
+
+/// The inverse of toString(SlamStrategy): nullopt for any other text. Shared by
+/// the JSON config and the command lines, so they accept the same spellings.
+inline std::optional<SlamStrategy> parseSlamStrategy(std::string_view text) {
+  if (text == toString(SlamStrategy::Odometry)) {
+    return SlamStrategy::Odometry;
+  }
+  if (text == toString(SlamStrategy::PoseGraph)) {
+    return SlamStrategy::PoseGraph;
+  }
+  return std::nullopt;
+}
+
+/// The inverse of toString(SlamMode): nullopt for any other text.
+inline std::optional<SlamMode> parseSlamMode(std::string_view text) {
+  if (text == toString(SlamMode::Mapping)) {
+    return SlamMode::Mapping;
+  }
+  if (text == toString(SlamMode::Localization)) {
+    return SlamMode::Localization;
+  }
+  return std::nullopt;
+}
+
 /**
  * @brief Algorithm Paramters.
  *
@@ -178,6 +221,59 @@ struct PoseGraphParameters {
   bool synchronous = false;
 };
 
+/// Where the sensor is in the map's frame at the start of a localization: a
+/// position and the heading, the direction of the sensor's x axis in the map's
+/// horizontal plane (`atan2(R(1,0), R(0,0))`). Roll and pitch come from the
+/// accelerometer, so they are not part of the hint.
+struct InitialPose {
+  double x = 0.0;       // m
+  double y = 0.0;       // m
+  double z = 0.0;       // m
+  double heading = 0.0; // rad
+};
+
+/**
+ * @brief Localization against a frozen map (`slam.mode` localization; the
+ * block is parsed and validated in every mode).
+ *
+ * The defaults are placeholders: the real basin and gates are measured in
+ * Step 0b of the plan (todo.md). The sigmas follow the Step 0a probe, where a
+ * prior up to 0.5 m and 15 deg always converged.
+ */
+struct LocalizationParameters {
+  /// PLY file of the map, in the frame of the mapping session that made it.
+  /// A relative path in a config file is relative to that file's directory;
+  /// JsonConfig resolves it. Empty: none (only valid for a mapping start).
+  std::string map;
+  InitialPose initial_pose;
+  // The hint's search window: how far the sensor may be from `initial_pose`.
+  double initial_position_sigma = 0.5; // m
+  double initial_heading_sigma = 0.26; // rad (about 15 deg)
+
+  // --- Initial alignment ---
+  unsigned int init_scans = 10;   // scans in the (still) window
+  unsigned int init_attempts = 3; // windows tried before waiting for a pose
+  unsigned int init_min_matches = 1000;
+  double init_min_matched_fraction = 0.8; // [0, 1]
+  double init_max_rms = 0.03;             // m
+
+  // --- Stillness of the init window ---
+  double still_max_gyro = 0.05; // rad/s, norm of the gyro
+  // m/s^2: distance of the scaled specific force's norm from g.
+  double still_max_accel_deviation = 0.5;
+  // This many contiguous samples above a threshold count as motion.
+  unsigned int still_motion_samples = 5;
+
+  // --- Lost and recovery (consecutive scans, on Slam::lastFit()) ---
+  double lost_min_matched_fraction = 0.5; // [0, 1]
+  double lost_max_rms = 0.08;             // m
+  unsigned int lost_scans = 5;
+  double recover_min_matched_fraction = 0.7; // [0, 1], >= the lost one
+  double recover_max_rms = 0.05;             // m, <= the lost one
+  unsigned int recover_scans = 5;
+  double lost_timeout_s = 10.0; // s lost before waiting for a pose
+};
+
 /**
  * @brief sensor data preprocessor
  *
@@ -242,7 +338,9 @@ struct SlamConfiguration {
   SlamParameters parameters;
   MapParameters map_parameters;
   SlamStrategy strategy = SlamStrategy::Odometry;
-  PoseGraphParameters pose_graph; // used when strategy == PoseGraph
+  PoseGraphParameters pose_graph;      // used when strategy == PoseGraph
+  SlamMode mode = SlamMode::Mapping;   // the start mode
+  LocalizationParameters localization; // used when mode == Localization
 
   friend std::ostream &operator<<(std::ostream &os, SlamConfiguration config) {
     os << "IMU: " << config.with_imu << "\n"
@@ -273,7 +371,18 @@ struct SlamConfiguration {
        << config.parameters.max_correspondence_distance << "\n"
        << "IMU Fusion: " << toString(config.parameters.imu_fusion) << "\n"
        << "Threads: " << config.parameters.num_threads << "\n"
-       << "Strategy: " << toString(config.strategy) << "\n";
+       << "Strategy: " << toString(config.strategy) << "\n"
+       << "Mode: " << toString(config.mode) << "\n";
+    if (config.mode == SlamMode::Localization) {
+      const auto &loc = config.localization;
+      os << "# Localization Parameters #" << "\n"
+         << "Map: " << loc.map << "\n"
+         << "Initial pose: [" << loc.initial_pose.x << " " << loc.initial_pose.y
+         << " " << loc.initial_pose.z << " " << loc.initial_pose.heading
+         << "] (x y z heading)\n"
+         << "Initial position sigma: " << loc.initial_position_sigma << "\n"
+         << "Initial heading sigma: " << loc.initial_heading_sigma << "\n";
+    }
     if (config.strategy == SlamStrategy::PoseGraph) {
       const auto &pg = config.pose_graph;
       os << "# Pose Graph Parameters #" << "\n"

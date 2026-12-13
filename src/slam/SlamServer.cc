@@ -134,6 +134,8 @@ void SlamServer::updateGraphStatus(const GraphStatus &status) {
   graph_status_ = status;
 }
 
+void SlamServer::updateMode(SlamMode mode) { mode_.store(mode); }
+
 void SlamServer::updateTransformedScan(PointCloud scan) {
   auto shared_scan = std::make_shared<const PointCloud>(std::move(scan));
   std::scoped_lock lock(transformed_scan_mutex_);
@@ -241,8 +243,8 @@ void SlamServer::updateCorrespondences(const PointCloud &correspondences) {
   correspondences_cv_.notify_all();
 }
 
-grpc::Status SlamServer::GetMap(grpc::ServerContext *, const sensors::Empty *,
-                                sensors::PointCloud3 *response) {
+std::vector<std::shared_ptr<const PointCloud>>
+SlamServer::copyMapHistory() const {
   // Copy the pointer list in bounded slices so the SLAM thread never waits
   // long on the mutex; start over if a reset intervenes.
   std::vector<std::shared_ptr<const PointCloud>> history;
@@ -267,7 +269,11 @@ grpc::Status SlamServer::GetMap(grpc::ServerContext *, const sensors::Empty *,
       break;
     }
   }
+  return history;
+}
 
+PointCloud SlamServer::accumulatedMap() const {
+  const auto history = copyMapHistory();
   size_t total_points = 0;
   for (const auto &chunk : history) {
     total_points += chunk->size();
@@ -278,8 +284,12 @@ grpc::Status SlamServer::GetMap(grpc::ServerContext *, const sensors::Empty *,
   for (const auto &chunk : history) {
     full_map.insert(full_map.end(), chunk->begin(), chunk->end());
   }
+  return full_map;
+}
 
-  *response = toGRPC(full_map);
+grpc::Status SlamServer::GetMap(grpc::ServerContext *, const sensors::Empty *,
+                                sensors::PointCloud3 *response) {
+  *response = toGRPC(accumulatedMap());
   return grpc::Status::OK;
 }
 
@@ -731,6 +741,9 @@ grpc::Status SlamServer::GetStatus(grpc::ServerContext *,
     std::lock_guard lock(graph_status_mutex_);
     graph = graph_status_;
   }
+  response->set_mode(mode_.load() == SlamMode::Localization
+                         ? sensors::SLAM_MODE_LOCALIZATION
+                         : sensors::SLAM_MODE_MAPPING);
   response->set_strategy(graph.strategy == SlamStrategy::PoseGraph
                              ? sensors::SLAM_STRATEGY_POSE_GRAPH
                              : sensors::SLAM_STRATEGY_ODOMETRY);

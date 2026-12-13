@@ -5,6 +5,7 @@
 #include "msensor/config/config.hh"
 #include "msensor/lidar/mid360.hh"
 #include "mslam/map/VoxelHashMap.hh"
+#include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/SensorStatus.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamPipeline.hh"
@@ -22,6 +23,7 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 namespace {
@@ -78,36 +80,97 @@ void onTerminationSignal(int /*signal_number*/) {
 void printUsage(const char *program_name) {
   std::cout
       << "Usage: " << program_name
-      << " [-c config.json] [-t trajectory.tum] [-h]\n"
-      << "  -c <file>  Load SLAM configuration from JSON\n"
-      << "  -t <file>  On exit (SIGINT/SIGTERM), write the loop-corrected "
-         "trajectory in the TUM format\n"
-      << "  -h         Show this help message\n";
+      << " [-c config.json] [-t trajectory.tum] [--mode mapping|localization]"
+         " [--map map.ply] [--initial-pose x,y,z,heading]"
+         " [--save-map map.ply] [-h]\n"
+      << "  -c, --config <file>      Load SLAM configuration from JSON\n"
+      << "  -t, --trajectory <file>  On exit (SIGINT/SIGTERM), write the "
+         "loop-corrected trajectory in the TUM format\n"
+      << "      --mode <mode>        Start mode, overrides slam.mode: "
+         "mapping or localization (localization is not implemented yet)\n"
+      << "      --map <file.ply>     Map to localize in (the frame of the "
+         "session that made it); overrides localization.map and implies "
+         "--mode localization. A relative path is relative to the working "
+         "directory\n"
+      << "      --initial-pose <x,y,z,heading>\n"
+         "                           Where the sensor starts in the map's "
+         "frame (m, rad); overrides localization.initial_pose. Needs a "
+         "localization start\n"
+      << "      --save-map <file.ply>\n"
+         "                           On exit (SIGINT/SIGTERM), write the "
+         "accumulated map, as GetMap serves it, as a binary PLY. Allowed in "
+         "every mode; not the file --map reads\n"
+      << "  -h, --help               Show this help message\n";
 }
+
+// True when both paths name the same file, or would once created.
+bool sameFile(const std::filesystem::path &a, const std::filesystem::path &b) {
+  std::error_code ec_a;
+  std::error_code ec_b;
+  const auto canonical_a = std::filesystem::weakly_canonical(a, ec_a);
+  const auto canonical_b = std::filesystem::weakly_canonical(b, ec_b);
+  if (ec_a || ec_b) {
+    return a.lexically_normal() == b.lexically_normal();
+  }
+  return canonical_a == canonical_b;
+}
+
+// What main() needs from the command line: the options override the config
+// file, so they are applied after -c is loaded, whatever their order.
+struct Options {
+  std::filesystem::path config_path;
+  std::filesystem::path tum_path;
+  std::filesystem::path save_map_path;
+  mslam::LocalizationOverrides localization;
+};
+
+enum LongOnly { kMode = 256, kMap, kInitialPose, kSaveMap };
+
 } // namespace
 
-int main(int argc, char **argv) {
+static int runMslam(int argc, char **argv) {
+  static const option long_options[] = {
+      {"config", required_argument, nullptr, 'c'},
+      {"trajectory", required_argument, nullptr, 't'},
+      {"mode", required_argument, nullptr, kMode},
+      {"map", required_argument, nullptr, kMap},
+      {"initial-pose", required_argument, nullptr, kInitialPose},
+      {"save-map", required_argument, nullptr, kSaveMap},
+      {"help", no_argument, nullptr, 'h'},
+      {nullptr, 0, nullptr, 0}};
+
+  Options options;
   int opt;
-  mslam::SlamConfiguration config;
-  std::filesystem::path slam_config_path;
-  std::filesystem::path tum_path;
-  while ((opt = getopt(argc, argv, "c:t:h")) != -1) {
+  while ((opt = getopt_long(argc, argv, "c:t:h", long_options, nullptr)) !=
+         -1) {
     switch (opt) {
-    case 'c': {
-      std::cout << "Using config: " << optarg << std::endl;
-      slam_config_path = optarg;
-      mslam::JsonConfig json_config(optarg);
-      try {
-        json_config.load();
-      } catch (const std::exception &error) {
-        std::cerr << "error: " << error.what() << "\n";
+    case 'c':
+      options.config_path = optarg;
+      break;
+    case 't':
+      options.tum_path = optarg;
+      break;
+    case kMode:
+      options.localization.mode = mslam::parseSlamMode(optarg);
+      if (!options.localization.mode) {
+        std::cerr << "error: invalid --mode " << optarg
+                  << " (expected mapping or localization)\n";
         return 1;
       }
-      config = json_config.getConfig();
       break;
-    }
-    case 't':
-      tum_path = optarg;
+    case kMap:
+      options.localization.map = optarg;
+      break;
+    case kInitialPose:
+      options.localization.initial_pose = mslam::parseInitialPose(optarg);
+      if (!options.localization.initial_pose) {
+        std::cerr << "error: invalid --initial-pose " << optarg
+                  << ": expected four finite numbers x,y,z,heading\n";
+        return 1;
+      }
+      break;
+    case kSaveMap:
+      options.save_map_path = optarg;
       break;
 
     case 'h':
@@ -118,6 +181,54 @@ int main(int argc, char **argv) {
       printUsage(argv[0]);
       return 1;
       break;
+    }
+  }
+
+  mslam::SlamConfiguration config;
+  const std::filesystem::path &slam_config_path = options.config_path;
+  const std::filesystem::path &tum_path = options.tum_path;
+  const std::filesystem::path &save_map_path = options.save_map_path;
+  if (!slam_config_path.empty()) {
+    std::cout << "Using config: " << slam_config_path.string() << std::endl;
+    mslam::JsonConfig json_config(slam_config_path);
+    try {
+      json_config.load();
+    } catch (const std::exception &error) {
+      std::cerr << "error: " << error.what() << "\n";
+      return 1;
+    }
+    config = json_config.getConfig();
+  }
+  try {
+    mslam::applyLocalizationOverrides(config, options.localization);
+  } catch (const std::exception &error) {
+    std::cerr << "error: " << error.what() << "\n";
+    return 1;
+  }
+
+  // --save-map: never over the map being localized in, and writable now rather
+  // than after a long session. The probe does not truncate an existing file
+  // (a killed session must not destroy it) and removes what it created.
+  if (!save_map_path.empty()) {
+    if (config.mode == mslam::SlamMode::Localization &&
+        sameFile(save_map_path, config.localization.map)) {
+      std::cerr << "error: --save-map " << save_map_path.string()
+                << " is the map being localized in (" << config.localization.map
+                << "); choose another file\n";
+      return 1;
+    }
+    const bool existed = std::filesystem::exists(save_map_path);
+    {
+      std::ofstream probe(save_map_path, std::ios::binary | std::ios::app);
+      if (!probe) {
+        std::cerr << "error: cannot open " << save_map_path.string()
+                  << " for writing\n";
+        return 1;
+      }
+    }
+    if (!existed) {
+      std::error_code ignored;
+      std::filesystem::remove(save_map_path, ignored);
     }
   }
 
@@ -226,30 +337,53 @@ int main(int argc, char **argv) {
   runner.run(g_stop_requested);
 
   int exit_code = 0;
-  if (tum_file.is_open()) {
+  if (tum_file.is_open() || !save_map_path.empty()) {
     // The run is over and this thread is the SLAM thread. A second Ctrl-C must
     // kill the process if the final optimization takes long.
     std::signal(SIGINT, SIG_DFL);
     std::signal(SIGTERM, SIG_DFL);
+    bool finished = false;
     try {
       pipeline.finish(); // pose graph: the open keyframe joins, loops close
-      const auto result = pipeline.backendResult();
-      const auto rows =
-          mslam::resolveTrajectory(pipeline.scanRecords(), result.get());
-      mslam::writeTumTrajectory(
-          tum_file,
-          mslam::describeTumExport(config, slam_config_path.string(), pipeline),
-          rows);
-      tum_file.close();
-      if (!tum_file) {
-        throw std::runtime_error("write failed");
-      }
-      logger->info("Wrote the trajectory to {}: {} rows", tum_path.string(),
-                   rows.size());
+      finished = true;
     } catch (const std::exception &error) {
-      logger->error("Cannot write the trajectory to {}: {}", tum_path.string(),
-                    error.what());
+      logger->error("Cannot finish the run: {}", error.what());
       exit_code = 1;
+    }
+    if (finished && tum_file.is_open()) {
+      try {
+        const auto result = pipeline.backendResult();
+        const auto rows =
+            mslam::resolveTrajectory(pipeline.scanRecords(), result.get());
+        mslam::writeTumTrajectory(
+            tum_file,
+            mslam::describeTumExport(config, slam_config_path.string(),
+                                     pipeline),
+            rows);
+        tum_file.close();
+        if (!tum_file) {
+          throw std::runtime_error("write failed");
+        }
+        logger->info("Wrote the trajectory to {}: {} rows", tum_path.string(),
+                     rows.size());
+      } catch (const std::exception &error) {
+        logger->error("Cannot write the trajectory to {}: {}",
+                      tum_path.string(), error.what());
+        exit_code = 1;
+      }
+    }
+    if (finished && !save_map_path.empty()) {
+      try {
+        const mslam::PointCloud map_cloud = slam_server.accumulatedMap();
+        const auto bytes = mslam::writePlyPointCloud(save_map_path, map_cloud);
+        logger->info("Wrote the map to {}: {} points, {} bytes",
+                     save_map_path.string(), map_cloud.size(),
+                     static_cast<std::uintmax_t>(bytes));
+      } catch (const std::exception &error) {
+        logger->error("Cannot write the map to {}: {}", save_map_path.string(),
+                      error.what());
+        exit_code = 1;
+      }
     }
   }
 
@@ -257,4 +391,15 @@ int main(int argc, char **argv) {
   slam_server.setControl(nullptr);
   slam_server.setSensorStatus(nullptr);
   return exit_code;
+}
+
+int main(int argc, char **argv) {
+  // An error from the pipeline (a localization start before it exists) or the
+  // sensors is reported like the option errors, not as an abort.
+  try {
+    return runMslam(argc, argv);
+  } catch (const std::exception &error) {
+    std::cerr << "error: " << error.what() << "\n";
+    return 1;
+  }
 }

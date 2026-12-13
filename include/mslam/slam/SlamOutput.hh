@@ -47,6 +47,11 @@ public:
   /// odometry strategy. The default ignores it.
   virtual void updateGraphStatus(const GraphStatus &) {}
 
+  /// The mode the pipeline runs in. Called once at construction, in every mode
+  /// (so a status reader knows the mode before the first scan), and later at
+  /// each runtime switch. The default ignores it.
+  virtual void updateMode(SlamMode /*mode*/) {}
+
   /// The SLAM state was reset: anything accumulated from earlier increments
   /// (map and keyframes) is stale.
   virtual void reset() = 0;

@@ -106,6 +106,8 @@ TumExportInfo describeTumExport(const SlamConfiguration &config,
                                 const SlamPipeline &pipeline) {
   TumExportInfo info;
   info.strategy = config.strategy;
+  info.mode = config.mode;
+  info.localization_map = config.localization.map;
   info.points_per_second = config.preprocessor.points_per_second;
   info.config_path = std::move(config_path);
   info.deskew = config.preprocessor.deskew;
@@ -136,11 +138,15 @@ std::vector<std::string> tumHeaderLines(const TumExportInfo &info) {
   lines.emplace_back(
       "# timestamp = time of the scan's last point (registration "
       "time), seconds");
-  lines.emplace_back(
-      corrected
-          ? "# frame = map (loop-corrected: each scan carries the correction "
-            "of its keyframe)"
-          : "# frame = odom (odometry strategy: no loop correction)");
+  if (info.mode == SlamMode::Localization) {
+    lines.push_back(fmt::format("# frame = map (localized against {}, frozen)",
+                                info.localization_map));
+  } else {
+    lines.emplace_back(
+        corrected ? "# frame = map (loop-corrected: each scan carries the "
+                    "correction of its keyframe)"
+                  : "# frame = odom (odometry strategy: no loop correction)");
+  }
   lines.emplace_back("# pose = LiDAR sensor frame in that frame (position in "
                      "m, unit quaternion)");
   lines.push_back(

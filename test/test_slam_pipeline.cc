@@ -23,6 +23,7 @@
 #include <set>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -90,6 +91,10 @@ public:
     std::lock_guard lock(mutex_);
     last_graph_status_ = status;
     ++graph_status_updates_;
+  }
+  void updateMode(mslam::SlamMode mode) override {
+    std::lock_guard lock(mutex_);
+    modes_.push_back(mode);
   }
   void reset() override {
     std::lock_guard lock(mutex_);
@@ -170,6 +175,7 @@ public:
   mslam::GraphStatus last_graph_status_;
   mslam::Point last_scan_first_;
   std::vector<Event> events_;
+  std::vector<mslam::SlamMode> modes_; ///< every updateMode() call, in order
 };
 
 std::shared_ptr<mslam::VoxelHashMap>
@@ -199,6 +205,51 @@ mslam::Scan roomScan(std::uint64_t sequence = 0) {
   scan.header.sequence_number = sequence;
   scan.points = test::sampleRoom(400.0F, 1);
   return scan;
+}
+
+TEST(SlamPipeline, AMappingStartTellsTheOutputItsModeExactlyOnce) {
+  Fixture f;
+  ASSERT_EQ(f.output.modes_.size(), 1U);
+  EXPECT_EQ(f.output.modes_.front(), mslam::SlamMode::Mapping);
+  // Scans and a reset do not repeat it.
+  const auto scan = roomScan();
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans + 2; ++i) {
+    f.pipeline.processScan(scan, {});
+  }
+  f.pipeline.reset();
+  EXPECT_EQ(f.output.modes_.size(), 1U);
+}
+
+TEST(SlamPipeline, ThePoseGraphStrategyAlsoReportsTheMappingMode) {
+  auto config = testConfig();
+  config.strategy = mslam::SlamStrategy::PoseGraph;
+  config.pose_graph.synchronous = true;
+  Fixture f(config);
+  ASSERT_EQ(f.output.modes_.size(), 1U);
+  EXPECT_EQ(f.output.modes_.front(), mslam::SlamMode::Mapping);
+  EXPECT_EQ(f.output.graph_status_updates_, 1); // still pose graph only
+}
+
+TEST(SlamPipeline, ALocalizationStartIsRefusedBeforeAnythingIsPublished) {
+  auto config = testConfig();
+  config.mode = mslam::SlamMode::Localization;
+  config.localization.map = "map.ply";
+  const auto map = makeMap(config.map_parameters);
+  mslam::Slam slam(silentLogger(), config, map);
+  RecordingOutput output;
+  try {
+    mslam::SlamPipeline pipeline(slam, config, silentLogger(), output);
+    FAIL() << "expected the pipeline to refuse a localization start";
+  } catch (const std::invalid_argument &error) {
+    const std::string message = error.what();
+    EXPECT_NE(message.find("localization"), std::string::npos) << message;
+    EXPECT_NE(message.find("not implemented"), std::string::npos) << message;
+  }
+  EXPECT_TRUE(output.modes_.empty());
+  EXPECT_EQ(output.pose_updates_, 0);
+  EXPECT_EQ(output.increments_, 0);
+  EXPECT_EQ(output.graph_status_updates_, 0);
+  EXPECT_EQ(output.resets_, 0);
 }
 
 TEST(SlamPipeline, FirstScansSeedTheMapAndAreConsumedWithoutRegistration) {

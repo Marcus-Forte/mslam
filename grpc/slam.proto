@@ -119,6 +119,15 @@ enum SlamStrategy {
 	SLAM_STRATEGY_POSE_GRAPH = 1;
 }
 
+// What the run does with the map (config slam.mode, later switchable at
+// runtime). SLAM_MODE_MAPPING: the map is built from the scans, with the
+// strategy above. SLAM_MODE_LOCALIZATION: a given map is frozen and the scans
+// are only registered against it.
+enum SlamMode {
+	SLAM_MODE_MAPPING = 0;
+	SLAM_MODE_LOCALIZATION = 1;
+}
+
 message SlamStatus {
 	SensorLink sensor_link = 1;
 	// Sensor server the SLAM server connects to ("host:port"); empty when none.
@@ -134,6 +143,8 @@ message SlamStatus {
 	uint64 graph_version = 6;
 	uint32 keyframes = 7;
 	uint32 loop_closures = 8;
+	// Current mode (0 = mapping for a server that does not know it).
+	SlamMode mode = 9;
 }
 
 service SlamService {

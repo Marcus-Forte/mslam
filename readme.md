@@ -106,6 +106,51 @@ unknown keys:
 | `optimizer_iterations` | 20 | pose-graph optimizer iterations |
 | `synchronous` | false | run the back end inline (deterministic replays) |
 
+### Mode (localization, in progress)
+
+`slam.mode` (optional) is the start mode: `"mapping"` (default: the map is built
+from the scans with the strategy above) or `"localization"` (a given map is
+frozen and every scan is only registered against it; the pose is in that map's
+frame). An unknown value is rejected with an error naming both. The strategy is
+the mapping strategy and stays a separate key; the mode is meant to be
+switchable at runtime later (todo.md, "Localization-only mode").
+
+**In progress: a localization start is refused.** The configuration, the
+command-line options, the status field and the TUM header exist (Step 1 of the
+plan), but the pipeline throws `slam.mode localization is not implemented yet
+(todo.md, Step 4d)` at construction, so no binary silently maps when it was
+asked to localize. Everything the block below says about behaviour is the
+design, not what runs today.
+
+The optional top-level `localization` block is parsed and validated in every
+mode (unknown keys are rejected, so a typo is found before a switch needs the
+block). The values are placeholders until the gates are measured (todo.md, Step
+0b). Validation (`validateLocalization`, also run after the command-line
+overrides): every value finite, the sigmas >= 0, the counts >= 1, the
+fractions in [0, 1], the RMS gates, the stillness thresholds and the timeout >
+0, and the recover gates at least as strict as the lost ones. A localization
+start also needs a `map` and `imu` and `lidar` on; a mapping start needs no
+map.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `map` | none | PLY of the map, in the frame of the session that made it; a relative path is relative to the config file's directory |
+| `initial_pose` | `[0, 0, 0, 0]` | where the sensor starts in the map frame: `[x, y, z, heading]` (m, rad; exactly 4 numbers) |
+| `initial_position_sigma` / `initial_heading_sigma` | 0.5 m / 0.26 rad | the hint's search window |
+| `init_scans` / `init_attempts` | 10 / 3 | scans in the still window; windows tried before waiting for a pose |
+| `init_min_matches` / `init_min_matched_fraction` / `init_max_rms` | 1000 / 0.8 / 0.03 m | gates of the initial alignment |
+| `still_max_gyro` / `still_max_accel_deviation` / `still_motion_samples` | 0.05 rad/s / 0.5 m/s^2 / 5 | the sensor is still while the gyro norm and the distance of the scaled specific force's norm from g stay below the thresholds; this many contiguous samples above one count as motion |
+| `lost_min_matched_fraction` / `lost_max_rms` / `lost_scans` | 0.5 / 0.08 m / 5 | lost after this many consecutive scans below the fraction or above the RMS |
+| `recover_min_matched_fraction` / `recover_max_rms` / `recover_scans` | 0.7 / 0.05 m / 5 | back to tracking after this many scans passing gates at least as strict |
+| `lost_timeout_s` | 10 s | lost this long, then wait for a pose |
+
+```json
+{
+  "slam": { "mode": "localization", "strategy": "odometry" },
+  "localization": { "map": "maps/house.ply", "initial_pose": [0, 0, 0, 1.57] }
+}
+```
+
 ## Docker
 
 Build and run from the repository root:
@@ -166,6 +211,38 @@ the SLAM config.
 
 If the gRPC connection drops, the remote client retries while the SLAM loop
 continues running. This lets playback resume after a reset or server restart.
+
+### `mslam` options
+
+```
+mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
+      [--map map.ply] [--initial-pose x,y,z,heading] [--save-map map.ply] [-h]
+```
+
+- `-c, --config <file>` the JSON configuration.
+- `-t, --trajectory <file>` on exit (SIGINT/SIGTERM) write the trajectory in the
+  TUM format (see "Trajectory export (TUM)").
+- `--mode <mapping|localization>` overrides `slam.mode`.
+- `--map <file.ply>` is the map to localize in: it overrides `localization.map`
+  and implies `--mode localization` (an error with `--mode mapping`). A relative
+  path is relative to the working directory, unlike the one in the config file.
+- `--initial-pose <x,y,z,heading>` overrides `localization.initial_pose` (four
+  finite numbers, m and rad, in the map frame); an error unless the start is
+  localization.
+- `--save-map <file.ply>` on exit (SIGINT/SIGTERM) write the accumulated map
+  (every published increment, what `GetMap` serves) as a binary PLY that
+  `bench_slam`'s `--save-map`, the viewer and `readPlyPointCloud` read. It is
+  allowed in every mode, refused when it names the file `--map` reads, and
+  checked writable before the run (an existing file is not touched until then).
+  With `-t` or `--save-map` the program calls `finish()` first (with the pose
+  graph the last keyframe joins and the loops close), then writes the TUM file,
+  then the map.
+- `-h, --help` the usage text.
+
+The options override the config file whatever their order, and the localization
+block is validated after them. Until the pipeline implements localization (Step
+4d) a localization start prints `error: slam.mode localization is not
+implemented yet (todo.md, Step 4d)` and exits with 1.
 
 ## Recording
 
@@ -685,6 +762,15 @@ Other options:
   commit, minimum times, pose), to follow the timings from one change to the
   next.
 
+`--mode <mapping|localization>` overrides `slam.mode`, `--map <file.ply>` names
+the map to localize in (it overrides `localization.map`, a relative path is
+relative to the working directory, and it implies `--mode localization`; an error
+with `--mode mapping`) and `--initial-pose <x,y,z,heading>` (m, rad, map frame)
+overrides `localization.initial_pose` and needs a localization start. The
+localization block is validated after the overrides. Until Step 4d of the plan a
+localization run ends with `error: slam.mode localization is not implemented
+yet (todo.md, Step 4d)` and exit code 1.
+
 `--strategy <odometry|pose_graph>` overrides `slam.strategy`. With
 `pose_graph` each run ends with `SlamPipeline::finish()` (the open keyframe
 joins the graph, the worker drains) and more lines follow the usual ones:
@@ -719,7 +805,10 @@ arriving, for example a paused `playback_publisher`), `SENSOR_LINK_DISCONNECTED`
 the last scan and IMU sample (-1 if none yet). The Python viewer shows it as a
 second LED below the connection LED (see `client/README.md`).
 
-It also reports the estimator: `strategy` (`SLAM_STRATEGY_ODOMETRY` or
+It also reports the mode (`mode`: `SLAM_MODE_MAPPING` or
+`SLAM_MODE_LOCALIZATION`; the server learns it from `ISlamOutput::updateMode`,
+which the pipeline calls once at construction in every mode) and the
+estimator: `strategy` (`SLAM_STRATEGY_ODOMETRY` or
 `SLAM_STRATEGY_POSE_GRAPH`) and, for the pose graph, `graph_version` (increases
 with every result of the back end), `keyframes` and `loop_closures` (accepted
 loop edges); all 0 for odometry. The viewer picks `StreamKeyframes` instead of

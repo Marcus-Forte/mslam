@@ -4,6 +4,7 @@
 
 #include "mslam/slam/Transform.hh"
 
+#include <stdexcept>
 #include <utility>
 
 namespace mslam {
@@ -39,6 +40,13 @@ SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
     : slam_(slam), config_(config), logger_(std::move(logger)), output_(output),
       map_(slam.map()), preprocessor_(config.preprocessor, logger_),
       sync_(config.with_imu, config.preprocessor.points_per_second, logger_) {
+  // Refused before anything is published, so no binary silently maps when it
+  // was asked to localize.
+  if (config_.mode == SlamMode::Localization) {
+    throw std::invalid_argument(
+        "slam.mode localization is not implemented yet (todo.md, Step 4d)");
+  }
+  output_.updateMode(SlamMode::Mapping);
   if (config_.strategy == SlamStrategy::PoseGraph) {
     backend_ = std::make_unique<PoseGraphBackend>(config_.pose_graph, logger_);
     applied_result_ = backend_->latestResult();

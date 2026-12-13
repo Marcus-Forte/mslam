@@ -642,6 +642,61 @@ TEST_F(SlamServerTest, StatusReportsThePoseGraph) {
   EXPECT_EQ(response.graph_version(), 0U);
 }
 
+TEST_F(SlamServerTest, StatusReportsTheMappingModeByDefault) {
+  sensors::Empty request;
+  sensors::SlamStatus response;
+  ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
+  EXPECT_EQ(response.mode(), sensors::SLAM_MODE_MAPPING);
+}
+
+TEST_F(SlamServerTest, StatusFollowsUpdateMode) {
+  sensors::Empty request;
+  sensors::SlamStatus response;
+  server_.updateMode(mslam::SlamMode::Localization);
+  ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
+  EXPECT_EQ(response.mode(), sensors::SLAM_MODE_LOCALIZATION);
+  // Independent of the graph status and of a reset.
+  server_.updateGraphStatus({});
+  server_.reset();
+  ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
+  EXPECT_EQ(response.mode(), sensors::SLAM_MODE_LOCALIZATION);
+  EXPECT_EQ(response.strategy(), sensors::SLAM_STRATEGY_ODOMETRY);
+  server_.updateMode(mslam::SlamMode::Mapping);
+  ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
+  EXPECT_EQ(response.mode(), sensors::SLAM_MODE_MAPPING);
+}
+
+TEST_F(SlamServerTest, AccumulatedMapIsWhatGetMapServes) {
+  EXPECT_TRUE(server_.accumulatedMap().empty());
+
+  // More chunks than one lock acquisition copies, so the sliced copy is used.
+  std::size_t expected_points = 0;
+  for (std::size_t i = 0; i < 2500; ++i) {
+    server_.updateMapIncrement(cloudOf(1 + i % 3));
+    expected_points += 1 + i % 3;
+  }
+  server_.updateMapIncrement(std::make_shared<const mslam::PointCloud>(
+      mslam::PointCloud{{7.0F, 8.0F, 9.0F, 10.0F}}));
+  ++expected_points;
+
+  const auto map = server_.accumulatedMap();
+  ASSERT_EQ(map.size(), expected_points);
+  EXPECT_EQ(map.back().x, 7.0F);
+
+  sensors::Empty request;
+  sensors::PointCloud3 served;
+  ASSERT_TRUE(service().GetMap(nullptr, &request, &served).ok());
+  ASSERT_EQ(static_cast<std::size_t>(served.x_size()), map.size());
+  for (std::size_t i = 0; i < map.size(); ++i) {
+    ASSERT_EQ(served.x(static_cast<int>(i)), map[i].x) << i;
+    ASSERT_EQ(served.y(static_cast<int>(i)), map[i].y) << i;
+    ASSERT_EQ(served.z(static_cast<int>(i)), map[i].z) << i;
+  }
+
+  server_.reset();
+  EXPECT_TRUE(server_.accumulatedMap().empty());
+}
+
 TEST_F(SlamServerTest, ASharedIncrementIsStoredWithoutACopy) {
   const auto cloud = std::make_shared<const mslam::PointCloud>(
       mslam::PointCloud{{1.0F, 2.0F, 3.0F, 4.0F}});
@@ -697,6 +752,22 @@ TEST_F(SlamServerTest, StatusReportsTheSensorLink) {
   server_.setSensorStatus(nullptr);
   ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
   EXPECT_EQ(response.sensor_link(), sensors::SENSOR_LINK_UNKNOWN);
+}
+
+TEST(SlamServerStatus, ReportsTheModeOverTheWire) {
+  RunningServer rs;
+  const auto get = [&] {
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + 5s);
+    sensors::SlamStatus status;
+    EXPECT_TRUE(rs.stub->GetStatus(&context, sensors::Empty{}, &status).ok());
+    return status;
+  };
+  EXPECT_EQ(get().mode(), sensors::SLAM_MODE_MAPPING);
+  rs.server.updateMode(mslam::SlamMode::Localization);
+  EXPECT_EQ(get().mode(), sensors::SLAM_MODE_LOCALIZATION);
+  rs.server.updateMode(mslam::SlamMode::Mapping);
+  EXPECT_EQ(get().mode(), sensors::SLAM_MODE_MAPPING);
 }
 
 TEST(SlamServerStatus, IsServedOverTheWire) {

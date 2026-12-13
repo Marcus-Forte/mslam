@@ -109,6 +109,7 @@ TumExportInfo describeTumExport(const SlamConfiguration &config,
   info.mode = config.mode;
   info.localization_map = config.localization.map;
   info.localization_map_hash = pipeline.localizationMapHash();
+  info.mode_segments = pipeline.modeSegments();
   info.points_per_second = config.preprocessor.points_per_second;
   info.config_path = std::move(config_path);
   info.deskew = config.preprocessor.deskew;
@@ -140,8 +141,13 @@ std::vector<std::string> tumHeaderLines(const TumExportInfo &info) {
       "# timestamp = time of the scan's last point (registration "
       "time), seconds");
   if (info.mode == SlamMode::Localization) {
-    lines.push_back(fmt::format("# frame = map (localized against {}, frozen)",
-                                info.localization_map));
+    lines.push_back(
+        info.mode_segments.size() > 1
+            ? fmt::format("# frame = map (localized against {} at the start, "
+                          "then switched; see modes)",
+                          info.localization_map)
+            : fmt::format("# frame = map (localized against {}, frozen)",
+                          info.localization_map));
     if (!info.localization_map_hash.empty()) {
       lines.push_back(fmt::format("# localization map hash = fnv1a64:{} (of "
                                   "the file's bytes; not cryptographic)",
@@ -152,6 +158,18 @@ std::vector<std::string> tumHeaderLines(const TumExportInfo &info) {
         corrected ? "# frame = map (loop-corrected: each scan carries the "
                     "correction of its keyframe)"
                   : "# frame = odom (odometry strategy: no loop correction)");
+  }
+  if (info.mode_segments.size() > 1) {
+    std::string modes;
+    for (const ModeSegment &segment : info.mode_segments) {
+      modes += fmt::format("{}{} from {}", modes.empty() ? "" : ", ",
+                           toString(segment.mode),
+                           segment.start_ns ? formatStamp(*segment.start_ns)
+                                            : std::string("(no scan)"));
+    }
+    lines.push_back("# modes = " + modes +
+                    " (the first scan of each segment; the rows are map-frame "
+                    "poses in all of them)");
   }
   lines.emplace_back("# pose = LiDAR sensor frame in that frame (position in "
                      "m, unit quaternion)");

@@ -177,6 +177,19 @@ public:
    */
   void changeFrame(const Eigen::Affine3d &T_new_old);
 
+  /**
+   * @brief Registers against another map from the next Update() on (the
+   * mapping-to-localization switch hands it the frozen map).
+   *
+   * Drops what depends on the old map: nothing today (the surface normals are
+   * recomputed every scan; the day a cache of them exists, keyed on the map's
+   * pointer and contentVersion(), it is cleared here) and leaves the rest of
+   * the state alone: pose, velocity, biases, preintegration, the IMU clock.
+   * @p map must be in the frame the state is in (see changeFrame()).
+   * \throws std::invalid_argument for a null map.
+   */
+  void setMap(std::shared_ptr<IMap> map);
+
 private:
   bool TryInitializeGravityAlignment(const msensor::IMUData &imuData);
 

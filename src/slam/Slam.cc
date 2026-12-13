@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -139,6 +141,13 @@ void Slam::changeFrame(const Eigen::Affine3d &T_new_old) {
   };
   transform(state_);
   transform(previous_state_);
+}
+
+void Slam::setMap(std::shared_ptr<IMap> map) {
+  if (!map) {
+    throw std::invalid_argument("Slam::setMap: null map");
+  }
+  map_ = std::move(map);
 }
 
 bool Slam::TryInitializeGravityAlignment(const msensor::IMUData &imuData) {

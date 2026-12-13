@@ -611,8 +611,66 @@ ms with 4 threads, `bench_slam`'s `alignment time`) runs inside one scan's
 processing, so live a scan can overrun the sampling interval and the next one be
 dropped by the input queue; this is accepted: the requirement is read for the
 Tracking state only, and the states Initializing, WaitingForPose and the Lost
-timeout are exempt. Part 2 of Step 4d (runtime switch) and Step 4e (the Lost
-policy) are not in this part.
+timeout are exempt. Step 4e (the Lost policy) is not in this part. The
+synchronous build of the frozen map at a switch (below) is exempt too: it runs
+between two scans, once per switch, and is timed and logged.
+
+## Switching modes
+
+`SlamPipeline::setMode(SlamMode)` switches a running pipeline between mapping
+and localization (todo.md, "Switching modes at runtime"). It is called by the
+thread that owns the pipeline, between two scans, and is applied at once; it
+returns a `ModeChange` (switched, no-op when already in the mode, or refused
+with a reason, in which case nothing changed). It is refused with the IMU or
+the LiDAR off, to localization while the first `kInitScans` scans seed the map
+or when nothing was published, and to mapping unless the `Localizer` is in
+`Tracking` with its acceptance confirmed (Initializing, Lost and WaitingForPose
+have no trustworthy pose to map from). `updateMode()` is called at each switch;
+`modeSegments()` lists the stretches in order, each with the registration time
+of its first scan, and the TUM header says them in a `# modes =` line (written
+only when there is more than one, so an unswitched file is unchanged). Every
+row is a map-frame pose in all of them.
+
+**Mapping to localization.** With the pose graph the back end is sealed and
+drained first, as `finish()` does, and its final result is applied (the map is
+re-sent only if the drain moved it; the final optimization can move
+`T_map_odom` by a few millimetres, which is the one pose step a switch can
+make, and `bench_slam` prints it). Every record is then resolved with
+`resolveTrajectory` and stored fixed (keyframe -1, the map pose), the
+estimator is moved into the map frame (`Slam::changeFrame(T_map_odom)`) and the
+back end is released. The frozen map is `LocalizationMap::forSwitch` over the
+clouds the session published: the final result's keyframe clouds (pose graph)
+or every increment published since the start (odometry: the pipeline keeps
+them as shared pointers, publishing through the shared overload, which stores
+the same pointer), plus the background, i.e. whatever was loaded or frozen
+before (the PLY chunks of a localization start, or the map of an earlier
+localization segment). It is built synchronously, timed and logged;
+`Slam::setMap` points the estimator at it and the `Localizer` starts directly in
+`Tracking` at the current map-frame pose (no window, no confirmation). Nothing
+is re-published and the map epoch stays.
+
+**Localization to mapping.** `LocalizationMap::releaseForMapping()` unfreezes
+the same `VoxelHashMap` that `Slam` already registers against, so pruning
+resumes and the frame stays: the map frame is the new odom frame
+(`T_map_odom` identity). Every cloud published so far becomes the background
+list. Odometry goes on publishing increments. With the pose graph a fresh back
+end opens its first keyframe at the current pose (its gauge; no seed scans), and
+the keyframe stream starts a new sequence next to the point map:
+`ISlamOutput::resetKeyframes()` (`SlamServer` bumps `keyframe_epoch_` and
+clears the keyframes and the pose table, but not the points and not
+`map_epoch_`), then the background goes out as fixed keyframes 0..m-1 (one per
+background cloud, identity pose), then the back end's keyframes with their ids
+offset by m, and a pose table is m identities followed by the back end's poses.
+Only the output side is offset: the back end's ids, records and
+`resolveTrajectory` are not. `GraphStatus.keyframes` counts the back end's
+keyframes. No loop closes against the background, and a re-send publishes the
+background clouds first, then the back end's. A switch never seeds again.
+
+Small odometry increments are merged into clouds of at most 65536 points when
+they become the background, in order, so the frozen map is built the same and
+the stream does not carry hundreds of one-scan keyframes. `reset()` in mapping
+clears everything (the background, the segments and the offset included); in
+localization it keeps the frozen map, as for a localization start.
 
 ## Notes
 

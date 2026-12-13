@@ -954,6 +954,55 @@ TEST(SlamServerStreamKeyframes, AResetAnnouncesANewEpochAtOnce) {
   EXPECT_EQ(message.added().id(), 0U);
 }
 
+TEST(SlamServerStreamKeyframes, ResetKeyframesStartsANewKeyframeEpochOnly) {
+  // The switch from localization to mapping: a new keyframe sequence next to a
+  // point map that stays as it is.
+  RunningServer rs;
+  addKeyframes(rs.server, 0, 2);
+  rs.publish(2, 4);
+  KeyframeStream keyframes(rs);
+  const uint64_t keyframe_epoch = keyframes.readEpoch();
+  KeyframeMessage message;
+  ASSERT_TRUE(keyframes.next(message));
+  ASSERT_TRUE(keyframes.next(message));
+  MapStream map(rs);
+  Chunk first;
+  ASSERT_TRUE(map.next(first));
+  const uint64_t map_epoch = first.epoch();
+  auto before = map.readUntil(2);
+  ASSERT_FALSE(before.empty());
+  expectSequence(before, 0, 2, 0, 8);
+
+  rs.server.resetKeyframes();
+  ASSERT_TRUE(keyframes.next(message));
+  ASSERT_EQ(message.payload_case(), KeyframeMessage::kEpochReset);
+  EXPECT_NE(message.epoch_reset().epoch(), keyframe_epoch);
+  EXPECT_NE(message.epoch_reset().epoch(), 0U);
+  const uint64_t second_epoch = message.epoch_reset().epoch();
+
+  // Ids restart at 0 in the new epoch.
+  addKeyframes(rs.server, 0, 1);
+  ASSERT_TRUE(keyframes.next(message));
+  ASSERT_EQ(message.payload_case(), KeyframeMessage::kAdded);
+  EXPECT_EQ(message.added().epoch(), second_epoch);
+  EXPECT_EQ(message.added().id(), 0U);
+
+  // The point map is untouched: the same epoch, the history still there, and a
+  // new increment follows at the next offset.
+  rs.publish(1, 4);
+  auto after = map.readUntil(3);
+  ASSERT_FALSE(after.empty());
+  for (const auto &chunk : after) {
+    EXPECT_EQ(chunk.epoch(), map_epoch);
+  }
+  expectSequence(after, 2, 3, 8, 4);
+  MapStream fresh(rs);
+  Chunk announce;
+  ASSERT_TRUE(fresh.next(announce));
+  EXPECT_EQ(announce.epoch(), map_epoch);
+  expectSequence(fresh.readUntil(3), 0, 3, 0, 12);
+}
+
 TEST(SlamServerStreamKeyframes, ClearingTheMapKeepsTheKeyframeEpoch) {
   // The pipeline re-sends the point map after every optimization with
   // clearMap(); the keyframes must survive it.

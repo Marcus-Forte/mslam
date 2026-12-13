@@ -121,8 +121,10 @@ its dominant horizontal surface is not facing +z), publish it once, wait for the
 sensor to be still for `init_scans` scans, align them to the map (the initial
 alignment below), and then register every scan against the frozen map: the
 pose is in the map's frame, and nothing is added to the map or to the pose
-graph (whatever `slam.strategy` says). Not there yet: switching mode at
-runtime, and the Lost and recovery values are provisional (Step 4e). The
+graph (whatever `slam.strategy` says). The pipeline can also switch mode at
+runtime between scans (`SlamPipeline::setMode()`, `bench_slam --switch`,
+docs/arch.md "Switching modes"; the RPC and the client are later steps). The
+Lost and recovery values are provisional (Step 4e). The
 trajectory file of a localization run (`-t`, `--tum`) says `frame = map
 (localized against <file>, frozen)` with a hash of the map file's bytes
 (FNV-1a 64, not cryptographic) and has a row for every scan once the
@@ -831,6 +833,25 @@ Tracking or Lost; the scans of the initial window are in the `--tum` file only
 starts, once per run. Example: with the map a pose-graph run of `living_room_garden` saved,
 the same recording is accepted at scan 10, confirmed at 11 and tracks the 1119
 later scans with no Lost scan.
+
+`--switch <scan>=<mode>[,<scan>=<mode>...]` switches the pipeline's mode at
+runtime (`SlamPipeline::setMode()`, docs/arch.md "Switching modes"): the scan is
+the 1-based index of the processed scan the switch comes before, the entries are
+strictly increasing and applied in order, and a refused switch prints its reason
+and the run goes on. Each switch prints one line,
+`switch: scan=800 to=localization result=switched | frozen map built in 5.8 ms:
+153068 points, 39310 voxels | pose jump 0.000 mm / 0.000 mrad`: the result
+(`switched`, `no-op` or `refused (<reason>)`), for a switch to localization the
+build time of the frozen map and its points and voxels, and the step of the
+published pose across the switch (with the pose graph it is what the final drain
+of the back end moved, a few millimetres). After the run a `modes:` line lists
+the segments and the time spent in the switches. A switch to localization needs
+a map built from at least `kInitScans` scans and to mapping a tracking
+`Localizer`, so on a recording that leaves the mapped area (`living_room_garden`
+walks out of what 400 scans cover) the localization is lost and `800=mapping`
+is refused; `800=localization,1000=mapping` works. The `--tum` header gets a
+`# modes =` line when switches were applied. Without `--switch` the output is
+unchanged.
 
 `--strategy <odometry|pose_graph>` overrides `slam.strategy`. With
 `pose_graph` each run ends with `SlamPipeline::finish()` (the open keyframe

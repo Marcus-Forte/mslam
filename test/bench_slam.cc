@@ -14,6 +14,7 @@
 //              [--strategy <odometry|pose_graph>]
 //              [--mode <mapping|localization>] [--map <map.ply>]
 //              [--initial-pose x,y,z,heading]
+//              [--switch <scan>=<mode>[,<scan>=<mode>...]]
 //
 // Prints one line per run: the scan count, the total and per-stage wall time
 // in milliseconds and the final pose. It is not registered with CTest.
@@ -88,6 +89,17 @@
 // fraction, RMS, uniqueness, translation and rotation information), the map's
 // size and the alignment time. The TUM header names the map file and its hash.
 // --save-map writes the published map (the loaded one, unchanged).
+//
+// --switch drives SlamPipeline::setMode() deterministically: `400=localization,
+// 800=mapping` switches before the 400th processed scan (1-based, counted from
+// the first scan of the recording) and again before the 800th, in order
+// (strictly increasing). Each switch prints one `switch:` line: the scan, the
+// result (switched, no-op or refused with its reason: the run goes on), the
+// build time of the frozen map with its points and voxels, and the jump of the
+// published pose across the switch in mm / mrad (with the pose graph it
+// includes what the final drain of the back end moved). Without --switch the
+// output is unchanged. With switches the final line `modes:` lists the
+// segments. A localization start can switch to mapping and back as well.
 //
 // --strategy overrides slam.strategy. With pose_graph the run ends with
 // SlamPipeline::finish() (the open keyframe joins the graph and the back end
@@ -236,6 +248,52 @@ void printLocalization(const mslam::SlamPipeline &pipeline,
   }
 }
 
+struct ModeSwitch {
+  std::size_t scan = 0; ///< 1-based processed scan the switch comes before
+  mslam::SlamMode mode = mslam::SlamMode::Mapping;
+};
+
+/// Parses `400=localization,800=mapping`; nullopt when malformed or not
+/// strictly increasing.
+std::optional<std::vector<ModeSwitch>> parseSwitches(std::string_view text) {
+  std::vector<ModeSwitch> out;
+  while (!text.empty()) {
+    const auto comma = text.find(',');
+    const std::string_view item = text.substr(0, comma);
+    text = comma == std::string_view::npos ? std::string_view{}
+                                           : text.substr(comma + 1);
+    const auto eq = item.find('=');
+    if (eq == std::string_view::npos || eq == 0) {
+      return std::nullopt;
+    }
+    ModeSwitch entry;
+    const std::string_view number = item.substr(0, eq);
+    const auto [end, ec] = std::from_chars(
+        number.data(), number.data() + number.size(), entry.scan);
+    if (ec != std::errc{} || end != number.data() + number.size() ||
+        entry.scan == 0) {
+      return std::nullopt;
+    }
+    const auto mode = mslam::parseSlamMode(std::string(item.substr(eq + 1)));
+    if (!mode || (!out.empty() && entry.scan <= out.back().scan)) {
+      return std::nullopt;
+    }
+    entry.mode = *mode;
+    out.push_back(entry);
+  }
+  if (out.empty()) {
+    return std::nullopt;
+  }
+  return out;
+}
+
+/// The pose the output shows: the map pose (with the pose graph the odom pose
+/// corrected by T_map_odom).
+Eigen::Affine3d publishedPose(const mslam::SlamPipeline &pipeline,
+                              const mslam::Slam &slam) {
+  return Eigen::Affine3d(pipeline.mapFromOdom() * slam.getTransform());
+}
+
 /// Pose-graph strategy: the back end's counters and the final pose in both
 /// frames.
 void printPoseGraph(const mslam::PoseGraphResult &graph,
@@ -379,6 +437,7 @@ int usage(const char *program) {
                "[--strategy odometry|pose_graph] "
                "[--mode mapping|localization] [--map map.ply] "
                "[--initial-pose x,y,z,heading] "
+               "[--switch scan=mode[,scan=mode...]] "
                "[--log-level level]\n"
                "  --save-map writes the final map (all published increments) "
                "of the last run\n"
@@ -398,6 +457,9 @@ int usage(const char *program) {
                "localization.map and implies --mode localization\n"
                "  --initial-pose x,y,z,heading (m, rad, map frame) overrides "
                "localization.initial_pose; needs a localization start\n"
+               "  --switch 400=localization,800=mapping switches the mode "
+               "before the given (1-based) processed scans; a refused switch "
+               "is printed and the run goes on\n"
                "  --log-level trace|debug|info|warning|error shows the log "
                "(default: off)\n",
                program);
@@ -418,6 +480,7 @@ static int runBench(int argc, char **argv) {
   std::optional<bool> deskew_translation;
   std::optional<unsigned> num_threads;
   std::optional<mslam::SlamStrategy> strategy;
+  std::vector<ModeSwitch> switches;
   mslam::LocalizationOverrides localization;
   std::optional<spdlog::level::level_enum> log_level;
   for (int i = 1; i < argc; ++i) {
@@ -476,6 +539,20 @@ static int runBench(int argc, char **argv) {
         std::fprintf(stderr, "error: invalid --strategy %s\n", argv[i]);
         return usage(argv[0]);
       }
+    } else if (arg == "--switch") {
+      if (i + 1 >= argc) {
+        return usage(argv[0]);
+      }
+      auto parsed = parseSwitches(argv[++i]);
+      if (!parsed) {
+        std::fprintf(stderr,
+                     "error: invalid --switch %s: expected "
+                     "<scan>=<mapping|localization>[,...] with 1-based, "
+                     "strictly increasing scans\n",
+                     argv[i]);
+        return usage(argv[0]);
+      }
+      switches = std::move(*parsed);
     } else if (arg == "--mode") {
       if (i + 1 >= argc) {
         return usage(argv[0]);
@@ -641,15 +718,46 @@ static int runBench(int argc, char **argv) {
     // One row per registered scan, buffered per run so that only the last
     // run's rows reach the file.
     std::string trajectory_rows;
+    std::size_t next_switch = 0;
+    std::size_t processed = 0;
+    const auto apply_switches = [&] {
+      while (next_switch < switches.size() &&
+             switches[next_switch].scan == processed + 1) {
+        const ModeSwitch &request = switches[next_switch++];
+        const Eigen::Affine3d before = publishedPose(pipeline, slam);
+        const mslam::ModeChange change = pipeline.setMode(request.mode);
+        const Eigen::Affine3d after = publishedPose(pipeline, slam);
+        const Eigen::Affine3d jump = before.inverse() * after;
+        const Eigen::AngleAxisd turn(jump.linear());
+        std::printf("  switch: scan=%zu to=%s result=%s", request.scan,
+                    mslam::toString(request.mode).data(),
+                    change.switched()  ? "switched"
+                    : change.refused() ? "refused"
+                                       : "no-op");
+        if (change.refused()) {
+          std::printf(" (%s)", change.reason.c_str());
+        }
+        if (change.switched() &&
+            request.mode == mslam::SlamMode::Localization) {
+          std::printf(" | frozen map built in %.1f ms: %zu points, %zu voxels",
+                      change.build_ms, change.map_points, change.map_voxels);
+        }
+        std::printf(" | pose jump %.3f mm / %.3f mrad\n",
+                    1e3 * jump.translation().norm(),
+                    1e3 * std::abs(turn.angle()));
+      }
+    };
     const auto drain = [&](bool flush) {
       while (!pending.empty() &&
              (flush || pipeline.imuCovers(pending.front()))) {
+        apply_switches();
         // The seed scans are inserted at the identity pose, not registered:
         // the state after them is no pose of theirs, so they get no row.
         // In localization the row is the pipeline's call: a scan that was
         // registered and ended in Tracking or Lost.
         const bool seed = pipeline.seeding();
         pipeline.processSyncedScan(pending.front());
+        ++processed;
         const bool has_row = pipeline.localizer() != nullptr
                                  ? pipeline.lastScanTracked()
                                  : !seed;
@@ -738,6 +846,16 @@ static int runBench(int argc, char **argv) {
 
     if (pipeline.localizer() != nullptr) {
       printLocalization(pipeline, config);
+    }
+    if (!switches.empty()) {
+      std::printf("  modes:");
+      for (const auto &segment : pipeline.modeSegments()) {
+        std::printf(" %s from %s;", mslam::toString(segment.mode).data(),
+                    segment.start_ns ? std::to_string(*segment.start_ns).c_str()
+                                     : "(no scan)");
+      }
+      std::printf(" switch time %.1f ms\n",
+                  toMs(pipeline.timings().mode_switch));
     }
 
     if (const auto graph = pipeline.backendResult()) {

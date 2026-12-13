@@ -225,6 +225,17 @@ void Localizer::beginEpisode(std::vector<AlignmentHint> hints) {
   updatePrior();
 }
 
+void Localizer::startTracking(const Eigen::Affine3d &pose) {
+  beginEpisode(start_hints_);
+  state_ = LocalizationState::Tracking;
+  estimate_ = pose;
+  last_good_ = pose;
+  logger_->info("Localizer: tracking from the pose of the mapping session "
+                "({:.3f}, {:.3f}, {:.3f})",
+                pose.translation().x(), pose.translation().y(),
+                pose.translation().z());
+}
+
 void Localizer::setPose(const AlignmentHint &hint) {
   if (!isValidHint(hint)) {
     refuse("setPose: the hint must be finite with sigmas >= 0");

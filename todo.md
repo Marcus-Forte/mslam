@@ -1306,7 +1306,8 @@ Each step is one engineer task with its tests, reviewed before the next.
       each at most); the simulator is noise-free; the grid hints are
       deterministic offsets, not a distribution; times are for the dev
       container and one thread count per column.
-- [ ] **Step 4d, pipeline integration.**
+- [x] **Step 4d, pipeline integration.** (done 2026-12-13: part 1, the
+  localization start, commit e1fbe1e; part 2, the runtime switch, below)
   - The early dispatch, and the map published at construction.
   - The output contract above: one transformed scan per processed scan.
   - Records:
@@ -1328,14 +1329,70 @@ Each step is one engineer task with its tests, reviewed before the next.
     stall the `SensorInput` IMU queue starts dropping samples
     (`SensorInput.hh:29`).
   - The runtime switch (2026-12-13, "Switching modes at runtime"):
-    `SlamPipeline::requestMode()` applied between scans; in odometry the
+    `SlamPipeline::setMode()` applied between scans; in odometry the
     pipeline keeps its published increments as shared pointers; the
     map-to-localization build and `changeFrame`; the localization-to-mapping
     hand-over; `bench_slam --switch <scan>=<mode>[,...]`; the TUM header's
     mode segments. Design review first on keyframe ids and the keyframe-stream
     epoch across pose-graph segments.
-  - **Part 1 result (2026-12-13, not ticked: part 2, the runtime switch, is
-    not built).** A localization start works end to end in `bench_slam` and
+  - **Part 2 result (2026-12-13, `SlamPipeline::setMode()`, `bench_slam
+    --switch`; design in `docs/arch.md`, "Switching modes").**
+    - API: `ModeChange setMode(SlamMode)` (`switched` / `no-op` / `refused` with
+      the reason, `build_ms`, `map_points`, `map_voxels`), `mode()`,
+      `modeSegments()`, `backgroundClouds()`, `backgroundKeyframes()`;
+      `Slam::setMap()`, `Localizer::startTracking()` / `releaseMap()` (additive);
+      `ISlamOutput::resetKeyframes()` (default no-op; `SlamServer` bumps only
+      the keyframe epoch); the TUM header's `# modes =` line (only after a
+      switch); `bench_slam --switch`.
+    - Odometry increments are now published through the shared overload
+      (`make_shared<const PointCloud>`, kept for the freeze); `SlamServer` stores
+      the same pointer. A localization start sets `init_scan_count_` to
+      `kInitScans` (no seeding after a switch, `seeding()` is false there).
+    - Tests: 9 `SlamPipelineSwitch.*` (both strategies, no pose jump, fixed
+      records, refusals, no-op, loc-to-mapping content and pruning, keyframe
+      epoch / background keyframes / pose table / re-send order, full
+      M-L-M-L sequence, `reset()` in both modes), 1 `SlamServerStreamKeyframes`
+      (`resetKeyframes()` over the wire: new keyframe epoch, same map epoch), 1
+      header test; `ctest --preset gcc` 726 of 726 (35 s), `ctest --preset
+      gcc-integration` 3 of 3 (46.5 s).
+    - Unchanged outputs: `bench_slam` of `mslam.jsonc` and
+      `mslam_pose_graph.jsonc` on `living_room_garden` (TUM, CSV and stdout with
+      the timings normalised) and `register_scans` on the registration clouds
+      equal `build/baseline/` byte for byte (the shared-pointer odometry change
+      changes nothing).
+    - Measured (dev container aarch64, GCC 16, `living_room_garden`, 1 run;
+      `--threads 1` and `4` give byte-identical TUM and CSV in every run below).
+      `800=localization,1000=mapping` odometry: frozen map 153068 points in
+      39310 voxels built in 5.8 ms, pose jump 0.000 mm at both switches, the TUM
+      step across the switches 36.9 and 43.6 mm against a median 33.3 mm
+      (neighbours 28 to 44 mm), final pose 0.221 mm from the no-switch run.
+      Pose graph: 87772 points in 37185 voxels in 4.0 ms; the drain moved the
+      published pose by 2.697 mm / 3.068 mrad at the first switch (its final
+      optimization, not a jump of the estimator), the TUM step 40.2 and 41.2 mm
+      against a median 33.4 mm, final pose 1.6 mm from the no-switch run (which
+      has its own loop corrections). With `1060=localization` added: second
+      freeze 154355 points (odometry, 9.9 to 11.7 ms) and 92616 (pose graph,
+      5.4 ms), 70 tracked scans and no Lost scan, final pose 0.33 mm (odometry)
+      and 1.5 mm (pose graph) from the no-switch run, total time in the
+      switches 23.8 and 36.7 ms.
+    - The requested `400=localization,800=mapping` is refused at 800 on this
+      recording, correctly: the walk leaves the 400-scan map at about scan 420
+      (up to 6 m from it), the Localizer is Lost after 5 bad scans and
+      WaitingForPose after 10 s, and mapping needs Tracking. The frozen map
+      (77219 points, 19330 voxels, built in 3.1 ms; pose graph 54232 / 19315 in
+      2.2 ms) is exactly the published one. Use `800=localization,1000=mapping`
+      for a switch back. Both runs are bit-identical at 1 and 4 threads.
+    - ASan and UBSan (`/tmp/mslam-asan`, `-O1`): the pose-graph run with
+      `800=localization,1000=mapping,1060=localization` and the 20 tests of
+      `SlamPipelineSwitch.*` and `SlamPipelineLocalization.*` are clean (38.6 s
+      for the run). Its poses differ from the release build's in the last
+      digits and the pose jump at 800 is 6.7 mm there (the loop decisions
+      round differently), as for any other flags.
+    - Not done: the RPC and the `ISlamControl` wiring (Step 5), the client
+      (Step 6); no TSan (the runtime does not run in this container). The
+      synchronous build of the frozen map is exempt from MSLAM-REQ-005 in the
+      docs only (`requirements.md` untouched).
+  - **Part 1 result (2026-12-13).** A localization start works end to end in `bench_slam` and
     `mslam`:
     - `SlamPipeline(slam, config, logger, output, std::optional<LocalizationStart>)`
       (`LocalizationStart`: map, path, hash, hints, optional aligner); the

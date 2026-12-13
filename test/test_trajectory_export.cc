@@ -346,6 +346,48 @@ TEST(TumTrajectory, ALocalizationHeaderNamesTheLocalizationMap) {
   }
 }
 
+TEST(TumTrajectory, TheHeaderListsTheModeSegmentsOnlyAfterASwitch) {
+  mslam::TumExportInfo info;
+  info.points_per_second = 200000;
+  const auto plain = mslam::tumHeaderLines(info);
+
+  // One segment (the run's own mode): the header is the one it always was.
+  info.mode_segments = {{mslam::SlamMode::Mapping, 1'500'000'000LL}};
+  EXPECT_EQ(mslam::tumHeaderLines(info), plain);
+
+  info.mode_segments = {{mslam::SlamMode::Mapping, 1'500'000'000LL},
+                        {mslam::SlamMode::Localization, 2'250'000'001LL},
+                        {mslam::SlamMode::Mapping, std::nullopt}};
+  const auto lines = mslam::tumHeaderLines(info);
+  ASSERT_EQ(lines.size(), plain.size() + 1);
+  std::vector<std::string> modes;
+  for (const auto &line : lines) {
+    if (line.rfind("# modes =", 0) == 0) {
+      modes.push_back(line);
+    }
+  }
+  ASSERT_EQ(modes.size(), 1U);
+  EXPECT_NE(modes[0].find("mapping from 1.500000000, localization from "
+                          "2.250000001, mapping from (no scan)"),
+            std::string::npos)
+      << modes[0];
+
+  // A localization start that switched says so in its frame line.
+  info.mode = mslam::SlamMode::Localization;
+  info.localization_map = "maps/house.ply";
+  info.mode_segments = {{mslam::SlamMode::Localization, 1'000'000'000LL},
+                        {mslam::SlamMode::Mapping, 2'000'000'000LL}};
+  bool found = false;
+  for (const auto &line : mslam::tumHeaderLines(info)) {
+    if (line.rfind("# frame =", 0) == 0) {
+      EXPECT_NE(line.find("maps/house.ply"), std::string::npos);
+      EXPECT_NE(line.find("then switched"), std::string::npos) << line;
+      found = true;
+    }
+  }
+  EXPECT_TRUE(found);
+}
+
 TEST(TumTrajectory, ALocalizationHeaderNamesTheMapHashWhenKnown) {
   mslam::TumExportInfo info;
   info.mode = mslam::SlamMode::Localization;

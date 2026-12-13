@@ -1,9 +1,11 @@
 #pragma once
 
+#include "mslam/config/IConfig.hh"
 #include "mslam/slam/posegraph/PoseGraphBackend.hh"
 
 #include <Eigen/Geometry>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -25,6 +27,15 @@ struct ScanRecord {
   /// One of the first SlamPipeline::kInitScans scans: inserted at the identity
   /// pose, not registered and not deskewed.
   bool seed = false;
+};
+
+/// One stretch of a run in one mode (SlamPipeline::modeSegments(); the TUM
+/// header's `# modes =` line).
+struct ModeSegment {
+  SlamMode mode = SlamMode::Mapping;
+  /// The registration time of the first scan processed in it; none until that
+  /// scan comes (and for a segment that never got one).
+  std::optional<std::int64_t> start_ns;
 };
 
 /// A pose at a time.

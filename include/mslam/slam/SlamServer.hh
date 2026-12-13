@@ -56,6 +56,10 @@ public:
   /// Drops the accumulated map history and the latest increment, and starts a
   /// new map epoch (open StreamMap streams announce it). The keyframes stay.
   void clearMap() override;
+  /// A new keyframe epoch (open StreamKeyframes streams announce it): drops
+  /// the keyframes and the pose table, and keeps the point map and the map
+  /// epoch (open StreamMap streams see no change).
+  void resetKeyframes() override;
   /// O(1): the pointer is kept in the keyframe list.
   void addKeyframe(std::uint64_t id, const Eigen::Affine3d &pose,
                    std::shared_ptr<const PointCloud> cloud) override;

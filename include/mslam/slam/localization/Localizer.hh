@@ -279,6 +279,14 @@ public:
   /// with Confirmed.
   bool lastScanTracked() const { return last_scan_tracked_; }
 
+  /// The mapping-to-localization switch: the pose is known, so no window and
+  /// no confirmation. Any state; the state becomes Tracking at @p pose (a
+  /// map-frame pose), which is also the last good pose, with the start hints
+  /// and the counters as they were (a later reset() starts Initializing as
+  /// after a construction). The acceptance fields stay empty: nothing was
+  /// accepted.
+  void startTracking(const Eigen::Affine3d &pose);
+
   // --- control -------------------------------------------------------------
 
   /// Any state, latest wins: the hint list becomes @p hint alone, and the
@@ -331,6 +339,14 @@ public:
 
   /// The frozen map, for registering against it in Tracking.
   const LocalizationMap &map() const { return map_; }
+
+  /// The localization-to-mapping switch: unfreezes the VoxelHashMap and hands
+  /// it back (LocalizationMap::releaseForMapping()). The Localizer holds no
+  /// map afterwards and must not be used again: destroy it.
+  /// \throws std::logic_error if called twice.
+  std::shared_ptr<VoxelHashMap> releaseMap() {
+    return map_.releaseForMapping();
+  }
 
 private:
   enum class Verdict { Still, Motion, Gap, NoSamples };

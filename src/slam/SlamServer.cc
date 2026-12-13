@@ -207,7 +207,7 @@ void SlamServer::updateKeyframePoses(std::uint64_t graph_version,
   keyframe_cv_.notify_all();
 }
 
-void SlamServer::reset() {
+void SlamServer::resetKeyframes() {
   {
     std::scoped_lock lock(keyframe_mutex_);
     keyframes_.clear();
@@ -217,6 +217,10 @@ void SlamServer::reset() {
     }
   }
   keyframe_cv_.notify_all();
+}
+
+void SlamServer::reset() {
+  resetKeyframes();
   clearMap();
 }
 

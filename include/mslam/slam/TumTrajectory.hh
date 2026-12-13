@@ -31,6 +31,11 @@ struct TumExportInfo {
   /// not known. Not cryptographic: it tells which file a trajectory was made
   /// against.
   std::string localization_map_hash;
+  /// The stretches of the run in each mode, in order (the first is the start
+  /// mode) with the stamp of each one's first scan. Written as a `# modes =`
+  /// line only when there is more than one, so a run without a switch has the
+  /// header it always had.
+  std::vector<ModeSegment> mode_segments;
   unsigned int points_per_second = 0;
   std::string config_path; ///< empty: not known
   bool deskew = false;

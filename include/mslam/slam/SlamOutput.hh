@@ -16,6 +16,10 @@ namespace mslam {
 struct GraphStatus {
   SlamStrategy strategy = SlamStrategy::Odometry;
   std::uint64_t graph_version = 0;
+  /// The back end's keyframes. After a switch from localization to mapping the
+  /// keyframe stream also carries the background keyframes (one per cloud of
+  /// the frozen map, ids 0..m-1, identity pose); this count does not include
+  /// them, so it can be lower than the stream's.
   std::size_t keyframes = 0;
   std::size_t loop_closures = 0; ///< accepted loop edges
 };
@@ -61,9 +65,20 @@ public:
   /// through addKeyframe() stay valid. The default is a full reset().
   virtual void clearMap() { reset(); }
 
+  /// A new keyframe sequence starts (the pipeline switched to mapping with the
+  /// pose-graph strategy, todo.md "Switching modes at runtime"): the keyframes
+  /// sent so far and their pose table are stale, and the next addKeyframe() has
+  /// id 0 again. Unlike reset() the point map and its epoch stay: the points
+  /// already published remain valid (they are the background of the new
+  /// segment). The default ignores it.
+  virtual void resetKeyframes() {}
+
   /// Pose-graph strategy: keyframe @p id (consecutive from 0 since the last
-  /// reset()) with its mini map in the keyframe's own frame and its pose in the
-  /// map frame. Sent once per keyframe. Never called for odometry.
+  /// reset() or resetKeyframes()) with its mini map in the keyframe's own frame
+  /// and its pose in the map frame. Sent once per keyframe. Never called for
+  /// odometry. After a switch to mapping the first ids are the fixed
+  /// background keyframes (the clouds published before, pose identity), then
+  /// the back end's keyframes with their ids offset by the number of those.
   virtual void addKeyframe(std::uint64_t /*id*/,
                            const Eigen::Affine3d & /*pose*/,
                            std::shared_ptr<const PointCloud> /*cloud*/) {}

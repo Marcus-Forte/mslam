@@ -83,6 +83,8 @@ public:
   void updateTransformedScan(PointCloud) override {}
   using ISlamOutput::updateMapIncrement;
   void updateMapIncrement(PointCloud) override {}
+  // The shared overload would otherwise copy the cloud into the owning one.
+  void updateMapIncrement(std::shared_ptr<const PointCloud>) override {}
   void reset() override {}
 };
 

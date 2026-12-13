@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -335,6 +336,117 @@ TEST(PointCloudIOPbscan, ReadPointCloudRejectsOtherExtensions) {
   EXPECT_THROW(mslam::readPointCloud(path), std::runtime_error);
   EXPECT_THROW(mslam::readPointCloud("no_extension"), std::runtime_error);
   std::filesystem::remove(path);
+}
+
+TEST(PointCloudIOComments, BothWritersPutTheCommentsInTheHeaderAndReadBack) {
+  const std::vector<std::string> comments = {"mslam strategy = pose_graph",
+                                             "free text with  two  spaces", "",
+                                             "element vertex 99"};
+  const auto cloud = makeCloud(6, 0.5F);
+
+  const auto whole = makeTemporaryPlyPath();
+  const auto whole_size = mslam::writePlyPointCloud(whole, cloud, comments);
+  const auto streamed = makeTemporaryPlyPath();
+  {
+    mslam::PlyPointCloudWriter writer(streamed, comments);
+    writer.write(std::span<const mslam::Point>(cloud).first(2));
+    writer.write(std::span<const mslam::Point>(cloud).subspan(2));
+    // The padded count field: 9 more bytes than the exact one.
+    EXPECT_EQ(writer.finish(),
+              whole_size + mslam::PlyPointCloudWriter::kCountWidth - 1);
+  }
+
+  // The streamed file has its count padded to a fixed width; the vertex data
+  // and the comments are what must agree.
+  const std::string header_start = "ply\nformat binary_little_endian 1.0\n"
+                                   "comment mslam strategy = pose_graph\n"
+                                   "comment free text with  two  spaces\n"
+                                   "comment \n"
+                                   "comment element vertex 99\n"
+                                   "element vertex ";
+  const std::string whole_bytes = readFile(whole);
+  const std::string streamed_bytes = readFile(streamed);
+  EXPECT_EQ(whole_bytes.compare(0, header_start.size(), header_start), 0);
+  EXPECT_EQ(streamed_bytes.compare(0, header_start.size(), header_start), 0);
+  EXPECT_EQ(whole_bytes.size(), whole_size);
+  // The count "6" is padded to the writer's fixed field width.
+  EXPECT_EQ(streamed_bytes.size(),
+            whole_size + mslam::PlyPointCloudWriter::kCountWidth - 1);
+  for (const auto &path : {whole, streamed}) {
+    const auto file = mslam::readPlyPointCloudWithComments(path);
+    EXPECT_EQ(file.comments, comments) << path;
+    ASSERT_EQ(file.cloud.size(), cloud.size()) << path;
+    EXPECT_EQ(std::memcmp(file.cloud.data(), cloud.data(), 16 * cloud.size()),
+              0)
+        << path;
+    // The reader that ignores comments is unchanged.
+    EXPECT_EQ(mslam::readPlyPointCloud(path).size(), cloud.size());
+  }
+  std::filesystem::remove(whole);
+  std::filesystem::remove(streamed);
+}
+
+TEST(PointCloudIOComments, PlyFileSizeCountsTheCommentBytes) {
+  const std::vector<std::string> comments = {"mslam a = 1", "second"};
+  const auto path = makeTemporaryPlyPath();
+  const auto written =
+      mslam::writePlyPointCloud(path, makeCloud(5, 1.0F), comments);
+  const auto actual = std::filesystem::file_size(path);
+  std::filesystem::remove(path);
+  EXPECT_EQ(mslam::plyFileSize(5, comments), actual);
+  EXPECT_EQ(written, actual);
+  // "comment " + text + "\n" for each line, and nothing else.
+  EXPECT_EQ(mslam::plyFileSize(5, comments),
+            mslam::plyFileSize(5) + (8 + 11 + 1) + (8 + 6 + 1));
+  // The sizes without comments are the ones from before.
+  EXPECT_EQ(mslam::plyFileSize(5),
+            (kHeader10 + "5" + kHeaderProps).size() + 80);
+}
+
+TEST(PointCloudIOComments, ACommentWithALineEndIsRefusedAndNothingIsWritten) {
+  const auto path = makeTemporaryPlyPath();
+  for (const std::string bad :
+       {std::string("a\nb"), std::string("a\rb"), std::string("\n")}) {
+    const std::vector<std::string> comments = {"fine", bad};
+    EXPECT_THROW(mslam::writePlyPointCloud(path, makeCloud(1, 0.0F), comments),
+                 std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_THROW(mslam::PlyPointCloudWriter(path, comments),
+                 std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_THROW(mslam::plyFileSize(1, comments), std::invalid_argument);
+    std::ostringstream out;
+    EXPECT_THROW(
+        mslam::writePlyPointCloud(
+            out, std::vector<mslam::PointCloud>{makeCloud(1, 0.0F)}, comments),
+        std::invalid_argument);
+    EXPECT_TRUE(out.str().empty());
+  }
+}
+
+TEST(PointCloudIOComments, AFileWithoutCommentsReadsBackWithNone) {
+  const auto path = makeTemporaryPlyPath();
+  mslam::writePlyPointCloud(path, makeCloud(3, 1.0F));
+  const auto file = mslam::readPlyPointCloudWithComments(path);
+  std::filesystem::remove(path);
+  EXPECT_TRUE(file.comments.empty());
+  EXPECT_EQ(file.cloud.size(), 3U);
+}
+
+TEST(PointCloudIOComments, AnAsciiFileWithCommentsAndAnObjInfoLineReads) {
+  const auto path = makeTemporaryPlyPath();
+  {
+    std::ofstream output(path);
+    output << "ply\r\nformat ascii 1.0\r\ncomment made by hand\r\n"
+              "comment\r\nobj_info something\r\nelement vertex 1\r\n"
+              "property float x\r\nproperty float y\r\nproperty float z\r\n"
+              "end_header\r\n1 2 3\r\n";
+  }
+  const auto file = mslam::readPlyPointCloudWithComments(path);
+  std::filesystem::remove(path);
+  ASSERT_EQ(file.cloud.size(), 1U);
+  EXPECT_FLOAT_EQ(file.cloud[0].z, 3.0F);
+  EXPECT_EQ(file.comments, (std::vector<std::string>{"made by hand", ""}));
 }
 
 } // namespace

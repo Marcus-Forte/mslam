@@ -165,6 +165,11 @@ std::size_t readListCount(std::istream &input, ScalarType type,
 } // namespace
 
 PointCloud readPlyPointCloud(const std::filesystem::path &path) {
+  return readPlyPointCloudWithComments(path).cloud;
+}
+
+PlyPointCloudFile
+readPlyPointCloudWithComments(const std::filesystem::path &path) {
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     throw std::runtime_error("Failed to open PLY file: " + path.string());
@@ -187,6 +192,7 @@ PointCloud readPlyPointCloud(const std::filesystem::path &path) {
   bool has_end_header = false;
   std::vector<Element> elements;
   Element *current_element = nullptr;
+  std::vector<std::string> comments;
 
   while (std::getline(input, line)) {
     if (!line.empty() && line.back() == '\r') {
@@ -243,6 +249,9 @@ PointCloud readPlyPointCloud(const std::filesystem::path &path) {
         throw std::runtime_error("Invalid PLY property declaration");
       }
       current_element->properties.push_back(std::move(property));
+    } else if (keyword == "comment") {
+      // The text after "comment " as written, not re-split on blanks.
+      comments.push_back(line.size() > 8 ? line.substr(8) : std::string());
     } else if (keyword == "end_header") {
       has_end_header = true;
       break;
@@ -301,7 +310,7 @@ PointCloud readPlyPointCloud(const std::filesystem::path &path) {
       }
     }
   }
-  return cloud;
+  return {std::move(cloud), std::move(comments)};
 }
 
 PointCloud readPbscanPointCloud(const std::filesystem::path &path) {
@@ -385,27 +394,50 @@ static_assert(sizeof(Point) == 4 * sizeof(float) &&
                   std::is_trivially_copyable_v<Point>,
               "Point must be four packed floats to be written as a PLY row");
 
-std::string plyHeader(std::size_t num_points) {
-  return "ply\nformat binary_little_endian 1.0\nelement vertex " +
-         std::to_string(num_points) +
-         "\nproperty float x\nproperty float y\nproperty float z\n"
-         "property float intensity\nend_header\n";
+constexpr std::string_view k_ply_format_line =
+    "ply\nformat binary_little_endian 1.0\n";
+constexpr std::string_view k_ply_properties =
+    "\nproperty float x\nproperty float y\nproperty float z\n"
+    "property float intensity\nend_header\n";
+
+// The `comment` lines of a header, after the format line. A line end inside a
+// comment would end it early and the rest would be read as a header line.
+std::string plyCommentLines(std::span<const std::string> comments) {
+  std::string lines;
+  for (const auto &comment : comments) {
+    if (comment.find_first_of("\r\n") != std::string::npos) {
+      throw std::invalid_argument("a PLY comment must not contain a line end");
+    }
+    lines += "comment ";
+    lines += comment;
+    lines += '\n';
+  }
+  return lines;
+}
+
+std::string plyHeader(std::size_t num_points,
+                      std::span<const std::string> comments) {
+  return std::string(k_ply_format_line) + plyCommentLines(comments) +
+         "element vertex " + std::to_string(num_points) +
+         std::string(k_ply_properties);
 }
 
 } // namespace
 
-std::uintmax_t plyFileSize(std::size_t num_points) {
-  return plyHeader(num_points).size() +
+std::uintmax_t plyFileSize(std::size_t num_points,
+                           std::span<const std::string> comments) {
+  return plyHeader(num_points, comments).size() +
          static_cast<std::uintmax_t>(num_points) * sizeof(Point);
 }
 
 std::uintmax_t writePlyPointCloud(std::ostream &out,
-                                  std::span<const PointCloud> chunks) {
+                                  std::span<const PointCloud> chunks,
+                                  std::span<const std::string> comments) {
   std::size_t num_points = 0;
   for (const auto &chunk : chunks) {
     num_points += chunk.size();
   }
-  const std::string header = plyHeader(num_points);
+  const std::string header = plyHeader(num_points, comments);
   out.write(header.data(), static_cast<std::streamsize>(header.size()));
   for (const auto &chunk : chunks) {
     out.write(reinterpret_cast<const char *>(chunk.data()),
@@ -415,25 +447,23 @@ std::uintmax_t writePlyPointCloud(std::ostream &out,
   if (!out) {
     throw std::runtime_error("failed to write PLY point cloud");
   }
-  return plyFileSize(num_points);
+  return header.size() +
+         static_cast<std::uintmax_t>(num_points) * sizeof(Point);
 }
 
 std::uintmax_t writePlyPointCloud(const std::filesystem::path &path,
-                                  const PointCloud &cloud) {
+                                  const PointCloud &cloud,
+                                  std::span<const std::string> comments) {
+  (void)plyCommentLines(comments); // refuse a bad comment before creating it
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out) {
     throw std::runtime_error("cannot open " + path.string() + " for writing");
   }
-  return writePlyPointCloud(out, std::span<const PointCloud>(&cloud, 1));
+  return writePlyPointCloud(out, std::span<const PointCloud>(&cloud, 1),
+                            comments);
 }
 
 namespace {
-
-constexpr std::string_view k_ply_header_start =
-    "ply\nformat binary_little_endian 1.0\nelement vertex ";
-constexpr std::string_view k_ply_header_end =
-    "\nproperty float x\nproperty float y\nproperty float z\n"
-    "property float intensity\nend_header\n";
 
 // The count field: the number, then blanks up to the fixed width.
 std::string plyCountField(std::uint64_t count) {
@@ -442,14 +472,28 @@ std::string plyCountField(std::uint64_t count) {
   return field;
 }
 
+// Refuses a bad comment before the file is created.
+const std::filesystem::path &
+pathOfCheckedComments(const std::filesystem::path &path,
+                      std::span<const std::string> comments) {
+  (void)plyCommentLines(comments);
+  return path;
+}
+
 } // namespace
 
-PlyPointCloudWriter::PlyPointCloudWriter(const std::filesystem::path &path)
-    : path_(path), out_(path, std::ios::binary | std::ios::trunc) {
+PlyPointCloudWriter::PlyPointCloudWriter(const std::filesystem::path &path,
+                                         std::span<const std::string> comments)
+    : path_(path), out_(pathOfCheckedComments(path, comments),
+                        std::ios::binary | std::ios::trunc) {
   if (!out_) {
     throw std::runtime_error("cannot open " + path.string() + " for writing");
   }
-  out_ << k_ply_header_start << plyCountField(0) << k_ply_header_end;
+  const std::string prefix = std::string(k_ply_format_line) +
+                             plyCommentLines(comments) + "element vertex ";
+  count_offset_ = prefix.size();
+  header_size_ = prefix.size() + kCountWidth + k_ply_properties.size();
+  out_ << prefix << plyCountField(0) << k_ply_properties;
   if (!out_) {
     throw std::runtime_error("failed to write PLY header to " + path.string());
   }
@@ -477,14 +521,13 @@ std::uintmax_t PlyPointCloudWriter::finish() {
     throw std::runtime_error("PLY writer already finished: " + path_.string());
   }
   finished_ = true;
-  out_.seekp(static_cast<std::streamoff>(k_ply_header_start.size()));
+  out_.seekp(static_cast<std::streamoff>(count_offset_));
   out_ << plyCountField(count_);
   out_.close();
   if (!out_) {
     throw std::runtime_error("failed to finish PLY file " + path_.string());
   }
-  return k_ply_header_start.size() + kCountWidth + k_ply_header_end.size() +
-         static_cast<std::uintmax_t>(count_) * sizeof(Point);
+  return header_size_ + static_cast<std::uintmax_t>(count_) * sizeof(Point);
 }
 
 } // namespace mslam

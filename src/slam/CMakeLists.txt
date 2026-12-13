@@ -22,6 +22,7 @@ ScanTrajectory.cc
 TumTrajectory.cc
 SlamRunner.cc
 Slam.cc
+MapProvenance.cc
 posegraph/PoseGraphOptimizer.cc
 posegraph/KeyframeBuilder.cc
 posegraph/LoopCloser.cc

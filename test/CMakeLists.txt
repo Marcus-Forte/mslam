@@ -21,6 +21,12 @@ target_link_libraries(test_point_cloud_io slam slam_io scan_recorder GTest::gtes
 
 gtest_discover_tests(test_point_cloud_io)
 
+add_executable(test_map_provenance
+test_map_provenance.cc)
+target_link_libraries(test_map_provenance slam slam_io GTest::gtest_main)
+
+gtest_discover_tests(test_map_provenance)
+
 add_executable(test_dense_cloud
 test_dense_cloud.cc)
 target_link_libraries(test_dense_cloud slam slam_io slam_dense scan_recorder GTest::gtest_main)

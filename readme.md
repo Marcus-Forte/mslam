@@ -236,7 +236,10 @@ mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
   checked writable before the run (an existing file is not touched until then).
   With `-t` or `--save-map` the program calls `finish()` first (with the pose
   graph the last keyframe joins and the loops close), then writes the TUM file,
-  then the map.
+  then the map. The PLY header carries `comment mslam <key> = <value>`
+  provenance lines (strategy, frame, `map.resolution`,
+  `map.max_points_per_voxel`, the preprocessor settings, the sensor source and
+  the config); readers that skip unknown header lines ignore them.
 - `-h, --help` the usage text.
 
 The options override the config file whatever their order, and the localization
@@ -406,7 +409,9 @@ small 2D point-to-point utility for pairwise experiments on `.ply` scans:
 of a SLAM run over it. No SLAM runs. Every export of the SLAM is thinned (the
 preprocessing voxel per scan, then `map.max_points_per_voxel` per map voxel);
 this is the alternative that keeps every point. It is built with the default
-target and is not installed:
+target and is not installed. Its PLY header carries provenance lines too
+(`comment mslam ...`: the config, recording and trajectory it was made from,
+its voxel and distance options and the deskew mode it applied):
 
 ```bash
 cmake --build --preset build-gcc --target bench_slam dense_cloud
@@ -693,7 +698,12 @@ registration map). The file is a binary little-endian PLY with
 `x y z intensity` floats that the TypeScript viewer in `viewer/` opens. With
 `repeats` greater than 1 the map of the last run is written. The file is
 opened before the first run, so an unwritable path fails immediately; the
-default run, without the option, is unchanged.
+default run, without the option, is unchanged. The PLY header carries
+`comment mslam <key> = <value>` provenance lines: a format version, the
+strategy and frame (`map` with the pose graph, `odom` with odometry),
+`map.resolution`, `map.max_points_per_voxel`, the preprocessor settings that
+shape the points (voxel size and filter, minimum distance, minimum intensity,
+point rate, deskew and its translation), the recording and the config path.
 
 ```bash
 build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_garden.pbscan 1 --save-map map.ply

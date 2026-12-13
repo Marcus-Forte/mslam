@@ -598,7 +598,8 @@ Each step is one engineer task with its tests, reviewed before the next.
       odometry and pose-graph runs and `register_scans` equal the baseline
       binaries (poses and statistics lines, timings aside), and the `--tum`
       file of the pose-graph run is byte-identical.
-- [ ] **Step 2, the frozen map** (reversible since 2026-12-13).
+- [x] **Step 2, the frozen map** (reversible since 2026-12-13; done
+  2026-12-13, result at the end of the step).
   - A `FrozenMap`, built in the core from a list of clouds (the PLY's points
     at start, or the session's published clouds at a switch):
     - the fine `VoxelHashMap` (the config's resolution, points per voxel and
@@ -628,6 +629,44 @@ Each step is one engineer task with its tests, reviewed before the next.
   - PLY provenance comments: the writer, `plyFileSize`, the reader's warnings.
   - Tests: PLY round trip, chunk sizes, `freeze()` throws, the version changes
     exactly on changes.
+  - Result (2026-12-13, dev container, aarch64, GCC 16):
+    - Built as written. `VoxelHashMap`: `freeze()` / `unfreeze()` / `isFrozen()`
+      (the four writers throw `std::logic_error` naming the method, also for a
+      no-op call), `contentVersion()` from one process-wide atomic counter, and
+      `memoryStatistics()` (voxels, pool capacity in bytes, hash table as an
+      estimate: bucket count x (key + value + 4 bytes)). `IMap::contentVersion()`
+      defaults to `nullopt`, documented for Step 7 (key = map pointer +
+      version). `FrozenMap` (`maps` library, `FrozenMapParameters`):
+      `forStartup()` publishes chunks of at most 65536 points and `forSwitch()`
+      publishes nothing; both release their references to the input as each
+      cloud goes into the map; `releaseForMapping()` returns the unfrozen map
+      with its version unchanged, after which `map()`, `sharedMap()` and a second
+      release throw. `NullSlamOutput` overrides the shared
+      `updateMapIncrement`.
+    - PLY provenance: `comments` (a `std::span<const std::string>`, default
+      empty) on both `writePlyPointCloud` overloads, `PlyPointCloudWriter` and
+      `plyFileSize`, written after the format line; a line end in a comment
+      throws `std::invalid_argument` before anything is written;
+      `readPlyPointCloudWithComments()` returns `PlyPointCloudFile`
+      (`readPlyPointCloud()` is unchanged). `MapProvenance.hh` (`slam`):
+      `mapProvenanceComments()`, `mapProvenanceWarnings()`, `provenanceLine()`.
+      `bench_slam --save-map`, `mslam --save-map` and `dense_cloud` write them
+      (`dense_cloud` its own set: no `map.*` keys, so nothing of those is
+      compared; `source`, `trajectory`, `dense.*`). Not wired yet: the warnings
+      at map load (Step 4d, with the floor-normal check).
+    - Deviations: the preprocessor has no maximum distance, so none is written
+      (`map.max_range` only prunes the registration map); `frame` is `map` also
+      for a localization start (the loaded map's frame); the warnings do not
+      compare `points_per_second` or the strategy; an unknown format version
+      gives one line saying nothing was checked. `FrozenMap` does not filter
+      non-finite points (it equals `addScan`, which does not either): the PLY
+      loader of Step 4d should.
+    - Checked: 36 new tests (`ctest --preset gcc` 526 tests, 25 s;
+      `ctest --preset gcc-integration` 3 suites, 47.7 s). `bench_slam`
+      odometry and pose-graph runs and `register_scans` equal the baseline
+      binaries (poses and statistics lines, timings aside); the pose-graph
+      `--save-map` file has the same 90311 points byte for byte after its
+      header, which gains 648 bytes of comments.
 - [ ] **Step 3, `Slam::resetTo(T)` and `Slam::changeFrame(T)`.** Not
   `setPose`, which is a free function in `Transform.hh:28-30`. `resetTo` does
   what Behaviour describes.

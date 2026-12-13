@@ -1,0 +1,248 @@
+#include "mslam/map/FrozenMap.hh"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <random>
+#include <stdexcept>
+#include <vector>
+
+using namespace mslam;
+
+namespace {
+
+using SharedCloud = std::shared_ptr<const PointCloud>;
+
+// `count` pseudo-random points in a box of side `extent`, deterministic.
+SharedCloud randomCloud(std::size_t count, float extent, unsigned seed) {
+  std::mt19937 rng(seed);
+  std::uniform_real_distribution<float> coordinate(0.0F, extent);
+  auto cloud = std::make_shared<PointCloud>();
+  for (std::size_t i = 0; i < count; ++i) {
+    cloud->emplace_back(coordinate(rng), coordinate(rng), coordinate(rng),
+                        static_cast<float>(i));
+  }
+  return cloud;
+}
+
+bool sameBytes(const PointCloud &a, const PointCloud &b) {
+  return a.size() == b.size() &&
+         std::memcmp(a.data(), b.data(), a.size() * sizeof(Point)) == 0;
+}
+
+PointCloud concatenated(const std::vector<SharedCloud> &clouds) {
+  PointCloud all;
+  for (const auto &cloud : clouds) {
+    all.insert(all.end(), cloud->begin(), cloud->end());
+  }
+  return all;
+}
+
+PointCloud flattened(const std::vector<SharedCloud> &chunks) {
+  return concatenated(chunks);
+}
+
+const FrozenMapParameters kParameters{0.5F, 3, 2};
+
+} // namespace
+
+TEST(FrozenMap, ListOrderEqualsOneAddScanOfTheConcatenation) {
+  // Dense enough that voxels fill up (3 points per voxel) across the clouds.
+  const std::vector<SharedCloud> clouds = {
+      randomCloud(6000, 4.0F, 1), randomCloud(5000, 4.0F, 2),
+      std::make_shared<PointCloud>(), randomCloud(4000, 4.0F, 3)};
+
+  VoxelHashMap reference(kParameters.voxel_size,
+                         kParameters.max_points_per_voxel);
+  reference.setNumAdjacentVoxelSearch(kParameters.search_radius);
+  const PointCloud kept_by_reference = reference.addScan(concatenated(clouds));
+  ASSERT_LT(kept_by_reference.size(), 15000U); // some were refused
+
+  for (const bool startup : {true, false}) {
+    const auto frozen = startup ? FrozenMap::forStartup(clouds, kParameters)
+                                : FrozenMap::forSwitch(clouds, kParameters);
+    EXPECT_EQ(frozen.statistics().points_read, 15000U);
+    EXPECT_EQ(frozen.statistics().points_kept, kept_by_reference.size());
+    EXPECT_EQ(frozen.statistics().voxels, reference.size());
+
+    // The same points in the same voxels, in the same order.
+    const auto &map = dynamic_cast<const VoxelHashMap &>(frozen.map());
+    EXPECT_TRUE(map.isFrozen());
+    EXPECT_EQ(map.numAdjacentVoxelSearch(), kParameters.search_radius);
+    EXPECT_EQ(map.voxelSize(), kParameters.voxel_size);
+    EXPECT_TRUE(sameBytes(map.getPointCloudRepresentation(),
+                          reference.getPointCloudRepresentation()));
+    // And the searches answer the same.
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> coordinate(-0.5F, 4.5F);
+    for (int i = 0; i < 300; ++i) {
+      const Point query(coordinate(rng), coordinate(rng), coordinate(rng));
+      const auto a = map.getClosestNeighbor(query);
+      const auto b = reference.getClosestNeighbor(query);
+      EXPECT_EQ(a.second, b.second);
+      EXPECT_EQ(a.first.x, b.first.x);
+    }
+  }
+}
+
+TEST(FrozenMap, StartupChunksAreTheKeptPointsInOrderInBoundedChunks) {
+  // 200k points over a small box: far more than 65536 are kept, and the last
+  // chunk is partial.
+  const std::vector<SharedCloud> clouds = {randomCloud(120000, 20.0F, 5),
+                                           randomCloud(80000, 20.0F, 6)};
+  const FrozenMapParameters parameters{0.5F, 6, 1};
+  VoxelHashMap reference(parameters.voxel_size,
+                         parameters.max_points_per_voxel);
+  const PointCloud kept = reference.addScan(concatenated(clouds));
+  ASSERT_GT(kept.size(), 2 * FrozenMap::kMaxChunkPoints);
+
+  const auto frozen = FrozenMap::forStartup(clouds, parameters);
+  const auto &chunks = frozen.chunks();
+  ASSERT_EQ(chunks.size(), (kept.size() + FrozenMap::kMaxChunkPoints - 1) /
+                               FrozenMap::kMaxChunkPoints);
+  for (std::size_t i = 0; i < chunks.size(); ++i) {
+    ASSERT_TRUE(chunks[i]);
+    EXPECT_LE(chunks[i]->size(), FrozenMap::kMaxChunkPoints);
+    if (i + 1 < chunks.size()) {
+      EXPECT_EQ(chunks[i]->size(), FrozenMap::kMaxChunkPoints);
+    }
+    EXPECT_FALSE(chunks[i]->empty());
+  }
+  EXPECT_TRUE(sameBytes(flattened(chunks), kept));
+  EXPECT_EQ(frozen.statistics().points_kept, kept.size());
+  EXPECT_GE(frozen.statistics().chunk_bytes, kept.size() * sizeof(Point));
+}
+
+TEST(FrozenMap, AStartupBuildDropsItsReferenceToTheInput) {
+  std::vector<SharedCloud> clouds = {randomCloud(1000, 5.0F, 1),
+                                     randomCloud(1000, 5.0F, 2)};
+  const std::vector<SharedCloud> mine = clouds; // the caller's own references
+  ASSERT_EQ(mine[0].use_count(), 2);
+  const auto frozen = FrozenMap::forStartup(std::move(clouds), kParameters);
+  // The build received the pointers by value and let go of them.
+  EXPECT_EQ(mine[0].use_count(), 1);
+  EXPECT_EQ(mine[1].use_count(), 1);
+  // The published chunks are new clouds, not the input.
+  for (const auto &chunk : frozen.chunks()) {
+    for (const auto &input : mine) {
+      EXPECT_NE(chunk.get(), input.get());
+    }
+  }
+}
+
+TEST(FrozenMap, ASwitchBuildPublishesNothingAndKeepsNoReference) {
+  const std::vector<SharedCloud> clouds = {randomCloud(2000, 5.0F, 1),
+                                           randomCloud(2000, 5.0F, 2)};
+  ASSERT_EQ(clouds[0].use_count(), 1);
+  const auto frozen =
+      FrozenMap::forSwitch(clouds, kParameters); // a copy goes in
+  EXPECT_TRUE(frozen.chunks().empty());
+  EXPECT_EQ(frozen.statistics().chunk_bytes, 0U);
+  EXPECT_EQ(clouds[0].use_count(), 1);
+  EXPECT_EQ(clouds[1].use_count(), 1);
+  EXPECT_GT(frozen.statistics().points_kept, 0U);
+}
+
+TEST(FrozenMap, AnEmptyResultIsRefused) {
+  EXPECT_THROW(FrozenMap::forStartup({}, kParameters), std::invalid_argument);
+  EXPECT_THROW(FrozenMap::forSwitch({}, kParameters), std::invalid_argument);
+  const std::vector<SharedCloud> only_empty = {std::make_shared<PointCloud>(),
+                                               nullptr};
+  EXPECT_THROW(FrozenMap::forStartup(only_empty, kParameters),
+               std::invalid_argument);
+  // No point can be kept without a slot per voxel.
+  FrozenMapParameters no_slots = kParameters;
+  no_slots.max_points_per_voxel = 0;
+  EXPECT_THROW(FrozenMap::forStartup({randomCloud(10, 1.0F, 1)}, no_slots),
+               std::invalid_argument);
+}
+
+TEST(FrozenMap, BadParametersAreRefused) {
+  const std::vector<SharedCloud> clouds = {randomCloud(10, 1.0F, 1)};
+  FrozenMapParameters bad = kParameters;
+  bad.voxel_size = 0.0F;
+  EXPECT_THROW(FrozenMap::forStartup(clouds, bad), std::invalid_argument);
+  bad.voxel_size = std::nanf("");
+  EXPECT_THROW(FrozenMap::forStartup(clouds, bad), std::invalid_argument);
+  bad = kParameters;
+  bad.search_radius = VoxelHashMap::kMaxAdjacentVoxels + 1;
+  EXPECT_THROW(FrozenMap::forSwitch(clouds, bad), std::invalid_argument);
+  bad.search_radius = -1;
+  EXPECT_THROW(FrozenMap::forSwitch(clouds, bad), std::invalid_argument);
+}
+
+TEST(FrozenMap, StatisticsDescribeTheBuild) {
+  auto cloud = std::make_shared<PointCloud>();
+  cloud->emplace_back(-1.0F, 2.0F, 3.0F);
+  cloud->emplace_back(4.0F, -5.0F, 0.5F);
+  cloud->emplace_back(0.0F, 0.0F, 9.0F);
+  // Same voxel as the first one, refused with one point per voxel.
+  cloud->emplace_back(-1.0F, 2.0F, 3.0F);
+  const auto frozen =
+      FrozenMap::forStartup({cloud}, FrozenMapParameters{1.0F, 1, 1});
+
+  const auto &statistics = frozen.statistics();
+  EXPECT_EQ(statistics.points_read, 4U);
+  EXPECT_EQ(statistics.points_kept, 3U);
+  EXPECT_EQ(statistics.voxels, 3U);
+  EXPECT_EQ(statistics.bounds_min, (std::array<float, 3>{-1.0F, -5.0F, 0.5F}));
+  EXPECT_EQ(statistics.bounds_max, (std::array<float, 3>{4.0F, 2.0F, 9.0F}));
+  EXPECT_GE(statistics.pool_bytes, 3U * sizeof(Point));
+  EXPECT_GT(statistics.table_bytes, 0U);
+  EXPECT_EQ(statistics.chunk_bytes, 3U * sizeof(Point));
+}
+
+TEST(FrozenMap, TheMapIsFrozenAndKeepsItsVersion) {
+  const auto frozen =
+      FrozenMap::forStartup({randomCloud(500, 3.0F, 1)}, kParameters);
+  const auto shared = frozen.sharedMap();
+  ASSERT_TRUE(shared->isFrozen());
+  const auto version = shared->contentVersion();
+  ASSERT_TRUE(version.has_value());
+  EXPECT_EQ(frozen.map().contentVersion(), version);
+  (void)shared->getPointCloudRepresentation();
+  EXPECT_EQ(frozen.map().contentVersion(), version);
+  // The const view cannot be written; the underlying map refuses it too.
+  auto &writable = const_cast<VoxelHashMap &>(*shared);
+  EXPECT_THROW(writable.addScan(*randomCloud(5, 3.0F, 9)), std::logic_error);
+  EXPECT_THROW(writable.clear(), std::logic_error);
+  EXPECT_EQ(frozen.map().contentVersion(), version);
+}
+
+TEST(FrozenMap, ReleaseForMappingReturnsAWritableMapWithTheSameVersion) {
+  auto frozen = FrozenMap::forStartup({randomCloud(500, 3.0F, 1)}, kParameters);
+  const auto version = frozen.map().contentVersion();
+  const std::size_t kept = frozen.statistics().points_kept;
+  ASSERT_TRUE(frozen.holdsMap());
+
+  const std::shared_ptr<VoxelHashMap> map = frozen.releaseForMapping();
+  ASSERT_TRUE(map);
+  EXPECT_FALSE(map->isFrozen());
+  EXPECT_EQ(map->contentVersion(), version);
+  EXPECT_EQ(map->getPointCloudRepresentation().size(), kept);
+  // Writable now, and the version moves with a real change.
+  const auto added = map->addScan(PointCloud{Point(10.0F, 10.0F, 10.0F)});
+  EXPECT_EQ(added.size(), 1U);
+  EXPECT_NE(map->contentVersion(), version);
+  EXPECT_NO_THROW(map->setNumAdjacentVoxelSearch(1));
+
+  // The FrozenMap lets go of everything.
+  EXPECT_FALSE(frozen.holdsMap());
+  EXPECT_THROW(frozen.map(), std::logic_error);
+  EXPECT_THROW(frozen.sharedMap(), std::logic_error);
+  EXPECT_THROW(frozen.releaseForMapping(), std::logic_error);
+  EXPECT_TRUE(frozen.chunks().empty());
+  EXPECT_EQ(frozen.statistics().chunk_bytes, 0U);
+  EXPECT_EQ(map.use_count(), 1);
+}
+
+TEST(FrozenMap, IsMovable) {
+  auto first = FrozenMap::forSwitch({randomCloud(200, 2.0F, 4)}, kParameters);
+  const auto version = first.map().contentVersion();
+  FrozenMap second = std::move(first);
+  EXPECT_TRUE(second.holdsMap());
+  EXPECT_EQ(second.map().contentVersion(), version);
+}

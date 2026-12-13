@@ -89,6 +89,7 @@
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/map/Voxel.hh"
 #include "mslam/map/VoxelHashMap.hh"
+#include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/SE3.hh"
 #include "mslam/slam/Slam.hh"
@@ -719,8 +720,10 @@ static int runBench(int argc, char **argv) {
         points += chunk.size();
       }
       try {
-        const auto bytes =
-            mslam::writePlyPointCloud(map_file, collector.chunks());
+        const auto bytes = mslam::writePlyPointCloud(
+            map_file, collector.chunks(),
+            mslam::mapProvenanceComments(config, recording_path,
+                                         positional[0]));
         map_file.close();
         std::printf("map: %s points=%zu size=%ju bytes\n",
                     save_map_path.c_str(), points,

@@ -5,6 +5,7 @@
 #include "msensor/config/config.hh"
 #include "msensor/lidar/mid360.hh"
 #include "mslam/map/VoxelHashMap.hh"
+#include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/SensorStatus.hh"
 #include "mslam/slam/Slam.hh"
@@ -375,7 +376,11 @@ static int runMslam(int argc, char **argv) {
     if (finished && !save_map_path.empty()) {
       try {
         const mslam::PointCloud map_cloud = slam_server.accumulatedMap();
-        const auto bytes = mslam::writePlyPointCloud(save_map_path, map_cloud);
+        // The sensor source stands in for the recording of bench_slam.
+        const auto bytes = mslam::writePlyPointCloud(
+            save_map_path, map_cloud,
+            mslam::mapProvenanceComments(config, config.remote_scanner,
+                                         slam_config_path.string()));
         logger->info("Wrote the map to {}: {} points, {} bytes",
                      save_map_path.string(), map_cloud.size(),
                      static_cast<std::uintmax_t>(bytes));

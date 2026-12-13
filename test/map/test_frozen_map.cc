@@ -246,3 +246,158 @@ TEST(FrozenMap, IsMovable) {
   EXPECT_TRUE(second.holdsMap());
   EXPECT_EQ(second.map().contentVersion(), version);
 }
+
+// --- the coarse map (Step 4b) ---------------------------------------------
+
+namespace {
+
+FrozenMapParameters withCoarse(float voxel, std::size_t points, int radius) {
+  FrozenMapParameters parameters = kParameters;
+  parameters.coarse = CoarseMapParameters{voxel, points, radius};
+  return parameters;
+}
+
+} // namespace
+
+TEST(FrozenMapCoarse, EqualsOneAddScanOfTheConcatenationWithTheCoarseSpec) {
+  const std::vector<SharedCloud> clouds = {
+      randomCloud(6000, 4.0F, 1), randomCloud(5000, 4.0F, 2),
+      std::make_shared<PointCloud>(), randomCloud(4000, 4.0F, 3)};
+  const auto parameters = withCoarse(1.0F, 4, 2);
+
+  VoxelHashMap reference(1.0F, 4);
+  reference.setNumAdjacentVoxelSearch(2);
+  const PointCloud kept = reference.addScan(concatenated(clouds));
+  ASSERT_LT(kept.size(), 15000U); // the first 4 points of a voxel only
+
+  for (const bool startup : {true, false}) {
+    const auto frozen = startup ? FrozenMap::forStartup(clouds, parameters)
+                                : FrozenMap::forSwitch(clouds, parameters);
+    ASSERT_TRUE(frozen.hasCoarseMap());
+    const VoxelHashMap &coarse = frozen.coarseMap();
+    EXPECT_TRUE(coarse.isFrozen());
+    EXPECT_EQ(coarse.voxelSize(), 1.0F);
+    EXPECT_EQ(coarse.numAdjacentVoxelSearch(), 2);
+    EXPECT_TRUE(sameBytes(coarse.getPointCloudRepresentation(),
+                          reference.getPointCloudRepresentation()));
+    EXPECT_EQ(frozen.statistics().coarse_points, kept.size());
+    EXPECT_EQ(frozen.statistics().coarse_voxels, reference.size());
+    EXPECT_GE(frozen.statistics().coarse_pool_bytes,
+              kept.size() * sizeof(Point));
+    EXPECT_GT(frozen.statistics().coarse_table_bytes, 0U);
+
+    // The fine map is what it was without a coarse spec.
+    const auto plain = startup ? FrozenMap::forStartup(clouds, kParameters)
+                               : FrozenMap::forSwitch(clouds, kParameters);
+    EXPECT_EQ(frozen.statistics().points_kept, plain.statistics().points_kept);
+    EXPECT_EQ(frozen.statistics().voxels, plain.statistics().voxels);
+    EXPECT_TRUE(sameBytes(dynamic_cast<const VoxelHashMap &>(frozen.map())
+                              .getPointCloudRepresentation(),
+                          dynamic_cast<const VoxelHashMap &>(plain.map())
+                              .getPointCloudRepresentation()));
+  }
+}
+
+TEST(FrozenMapCoarse, KeepsTheFirstPointsOfAVoxelInInputOrder) {
+  // Four points in one coarse voxel (1 m), in two fine voxels (0.5 m), across
+  // two clouds: the coarse map keeps the first two, in input order, whatever
+  // the fine map does with them.
+  auto first = std::make_shared<PointCloud>();
+  first->emplace_back(0.1F, 0.1F, 0.1F, 1.0F);
+  first->emplace_back(0.7F, 0.1F, 0.1F, 2.0F);
+  auto second = std::make_shared<PointCloud>();
+  second->emplace_back(0.2F, 0.2F, 0.2F, 3.0F);
+  second->emplace_back(0.8F, 0.2F, 0.2F, 4.0F);
+  const auto frozen = FrozenMap::forSwitch(
+      {first, second},
+      FrozenMapParameters{0.5F, 8, 1, CoarseMapParameters{1.0F, 2, 1}});
+  const PointCloud &coarse = frozen.coarseMap().getPointCloudRepresentation();
+  ASSERT_EQ(coarse.size(), 2U);
+  EXPECT_EQ(coarse[0].intensity, 1.0F);
+  EXPECT_EQ(coarse[1].intensity, 2.0F);
+  EXPECT_EQ(frozen.statistics().points_kept, 4U);
+  EXPECT_EQ(frozen.statistics().coarse_points, 2U);
+  EXPECT_EQ(frozen.statistics().coarse_voxels, 1U);
+}
+
+TEST(FrozenMapCoarse, BothMapsAreFilledBeforeAnInputCloudIsReleased) {
+  std::vector<SharedCloud> clouds = {randomCloud(1000, 5.0F, 1),
+                                     randomCloud(1000, 5.0F, 2)};
+  const std::vector<SharedCloud> mine = clouds;
+  const auto frozen =
+      FrozenMap::forStartup(std::move(clouds), withCoarse(1.0F, 3, 1));
+  EXPECT_EQ(mine[0].use_count(), 1);
+  EXPECT_EQ(mine[1].use_count(), 1);
+  // Both clouds are in the coarse map: its points come from both.
+  VoxelHashMap reference(1.0F, 3);
+  reference.addScan(*mine[0]);
+  reference.addScan(*mine[1]);
+  EXPECT_EQ(frozen.statistics().coarse_points,
+            reference.getPointCloudRepresentation().size());
+}
+
+TEST(FrozenMapCoarse, IsFrozenAndKeepsItsVersion) {
+  const auto frozen = FrozenMap::forSwitch({randomCloud(2000, 4.0F, 8)},
+                                           withCoarse(1.0F, 4, 2));
+  const VoxelHashMap &coarse = frozen.coarseMap();
+  const auto version = coarse.contentVersion();
+  EXPECT_THROW(
+      const_cast<VoxelHashMap &>(coarse).addScan(PointCloud{Point(9, 9, 9)}),
+      std::logic_error);
+  EXPECT_THROW(const_cast<VoxelHashMap &>(coarse).clear(), std::logic_error);
+  EXPECT_EQ(coarse.contentVersion(), version);
+  // Not the same map as the fine one, and a different version.
+  EXPECT_NE(&coarse, dynamic_cast<const VoxelHashMap *>(&frozen.map()));
+  EXPECT_NE(coarse.contentVersion(), frozen.map().contentVersion());
+}
+
+TEST(FrozenMapCoarse, ReleaseForMappingDropsIt) {
+  auto frozen = FrozenMap::forStartup({randomCloud(2000, 4.0F, 9)},
+                                      withCoarse(1.0F, 4, 2));
+  ASSERT_TRUE(frozen.hasCoarseMap());
+  ASSERT_GT(frozen.statistics().coarse_voxels, 0U);
+  const auto map = frozen.releaseForMapping();
+  EXPECT_FALSE(frozen.hasCoarseMap());
+  EXPECT_THROW(frozen.coarseMap(), std::logic_error);
+  EXPECT_EQ(frozen.statistics().coarse_points, 0U);
+  EXPECT_EQ(frozen.statistics().coarse_voxels, 0U);
+  EXPECT_EQ(frozen.statistics().coarse_pool_bytes, 0U);
+  EXPECT_EQ(frozen.statistics().coarse_table_bytes, 0U);
+  EXPECT_FALSE(map->isFrozen());
+}
+
+TEST(FrozenMapCoarse, WithoutASpecNothingChanges) {
+  const auto frozen =
+      FrozenMap::forStartup({randomCloud(2000, 4.0F, 4)}, kParameters);
+  EXPECT_FALSE(frozen.hasCoarseMap());
+  EXPECT_THROW(frozen.coarseMap(), std::logic_error);
+  EXPECT_EQ(frozen.statistics().coarse_points, 0U);
+  EXPECT_EQ(frozen.statistics().coarse_voxels, 0U);
+  EXPECT_EQ(frozen.statistics().coarse_pool_bytes, 0U);
+  EXPECT_EQ(frozen.statistics().coarse_table_bytes, 0U);
+  EXPECT_FALSE(kParameters.coarse.has_value());
+}
+
+TEST(FrozenMapCoarse, BadCoarseParametersAreRefused) {
+  const std::vector<SharedCloud> clouds = {randomCloud(100, 2.0F, 1)};
+  EXPECT_THROW(FrozenMap::forStartup(clouds, withCoarse(0.0F, 4, 1)),
+               std::invalid_argument);
+  EXPECT_THROW(FrozenMap::forStartup(clouds, withCoarse(std::nanf(""), 4, 1)),
+               std::invalid_argument);
+  EXPECT_THROW(FrozenMap::forStartup(clouds, withCoarse(1.0F, 0, 1)),
+               std::invalid_argument);
+  EXPECT_THROW(FrozenMap::forStartup(clouds, withCoarse(1.0F, 4, -1)),
+               std::invalid_argument);
+  EXPECT_THROW(FrozenMap::forStartup(clouds, withCoarse(1.0F, 4, 9)),
+               std::invalid_argument);
+  EXPECT_NO_THROW(FrozenMap::forStartup(clouds, withCoarse(1.0F, 4, 8)));
+}
+
+TEST(FrozenMapCoarse, MovesWithTheMap) {
+  auto first =
+      FrozenMap::forSwitch({randomCloud(500, 2.0F, 4)}, withCoarse(1.0F, 4, 2));
+  const VoxelHashMap *coarse = &first.coarseMap();
+  FrozenMap second = std::move(first);
+  EXPECT_TRUE(second.hasCoarseMap());
+  EXPECT_EQ(&second.coarseMap(), coarse);
+}

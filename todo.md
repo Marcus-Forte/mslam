@@ -766,8 +766,8 @@ Each step is one engineer task with its tests, reviewed before the next.
     `pose_graph:` counters, and identical `register_scans` lines (matched, rms,
     first_round, pose); only timings differ. `ctest --preset gcc` 553 tests and
     `ctest --preset gcc-integration` 3 suites pass.
-- [ ] **Step 4b, `InitialAligner`.** Pure: fine and coarse maps in, prior and
-  window out.
+- [x] **Step 4b, `InitialAligner`** (done 2026-12-13, result below). Pure: fine
+  and coarse maps in, prior and window out.
   - The coarse map holds centroid-thinned frozen points at
     `init_coarse_resolution`, with its own search radius `ceil(gate /
     resolution)`.
@@ -792,6 +792,194 @@ Each step is one engineer task with its tests, reviewed before the next.
     - a square room, whose 90 deg symmetry inside the sweep must come out
       ambiguous;
     - a tilted sensor at a 90 deg heading.
+  - Result (2026-12-13, dev container, aarch64, GCC 16, 11 hardware threads):
+    - **Built as briefed.**
+      - `VoxelHashMap::isOccupied(point)`: one hash lookup.
+      - `FrozenMapParameters::coarse` (`CoarseMapParameters`: voxel, points per
+        voxel, radius): `FrozenMap` fills a second frozen `VoxelHashMap` in the
+        same pass as the fine one (each input cloud goes into both before it is
+        released), read through `coarseMap()` (throws when there is none or
+        after `releaseForMapping()`, which drops it), with `coarse_points`,
+        `coarse_voxels`, `coarse_pool_bytes` and `coarse_table_bytes` in the
+        statistics. Without a spec nothing changes.
+      - The 17 `localization.init_*` keys (flat in `LocalizationParameters`,
+        parsed, validated, errors name `localization.<key>`).
+      - `InitialAligner` (`include/mslam/slam/localization/InitialAligner.hh`,
+        `src/slam/localization/InitialAligner.cc`, in `slam`): steps a to g of
+        the brief. `InitialAlignment` holds the reason, pose, fit, runner-up,
+        uniqueness, the six eigenvalues and the two information figures, the
+        counts, every candidate with its score and whether it was refined,
+        every distinct result, and the times. `searchRadiusForGate()` sits next
+        to it (`ScanSequenceRegistration`'s copy is untouched), and
+        `coarseMapParameters()` turns the settings into the coarse spec.
+      - `test/bench_align.cc` (built by default, not a CTest entry).
+    - **Deviations.**
+      - The coarse map is a `VoxelHashMap` of the first N points per voxel in
+        input order (0.25 m, 8 points, as Step 0a measured), not the
+        "centroid-thinned frozen points" this plan said. It has the same
+        insertion rule as the fine map, so it equals one `addScan` of the
+        concatenated clouds (tested).
+      - `alignmentHeadings()` and `alignmentOffsets()` take a `max_count` and
+        return `std::optional`: a search over the limit (even a sigma of 1e12)
+        is refused before anything is enumerated. `align()` throws
+        `std::invalid_argument` for a non-finite hint or a negative sigma, the
+        constructor for non-positive gates, steps and voxels or zero counts.
+      - `InitialAlignment::pose` is valid when `has_pose`: not for
+        `too_few_points`, `no_gravity` and `search_too_large`.
+      - `NoConvergence` is "every distinct result's fresh fit has no
+        constraint".
+      - The specific force in `bench_align` is the mean of the IMU samples from
+        the first window scan's stamp to its last point's time (the brief said
+        "up to the last window scan's end time"; samples from before the window
+        are not part of it). It is 95 samples for 10 scans of
+        `living_room_garden`.
+      - `bench_align --truth x,y,z,heading` is an addition: it prints the
+        result's error and the rank of the candidate nearest the truth.
+    - **The fine map's search radius is the config's** (`map.search_radius`,
+      1 voxel of 0.1 m in `mslam_pose_graph.jsonc`), as briefed, so the fine
+      ICP and the fresh fit see correspondences out to about 0.1 to 0.17 m
+      although `init_fine_gate` is 0.3 m. Step 0a's registrations used
+      `ceil(gate / resolution)` voxels. The figures below are with the 1-voxel
+      map. For the 0.3 m gate to mean it the fine map needs a radius of 3,
+      which also changes the tracking (a Step 0b / 4d decision, not made here).
+    - **Tests** (50 new; `ctest --preset gcc` 603 tests, 32.3 s, up from 553
+      and about 25 s; the aligner suite, `ctest --preset gcc -R
+      "InitialAligner|AlignmentGrid|SearchRadiusForGate"`, takes 7.3 s; the
+      first version took 24 s and was cut by lower point densities, short ICPs
+      where a test checks a reason or the search and not the last millimetre,
+      5-heading sweeps in the determinism tests and fewer hints per loop, with
+      the 2 cm / 0.5 deg assertions and `expectNeverAcceptedWrong` unchanged;
+      `ctest --preset gcc-integration` 3 suites, 49.0 s: `SlamIntegration`
+      7.2 s, `SlamIntegrationNeighborhood` 35.1 s,
+      `SlamIntegrationRotationOnlyDeskew` 6.7 s). 33 are in
+      `test_initial_aligner.cc`, 8 are `FrozenMapCoarse.*`, 3
+      `VoxelHashMapOccupancy.*` and 6 are in `test_json_config`. The aligner
+      tests use synthetic rooms (random samples of planes, a map from one
+      sampling and a window from another, noise-free), with a fine map of
+      **radius 1**, as `map.search_radius` is in the integration configs and
+      what `bench_align` and the pipeline will use:
+      - basin: an asymmetric room (a rectangle with a box and a shelf), hints
+        within 0.5 m and 15 deg, accepted within 2 cm and 0.5 deg;
+      - rejection: a window of one heading from 120 and -120 deg off is not
+        accepted. This room converges from up to 90 deg (the basin of a
+        noise-free room is wider than the +-15 deg of the real recording;
+        which angle is the edge depends on the sampling density).
+      - **Radius 1 and the place-alike, found by the radius change.** With the
+        1-voxel fine map the room turned by half a revolution (hints from about
+        150 to 180 deg off) is **accepted at the wrong pose**: 93 % matched at
+        RMS 20 mm, 2.47 m and 180 deg from the truth (it was `high_rms` with
+        a radius-3 map: 95 % at 35.6 mm). The reach of the 1-voxel map
+        truncates the residuals, so the RMS gate of 0.03 loses its margin. The
+        real-data place-alike of measurement b (38.9 mm with the radius-1
+        map of `bench_align`) is still above the gate, but 7b's figures and
+        this room say the same: with radius 1 the RMS gate does not hold in
+        general. The aligner's logic was not changed; the rejection test keeps
+        radius 1 and a hint it rejects, and
+        `ThePlaceAlikeMinimumIsRejectedWhenTheFineMapReachesTheGate` shows the
+        same hint at 180 deg rejected (`high_rms`) with a radius-3 map. This is
+        input for the radius decision of Step 0b / 4d. No test accepts a pose
+        more than 2 cm / 0.5 deg from the truth (`expectNeverAcceptedWrong`);
+      - full sweep from 150 deg off: accepted at the truth;
+      - a square room with the sensor at the centre: `ambiguous` with the full
+        sweep, the runner-up turned by a multiple of 90 deg (which multiple
+        depends on which three of the four symmetric candidates are refined);
+        accepted with a window of one heading (the documented limit);
+      - a corridor and a bare floor: `degenerate`;
+      - a sensor tilted 20/20 deg at a 90 deg heading: accepted at the truth;
+      - a search of 5 headings x 5 positions: accepted at the truth;
+      - the candidate counts and order (position index x headings + heading
+        index; 1, 3 and 12 headings, 1 and 9 positions), `search_too_large`
+        (108 candidates, and a sigma of 1e12), `no_gravity` (a force along x,
+        zero, NaN) before the size of the search, `too_few_points` before
+        both, `no_convergence` (100 m away), `low_matched_fraction` and
+        `too_few_matches` (half of the window far from the map), `high_rms`;
+      - determinism (5 candidates, short ICPs): the same call twice, a call in
+        between, a fresh object, and 1 against 4 threads give equal poses,
+        fits, scores and results (`EXPECT_EQ`); skipped without TBB.
+    - **Reference runs** (the three commands of the brief against
+      `build/baseline/`): `bench_slam` odometry and pose graph and
+      `register_scans` give identical lines (poses, `registration:`, `map:`,
+      `loops:`, `pose_graph:` and the `register_scans` lines), timings aside.
+      ASan and UBSan (GCC 16, `-O1`, Debug, the recipe of AGENTS.md):
+      `test_initial_aligner` (32 tests, 524 s), `test_frozen_map` and
+      `test_voxel_hash` pass with no report (run on the first version of the
+      aligner tests, before the speed-up and the radius-1 maps; the aligner
+      code did not change).
+    - **Measurements** (`bench_align -c test/integration/mslam_pose_graph.jsonc`,
+      first 10 scans, window 82015 points, 9773 after the 0.1 m thinning and
+      26570 after the 0.05 m; times are minima of 3 to 5 runs in one process;
+      the Pi 5 is not measured):
+      - **a. Self-alignment** (`lrg_pg.ply`, truth = the identity):
+
+        | hint | candidates | reason | error | fit | uniqueness | information (t / r) | true-heading rank | total, 1 / 4 threads |
+        | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+        | identity, defaults | 1 | accepted | 0.55 mm, 0.0007 deg | 26546 / 26570 (99.9 %), 5.9 mm | none | 0.2255 / 1.778 m^2 | 1 of 1 | 114 ms / not run |
+        | 0.5 m, 15 deg off, defaults | 1 | accepted | same | same | none | same | 1 of 1 | 277 ms / 100 ms |
+        | 1 m, 90 deg off, sigma 1 and 3.1416 | 12 | accepted | same | same | none (the other two results: 56 % and 55 % matched, 60 and 65 mm, not plausible) | same | 1 of 12 (score 5020 against 2455 for the second) | 1826 ms / 663 ms |
+
+        The three results are the same pose to the last digit. Full sweep: 3
+        coarse ICPs; scoring 1.7 ms, coarse 1419 ms, fine 404 ms at 1 thread
+        (508 and 149 ms at 4). The outputs at `--threads` 1, 4 and 0 are
+        identical (times aside) and `--repeats 5` reports identical results.
+        The eigenvalues of H: 5431, 6187, 8172, 49107, 119194, 142683.
+      - **b. Place-alike** (`living_room_garden` in `full-house_pg.ply`, full
+        sweep, position sigma 1): `high_rms`, not accepted. The best result is
+        92.7 % matched (24639 / 26570) at RMS 38.9 mm, pose `0.206 0.178 0.004
+        -0.003 -0.002 2.977` (the 170 deg attractor of Step 0a); the other two
+        results are 55 and 61 % matched at 62 and 51 mm. Only the RMS rejects
+        it (92.7 % is above the 0.8 fraction), with a margin of 1.3 against
+        0.03. 2127 ms at 1 thread, 712 ms at 4.
+      - **c. Cross-session** (`full-house-fast` in `full-house_pg.ply`, full
+        sweep; position sigma 0.5 and 1 give the same result): accepted at
+        `0.010312182 0.012058308 0.001845775 -0.000031916 -0.002161509
+        0.045720790` (Step 0a: `0.011 0.013 0.003 0.000 -0.002 0.046`), 25533 /
+        25665 matched (99.5 %), RMS 11.8 mm. The true-heading candidate
+        (index 0) scored 7683 against 3960 for the next. Information 0.242 /
+        1.729; 522 ms at 4 threads.
+      - **d. Information and gates.**
+        - Translation information (`translation / matched`, dimensionless, at
+          most 1/3): the recordings 0.19 to 0.24 (`living_room_garden` self
+          0.225 and in the house 0.191, `full-house-fast` 0.242), synthetic
+          rooms 0.218 and 0.227, a synthetic 20 m corridor 0.0036 (the noise
+          floor of the estimated normals: the walls have an exact zero in
+          `n_x`). A bare floor gives 0.0000 and a floor with one wall 0.0009.
+        - Rotation information (m^2): the recordings 1.73 to 1.78, rooms 0.77
+          and 1.35, the corridor 0.49 to 0.54 (its weakest axis is the roll
+          about the corridor, lever arms of at most 1.25 m), floor plus one wall
+          2.9, a bare floor 0.0000 (the heading is not observed).
+        - Defaults set to **`init_min_translation_information` 0.03** (8 times
+          the corridor, 6 to 8 times below the recordings) and
+          **`init_min_rotation_information` 0.1** (5 times below the corridor,
+          which is not rotation-degenerate, and 17 times below the recordings).
+          The rotation one is the weaker choice: the only rotation-degenerate
+          scene measured is exactly flat (0), and the noise floor of this
+          figure grows with the lever arms and is not known. Both are
+          placeholders for Step 0b, which needs real corridors. They replace
+          the 0.05 / 0.05 the code started with.
+        - `init_max_rms` 0.03 and `init_min_matched_fraction` 0.8: the accepted
+          fits are 5.9 mm (self) and 11.8 mm (cross-session) at 99.5 to
+          99.9 %; the rejected place-alike is 38.9 mm at 92.7 % (35.6 mm at
+          95 % in the synthetic room with a radius-3 fine map; with radius 1 that room's
+          half-turn gives 20 mm and is accepted, see Tests). **No change.** But the reject side has
+          little room: the 0.03 gate is 2.5 times the cross-session RMS and
+          only 1.3 below the place-alike one, and the matched fraction does not
+          separate them at all (99.5 against 92.7 to 95 %). Step 0b should look
+          at more pairs, and at the uniqueness and an RMS ratio against the
+          self-fit, not at the fraction.
+    - **Time.** The plan's 1 s target is for the Pi 5, which cannot be
+      measured here. In the container (aarch64, M3 host, 11 hardware threads):
+      a one-candidate alignment inside the basin takes 114 to 277 ms at 1
+      thread and 100 ms at 4; a 12-heading sweep 1.8 s at 1 thread and 0.66 s
+      at 4 (3 coarse and 3 fine ICPs of up to 30 x 5 iterations; scoring 2 ms);
+      the two rejected cross-session starts 2.1 s and 0.5 s. The ICPs are the
+      time, so the budget is `init_max_refinements` and the iteration counts.
+      Not measured: the Pi 5, and a 100-candidate grid on a recording (the
+      scoring was only run for 12).
+    - **Found, not fixed.**
+      - The fine map's radius (above).
+      - `bench_align` stops with an error when no IMU sample falls inside the
+        window's time span (a recording whose IMU stream starts after the
+        first scan).
 - [ ] **Step 4c, the `Localizer` state machine.** Pure, tested with a fake
   aligner.
   - It covers:

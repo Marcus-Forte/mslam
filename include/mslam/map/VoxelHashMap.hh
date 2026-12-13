@@ -49,6 +49,12 @@ public:
   /// \throws std::logic_error while frozen.
   void clear() override;
 
+  /// Whether the voxel that contains @p point holds any point: one hash
+  /// lookup, no neighbourhood search. Safe for concurrent readers.
+  bool isOccupied(const Point &point) const {
+    return map_.find(PointToVoxel(point, inverse_voxel_size_)) != map_.end();
+  }
+
   /// Search radius around the query voxel, in voxels (1 = 27 voxels).
   /// \throws std::logic_error while frozen (even for the current value).
   /// \throws std::invalid_argument if outside [0, kMaxAdjacentVoxels].

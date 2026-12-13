@@ -10,21 +10,32 @@ namespace mslam {
 
 namespace {
 
-void validate(const FrozenMapParameters &parameters) {
-  if (!std::isfinite(parameters.voxel_size) ||
-      !(parameters.voxel_size > 0.0F)) {
-    throw std::invalid_argument("FrozenMap: the voxel size must be finite and "
-                                "greater than 0");
+// @p label is "" for the fine map and "coarse " for the coarse one.
+void validateMap(const char *label, float voxel_size,
+                 std::size_t max_points_per_voxel, int search_radius) {
+  if (!std::isfinite(voxel_size) || !(voxel_size > 0.0F)) {
+    throw std::invalid_argument(std::string("FrozenMap: the ") + label +
+                                "voxel size must be finite and greater than 0");
   }
-  if (parameters.max_points_per_voxel == 0) {
-    throw std::invalid_argument(
-        "FrozenMap: max points per voxel must be at least 1");
+  if (max_points_per_voxel == 0) {
+    throw std::invalid_argument(std::string("FrozenMap: ") + label +
+                                "max points per voxel must be at least 1");
   }
-  if (parameters.search_radius < 0 ||
-      parameters.search_radius > VoxelHashMap::kMaxAdjacentVoxels) {
+  if (search_radius < 0 || search_radius > VoxelHashMap::kMaxAdjacentVoxels) {
     throw std::invalid_argument(
-        "FrozenMap: the search radius must be in [0, " +
+        std::string("FrozenMap: the ") + label +
+        "search radius must be in [0, " +
         std::to_string(VoxelHashMap::kMaxAdjacentVoxels) + "]");
+  }
+}
+
+void validate(const FrozenMapParameters &parameters) {
+  validateMap("", parameters.voxel_size, parameters.max_points_per_voxel,
+              parameters.search_radius);
+  if (parameters.coarse) {
+    validateMap("coarse ", parameters.coarse->voxel_size,
+                parameters.coarse->max_points_per_voxel,
+                parameters.coarse->search_radius);
   }
 }
 
@@ -39,6 +50,12 @@ FrozenMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
   auto map = std::make_shared<VoxelHashMap>(parameters.voxel_size,
                                             parameters.max_points_per_voxel);
   map->setNumAdjacentVoxelSearch(parameters.search_radius);
+  std::shared_ptr<VoxelHashMap> coarse;
+  if (parameters.coarse) {
+    coarse = std::make_shared<VoxelHashMap>(
+        parameters.coarse->voxel_size, parameters.coarse->max_points_per_voxel);
+    coarse->setNumAdjacentVoxelSearch(parameters.coarse->search_radius);
+  }
 
   Statistics &statistics = frozen.statistics_;
   std::array<float, 3> low{};
@@ -60,6 +77,9 @@ FrozenMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
     }
     statistics.points_read += cloud->size();
     const PointCloud kept = map->addScan(*cloud);
+    if (coarse) {
+      statistics.coarse_points += coarse->addScan(*cloud).size();
+    }
     cloud.reset(); // the input is released as soon as it is in the map
     for (const Point &point : kept) {
       if (statistics.points_kept == 0) {
@@ -103,6 +123,15 @@ FrozenMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
   statistics.pool_bytes = memory.pool_bytes;
   statistics.table_bytes = memory.table_bytes;
 
+  if (coarse) {
+    const auto coarse_memory = coarse->memoryStatistics();
+    statistics.coarse_voxels = coarse_memory.voxels;
+    statistics.coarse_pool_bytes = coarse_memory.pool_bytes;
+    statistics.coarse_table_bytes = coarse_memory.table_bytes;
+    coarse->freeze();
+    frozen.coarse_map_ = std::move(coarse);
+  }
+
   map->freeze();
   frozen.map_ = std::move(map);
   return frozen;
@@ -127,6 +156,14 @@ const IMap &FrozenMap::map() const {
   return *map_;
 }
 
+const VoxelHashMap &FrozenMap::coarseMap() const {
+  if (!coarse_map_) {
+    throw std::logic_error("FrozenMap::coarseMap: there is no coarse map (not "
+                           "requested, or released for mapping)");
+  }
+  return *coarse_map_;
+}
+
 std::shared_ptr<const VoxelHashMap> FrozenMap::sharedMap() const {
   if (!map_) {
     throw std::logic_error(
@@ -143,6 +180,11 @@ std::shared_ptr<VoxelHashMap> FrozenMap::releaseForMapping() {
   map_->unfreeze();
   chunks_.clear();
   statistics_.chunk_bytes = 0;
+  coarse_map_.reset();
+  statistics_.coarse_points = 0;
+  statistics_.coarse_voxels = 0;
+  statistics_.coarse_pool_bytes = 0;
+  statistics_.coarse_table_bytes = 0;
   return std::exchange(map_, nullptr);
 }
 

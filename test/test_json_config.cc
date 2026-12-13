@@ -818,4 +818,144 @@ TEST(LocalizationOverrides, AreRefusedWhenTheyContradictOrAreIncomplete) {
                std::runtime_error);
 }
 
+// --- the initial alignment search (Step 4b) ------------------------------
+
+TEST_F(JsonConfigTest, TheInitialAlignmentKeysHaveTheirDefaults) {
+  const auto loc = load("").localization;
+  EXPECT_EQ(loc.init_coarse_resolution, 0.25);
+  EXPECT_EQ(loc.init_coarse_max_points_per_voxel, 8U);
+  EXPECT_EQ(loc.init_coarse_gate, 1.0);
+  EXPECT_EQ(loc.init_coarse_voxel, 0.1);
+  EXPECT_EQ(loc.init_fine_gate, 0.3);
+  EXPECT_EQ(loc.init_fine_voxel, 0.05);
+  EXPECT_EQ(loc.init_reg_iterations, 30U);
+  EXPECT_EQ(loc.init_optimizer_iterations, 5U);
+  EXPECT_EQ(loc.init_heading_step, 0.5236);
+  EXPECT_EQ(loc.init_position_step, 1.0);
+  EXPECT_EQ(loc.init_max_candidates, 100U);
+  EXPECT_EQ(loc.init_refine_candidates, 3U);
+  EXPECT_EQ(loc.init_max_refinements, 6U);
+  EXPECT_EQ(loc.init_separation_distance, 0.25);
+  EXPECT_EQ(loc.init_separation_angle, 0.1745);
+  EXPECT_EQ(loc.init_uniqueness_ratio, 1.5);
+  const mslam::LocalizationParameters d;
+  EXPECT_EQ(loc.init_min_translation_information,
+            d.init_min_translation_information);
+  EXPECT_EQ(loc.init_min_rotation_information, d.init_min_rotation_information);
+}
+
+TEST_F(JsonConfigTest, TheInitialAlignmentKeysParse) {
+  const auto loc = load("", "", R"(, "localization": {
+      "init_coarse_resolution": 0.5, "init_coarse_max_points_per_voxel": 4,
+      "init_coarse_gate": 2.0, "init_coarse_voxel": 0.2,
+      "init_fine_gate": 0.4, "init_fine_voxel": 0.1,
+      "init_reg_iterations": 12, "init_optimizer_iterations": 3,
+      "init_heading_step": 0.3, "init_position_step": 0.75,
+      "init_max_candidates": 50, "init_refine_candidates": 2,
+      "init_max_refinements": 5, "init_separation_distance": 0.5,
+      "init_separation_angle": 0.3, "init_uniqueness_ratio": 2.5,
+      "init_min_translation_information": 0.1,
+      "init_min_rotation_information": 0.2 })")
+                       .localization;
+  EXPECT_EQ(loc.init_coarse_resolution, 0.5);
+  EXPECT_EQ(loc.init_coarse_max_points_per_voxel, 4U);
+  EXPECT_EQ(loc.init_coarse_gate, 2.0);
+  EXPECT_EQ(loc.init_coarse_voxel, 0.2);
+  EXPECT_EQ(loc.init_fine_gate, 0.4);
+  EXPECT_EQ(loc.init_fine_voxel, 0.1);
+  EXPECT_EQ(loc.init_reg_iterations, 12U);
+  EXPECT_EQ(loc.init_optimizer_iterations, 3U);
+  EXPECT_EQ(loc.init_heading_step, 0.3);
+  EXPECT_EQ(loc.init_position_step, 0.75);
+  EXPECT_EQ(loc.init_max_candidates, 50U);
+  EXPECT_EQ(loc.init_refine_candidates, 2U);
+  EXPECT_EQ(loc.init_max_refinements, 5U);
+  EXPECT_EQ(loc.init_separation_distance, 0.5);
+  EXPECT_EQ(loc.init_separation_angle, 0.3);
+  EXPECT_EQ(loc.init_uniqueness_ratio, 2.5);
+  EXPECT_EQ(loc.init_min_translation_information, 0.1);
+  EXPECT_EQ(loc.init_min_rotation_information, 0.2);
+}
+
+TEST_F(JsonConfigTest, TheInitialAlignmentKeysRejectBadValuesAndNameTheKey) {
+  for (const char *bad :
+       {R"("init_coarse_resolution": 0)", R"("init_coarse_resolution": -0.1)",
+        R"("init_coarse_max_points_per_voxel": 0)", R"("init_coarse_gate": 0)",
+        R"("init_coarse_voxel": 0)", R"("init_fine_gate": -1)",
+        R"("init_fine_voxel": 0)", R"("init_reg_iterations": 0)",
+        R"("init_optimizer_iterations": 0)", R"("init_heading_step": 0)",
+        R"("init_position_step": -1)", R"("init_max_candidates": 0)",
+        R"("init_refine_candidates": 0)", R"("init_max_refinements": 0)",
+        R"("init_separation_distance": 0)", R"("init_separation_angle": 0)",
+        R"("init_uniqueness_ratio": 0.9)",
+        R"("init_min_translation_information": -0.1)",
+        R"("init_min_rotation_information": -1)"}) {
+    const std::string key =
+        std::string(bad).substr(1, std::string(bad).find('"', 1) - 1);
+    try {
+      load("", "", std::string(R"(, "localization": { )") + bad + " }");
+      FAIL() << "expected an error for " << bad;
+    } catch (const std::runtime_error &error) {
+      EXPECT_NE(std::string(error.what()).find(key), std::string::npos)
+          << bad << ": " << error.what();
+    }
+  }
+}
+
+TEST_F(JsonConfigTest, TheInitialAlignmentKeysRejectTheWrongType) {
+  for (const char *bad :
+       {R"("init_coarse_gate": "1")", R"("init_heading_step": "big")",
+        R"("init_max_candidates": 2.5)", R"("init_max_candidates": -1)",
+        R"("init_reg_iterations": "30")",
+        R"("init_uniqueness_ratio": "high")"}) {
+    EXPECT_THROW(
+        load("", "", std::string(R"(, "localization": { )") + bad + " }"),
+        std::runtime_error)
+        << bad;
+  }
+}
+
+TEST_F(JsonConfigTest, TheInitialAlignmentKeysHaveOrderingRules) {
+  const auto fails = [&](const char *block, const char *key) {
+    try {
+      load("", "", std::string(R"(, "localization": { )") + block + " }");
+      ADD_FAILURE() << "expected an error for " << block;
+    } catch (const std::runtime_error &error) {
+      EXPECT_NE(
+          std::string(error.what()).find(std::string("localization.") + key),
+          std::string::npos)
+          << block << ": " << error.what();
+    }
+  };
+  // Refining fewer candidates than are wanted could never succeed.
+  fails(R"("init_refine_candidates": 4, "init_max_refinements": 3)",
+        "init_max_refinements");
+  // The fine stage uses the finer thinning.
+  fails(R"("init_coarse_voxel": 0.1, "init_fine_voxel": 0.2)",
+        "init_fine_voxel");
+  // Equal values are fine.
+  EXPECT_NO_THROW(load("", "", R"(, "localization": {
+      "init_refine_candidates": 3, "init_max_refinements": 3,
+      "init_coarse_voxel": 0.1, "init_fine_voxel": 0.1,
+      "init_uniqueness_ratio": 1.0 })"));
+}
+
+TEST(ValidateLocalization, ChecksTheInitialAlignmentKeysOfAStruct) {
+  mslam::SlamConfiguration config;
+  EXPECT_NO_THROW(mslam::validateLocalization(config));
+  auto bad = config;
+  bad.localization.init_heading_step = std::nan("");
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
+  bad = config;
+  bad.localization.init_coarse_gate = std::numeric_limits<double>::infinity();
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
+  bad = config;
+  bad.localization.init_max_refinements = 1;
+  bad.localization.init_refine_candidates = 2;
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
+  bad = config;
+  bad.localization.init_uniqueness_ratio = 0.5;
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
+}
+
 } // namespace

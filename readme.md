@@ -130,7 +130,25 @@ overrides): every value finite, the sigmas >= 0, the counts >= 1, the
 fractions in [0, 1], the RMS gates, the stillness thresholds and the timeout >
 0, and the recover gates at least as strict as the lost ones. A localization
 start also needs a `map` and `imu` and `lidar` on; a mapping start needs no
-map.
+map. The `init_*` search keys (Step 4b) are checked too: the sizes, steps and
+gates > 0, the counts >= 1, `init_max_refinements` >= `init_refine_candidates`,
+`init_uniqueness_ratio` >= 1, `init_fine_voxel` <= `init_coarse_voxel`, the two
+information thresholds >= 0; the errors name `localization.<key>`.
+
+The initial alignment itself (`InitialAligner`, `include/mslam/slam/localization/`,
+Step 4b) exists and is tested but is not wired into the pipeline yet (Step 4d);
+`bench_align` (below) runs it offline. From a hint it scores a grid of
+candidates (headings from `initial_heading_sigma`, positions from
+`initial_position_sigma`) on the coarse map, refines the best distinct ones
+with point-to-plane ICP on the coarse and then the fine map, and accepts the
+best only when its fresh fit passes the three gates above, no distinct
+result fits almost as well (`init_uniqueness_ratio`) and the scene constrains
+all six degrees of freedom. Every result carries a reason: `accepted`,
+`too_few_points`, `no_gravity`, `search_too_large`, `no_convergence`,
+`too_few_matches`, `low_matched_fraction`, `high_rms`, `ambiguous` or
+`degenerate`. A symmetry that lies outside the heading window is not seen (a
+square room is ambiguous with a full sweep and accepted with a window of one
+heading).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -140,6 +158,17 @@ map.
 | `init_scans` / `init_attempts` | 10 / 3 | scans in the still window; windows tried before waiting for a pose |
 | `init_min_matches` / `init_min_matched_fraction` / `init_max_rms` | 1000 / 0.8 / 0.03 m | gates of the initial alignment |
 | `still_max_gyro` / `still_max_accel_deviation` / `still_motion_samples` | 0.05 rad/s / 0.5 m/s^2 / 5 | the sensor is still while the gyro norm and the distance of the scaled specific force's norm from g stay below the thresholds; this many contiguous samples above one count as motion |
+| `init_coarse_resolution` / `init_coarse_max_points_per_voxel` | 0.25 m / 8 | the coarse map of the initial alignment: a second voxel map of the same points (first N per voxel in file order) |
+| `init_coarse_gate` | 1.0 m | coarse ICP gate; the coarse map's search radius is `ceil(gate / resolution)` voxels, clamped to 1..8 (a warning when clamped) |
+| `init_coarse_voxel` / `init_fine_voxel` | 0.1 m / 0.05 m | thinning of the init window (VoxelGrid centroids) for the scoring and the coarse stage, and for the fine stage (fine <= coarse) |
+| `init_fine_gate` | 0.3 m | fine ICP gate and fit gate (the fine map keeps its own `map.search_radius`) |
+| `init_reg_iterations` / `init_optimizer_iterations` | 30 / 5 | ICP rounds per stage, optimizer iterations per round |
+| `init_heading_step` / `init_position_step` | 0.5236 rad / 1.0 m | spacing of the candidate headings (a full circle when the sigma needs it) and positions |
+| `init_max_candidates` | 100 | more candidates than this: the search is refused (`search_too_large`) |
+| `init_refine_candidates` / `init_max_refinements` | 3 / 6 | distinct coarse results wanted / coarse ICPs at most (>= the first) |
+| `init_separation_distance` / `init_separation_angle` | 0.25 m / 0.1745 rad | two results are distinct beyond either |
+| `init_uniqueness_ratio` | 1.5 | the runner-up's RMS must exceed this times the best RMS (>= 1) |
+| `init_min_translation_information` / `init_min_rotation_information` | 0.03 / 0.1 m^2 | degeneracy: smallest eigenvalue of the translation / rotation block of the point-to-plane information per matched point |
 | `lost_min_matched_fraction` / `lost_max_rms` / `lost_scans` | 0.5 / 0.08 m / 5 | lost after this many consecutive scans below the fraction or above the RMS |
 | `recover_min_matched_fraction` / `recover_max_rms` / `recover_scans` | 0.7 / 0.05 m / 5 | back to tracking after this many scans passing gates at least as strict |
 | `lost_timeout_s` | 10 s | lost this long, then wait for a pose |
@@ -803,6 +832,42 @@ integration config with `strategy` and a synchronous `pose_graph` block; with
 ```bash
 build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc test/data/living_room_garden.pbscan 1
 ```
+
+### `bench_align`: the localization start's initial alignment
+
+`bench_align` runs the `InitialAligner` offline (not registered with CTest,
+built by default: `--target bench_align`): it aligns the first scans of a
+recording against a saved map from a hint and prints what the aligner found.
+
+```bash
+build/gcc/test/bench_align -c test/integration/mslam_pose_graph.jsonc \
+  --map map.ply --hint 1,0,0,1.5708 --position-sigma 1 --heading-sigma 3.1416 \
+  --truth 0,0,0,0 --threads 4 --repeats 3 test/data/living_room_garden.pbscan
+```
+
+The hint and its two sigmas, the number of scans (`--first-scans`) and the
+thread count default to `localization.initial_pose`, `initial_position_sigma`,
+`initial_heading_sigma`, `init_scans` and `slam.num_threads` of the config; the
+aligner's `init_*` settings come from the `localization` block, whatever
+`slam.mode` says. The map is built as a localization start will build it (the
+fine map from `map.*`, the coarse one from `localization.init_coarse_*`), and
+the provenance comments of the PLY are checked against the config. The window
+is the first N scans as `readPbscanFirstScans` gives them (the raw points
+without the (0,0,0) misses and closer than `min_distance_to_center`, not
+deskewed, not intensity filtered): the cloud Step 0a measured. The pipeline's
+own start (Step 4d) will pass the preprocessed scans instead, so its window is
+smaller and its numbers will differ. The specific force is the mean of the
+recording's IMU samples from the first window scan's stamp to its last point's
+time, times `imu_acceleration_scale`.
+
+It prints, one line each: the map statistics (fine and coarse), the window
+points (raw and thinned), the IMU mean, the hint, the candidates and the top 5
+scores, the reason, the pose (`x y z roll pitch yaw`, 9 digits), the fit, the
+distinct results, the runner-up and the uniqueness, the information figures and
+their eigenvalues, and the times. `--truth x,y,z,heading` adds the error of the
+result and the rank of the nearest candidate in the score order. With
+`--repeats n` it prints the minimum times and exits 1 if a repeat's result
+differs from the first in anything but the times.
 
 ## Sensor link status (`GetStatus`)
 

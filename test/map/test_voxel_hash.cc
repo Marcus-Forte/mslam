@@ -653,3 +653,47 @@ TEST(VoxelHashMapMemory, StatisticsGrowWithTheContent) {
   EXPECT_GE(full.pool_bytes, 100U * 4U * sizeof(Point));
   EXPECT_GT(full.table_bytes, 100U * sizeof(Voxel3));
 }
+
+TEST(VoxelHashMapOccupancy, TellsWhetherTheVoxelOfAPointHoldsAnyPoint) {
+  VoxelHashMap map(0.5F, 2);
+  PointCloud scan;
+  scan.emplace_back(0.6F, 0.6F, 0.6F); // voxel (1, 1, 1): [0.5, 1) per axis
+  scan.emplace_back(-0.1F, 2.3F, 0.0F);
+  map.addScan(scan);
+
+  // Any point of an occupied voxel, not only the stored ones.
+  EXPECT_TRUE(map.isOccupied({0.6F, 0.6F, 0.6F}));
+  EXPECT_TRUE(map.isOccupied({0.99F, 0.5F, 0.75F}));
+  EXPECT_TRUE(map.isOccupied({-0.4F, 2.1F, 0.4F}));
+  // The neighbouring voxels, and the far ones, are empty (no search).
+  EXPECT_FALSE(map.isOccupied({1.01F, 0.6F, 0.6F}));
+  EXPECT_FALSE(map.isOccupied({0.49F, 0.6F, 0.6F}));
+  EXPECT_FALSE(map.isOccupied({0.6F, 0.6F, -0.01F}));
+  EXPECT_FALSE(map.isOccupied({10.0F, 10.0F, 10.0F}));
+  EXPECT_FALSE(VoxelHashMap(0.5F, 2).isOccupied({0.6F, 0.6F, 0.6F}));
+}
+
+TEST(VoxelHashMapOccupancy, ChangesNothingAndWorksOnAFrozenMap) {
+  VoxelHashMap map(0.25F, 1);
+  PointCloud scan;
+  scan.emplace_back(1.0F, 1.0F, 1.0F);
+  map.addScan(scan);
+  const auto version = map.contentVersion();
+  const auto size = map.size();
+  map.freeze();
+  EXPECT_TRUE(map.isOccupied({1.1F, 1.1F, 1.1F}));
+  EXPECT_FALSE(map.isOccupied({2.0F, 2.0F, 2.0F}));
+  EXPECT_EQ(map.contentVersion(), version);
+  EXPECT_EQ(map.size(), size);
+}
+
+TEST(VoxelHashMapOccupancy, AgreesWithThePointsOfTheMapAfterPruning) {
+  VoxelHashMap map(0.5F, 1);
+  PointCloud scan;
+  scan.emplace_back(0.1F, 0.1F, 0.1F);
+  scan.emplace_back(9.1F, 0.1F, 0.1F);
+  map.addScan(scan);
+  map.prune({0.0F, 0.0F, 0.0F}, 1.0F, 0);
+  EXPECT_TRUE(map.isOccupied({0.2F, 0.2F, 0.2F}));
+  EXPECT_FALSE(map.isOccupied({9.2F, 0.2F, 0.2F}));
+}

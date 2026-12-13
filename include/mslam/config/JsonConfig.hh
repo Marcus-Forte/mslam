@@ -20,7 +20,11 @@ void validateDeskewTranslation(const SlamConfiguration &config);
 /// `init_scans`, `init_attempts`, `lost_scans` and `recover_scans` >= 1, the
 /// fractions in [0, 1], the RMS gates, the stillness thresholds and
 /// `lost_timeout_s` > 0, `still_motion_samples` >= 1, and the recover gates at
-/// least as strict as the lost gates. With `mode` Localization also: a
+/// least as strict as the lost gates; the `init_*` search keys (Step 4b): the
+/// gates, steps, voxels and resolution > 0, the counts >= 1,
+/// `init_max_refinements` >= `init_refine_candidates`, `init_uniqueness_ratio`
+/// >= 1, `init_fine_voxel` <= `init_coarse_voxel`, the information thresholds
+/// >= 0. With `mode` Localization also: a
 /// non-empty `localization.map` and the IMU and the LiDAR on. A mapping start
 /// needs no map. Run it after the command-line overrides, as
 /// validateDeskewTranslation().

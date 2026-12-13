@@ -257,6 +257,42 @@ struct LocalizationParameters {
   double init_min_matched_fraction = 0.8; // [0, 1]
   double init_max_rms = 0.03;             // m
 
+  // --- Initial alignment search (InitialAligner). Defaults marked (0a) are
+  // the settings of the Step 0a probe; the others are placeholders until Step
+  // 0b measures them (todo.md). ---
+  // The coarse map: a second voxel map of the frozen map's points, at this
+  // voxel size with this many points per voxel (first N in file order).
+  double init_coarse_resolution = 0.25;              // m (0a)
+  unsigned int init_coarse_max_points_per_voxel = 8; // (0a)
+  // Coarse ICP gate; the coarse map's search radius is
+  // ceil(gate / resolution) voxels, clamped to 1..8.
+  double init_coarse_gate = 1.0; // m (0a)
+  // Window thinning (VoxelGrid centroids): the coarse stage and the scoring,
+  // and the fine stage.
+  double init_coarse_voxel = 0.1;             // m
+  double init_fine_gate = 0.3;                // m, fine ICP gate and fit gate
+  double init_fine_voxel = 0.05;              // m (0a), <= init_coarse_voxel
+  unsigned int init_reg_iterations = 30;      // ICP rounds per stage (0a)
+  unsigned int init_optimizer_iterations = 5; // per round (0a)
+  // Candidate grid: headings from initial_heading_sigma, positions from
+  // initial_position_sigma.
+  double init_heading_step = 0.5236; // rad, 30 deg (0a: basin about +-15 deg)
+  double init_position_step = 1.0;   // m (0a: the basin holds at 1 m)
+  unsigned int init_max_candidates = 100;  // more: the search is refused
+  unsigned int init_refine_candidates = 3; // distinct coarse results wanted
+  unsigned int init_max_refinements = 6;   // coarse ICPs at most
+  // Two results are distinct beyond this distance or this rotation angle.
+  double init_separation_distance = 0.25; // m
+  double init_separation_angle = 0.1745;  // rad, 10 deg
+  // The runner-up's RMS must exceed this times the best RMS.
+  double init_uniqueness_ratio = 1.5; // >= 1
+  // Degeneracy of the best result: smallest eigenvalue of the translation /
+  // rotation block of the point-to-plane information, per matched point
+  // (InitialAligner.hh). The defaults sit between a synthetic corridor (0.0036,
+  // 0.49 m^2) and the recordings (0.19 to 0.24, 1.7 to 1.8 m^2), Step 4b.
+  double init_min_translation_information = 0.03; // dimensionless, <= 1/3
+  double init_min_rotation_information = 0.1;     // m^2
+
   // --- Stillness of the init window ---
   double still_max_gyro = 0.05; // rad/s, norm of the gyro
   // m/s^2: distance of the scaled specific force's norm from g.

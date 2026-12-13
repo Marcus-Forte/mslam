@@ -173,14 +173,43 @@ parseLocalization(const Json::Value &block,
         "Invalid localization setting: expected an object");
   }
   rejectUnknownKeys(block, "localization",
-                    {"map", "initial_pose", "initial_position_sigma",
-                     "initial_heading_sigma", "init_scans", "init_attempts",
-                     "init_min_matches", "init_min_matched_fraction",
-                     "init_max_rms", "still_max_gyro",
-                     "still_max_accel_deviation", "still_motion_samples",
-                     "lost_min_matched_fraction", "lost_max_rms", "lost_scans",
-                     "recover_min_matched_fraction", "recover_max_rms",
-                     "recover_scans", "lost_timeout_s"},
+                    {"map",
+                     "initial_pose",
+                     "initial_position_sigma",
+                     "initial_heading_sigma",
+                     "init_scans",
+                     "init_attempts",
+                     "init_min_matches",
+                     "init_min_matched_fraction",
+                     "init_max_rms",
+                     "init_coarse_resolution",
+                     "init_coarse_max_points_per_voxel",
+                     "init_coarse_gate",
+                     "init_coarse_voxel",
+                     "init_fine_gate",
+                     "init_fine_voxel",
+                     "init_reg_iterations",
+                     "init_optimizer_iterations",
+                     "init_heading_step",
+                     "init_position_step",
+                     "init_max_candidates",
+                     "init_refine_candidates",
+                     "init_max_refinements",
+                     "init_separation_distance",
+                     "init_separation_angle",
+                     "init_uniqueness_ratio",
+                     "init_min_translation_information",
+                     "init_min_rotation_information",
+                     "still_max_gyro",
+                     "still_max_accel_deviation",
+                     "still_motion_samples",
+                     "lost_min_matched_fraction",
+                     "lost_max_rms",
+                     "lost_scans",
+                     "recover_min_matched_fraction",
+                     "recover_max_rms",
+                     "recover_scans",
+                     "lost_timeout_s"},
                     "config");
 
   if (!block["map"].isNull()) {
@@ -222,6 +251,34 @@ parseLocalization(const Json::Value &block,
   readLocalizationNumber(block, "init_min_matched_fraction",
                          loc.init_min_matched_fraction);
   readLocalizationNumber(block, "init_max_rms", loc.init_max_rms);
+  readLocalizationNumber(block, "init_coarse_resolution",
+                         loc.init_coarse_resolution);
+  readLocalizationCount(block, "init_coarse_max_points_per_voxel",
+                        loc.init_coarse_max_points_per_voxel);
+  readLocalizationNumber(block, "init_coarse_gate", loc.init_coarse_gate);
+  readLocalizationNumber(block, "init_coarse_voxel", loc.init_coarse_voxel);
+  readLocalizationNumber(block, "init_fine_gate", loc.init_fine_gate);
+  readLocalizationNumber(block, "init_fine_voxel", loc.init_fine_voxel);
+  readLocalizationCount(block, "init_reg_iterations", loc.init_reg_iterations);
+  readLocalizationCount(block, "init_optimizer_iterations",
+                        loc.init_optimizer_iterations);
+  readLocalizationNumber(block, "init_heading_step", loc.init_heading_step);
+  readLocalizationNumber(block, "init_position_step", loc.init_position_step);
+  readLocalizationCount(block, "init_max_candidates", loc.init_max_candidates);
+  readLocalizationCount(block, "init_refine_candidates",
+                        loc.init_refine_candidates);
+  readLocalizationCount(block, "init_max_refinements",
+                        loc.init_max_refinements);
+  readLocalizationNumber(block, "init_separation_distance",
+                         loc.init_separation_distance);
+  readLocalizationNumber(block, "init_separation_angle",
+                         loc.init_separation_angle);
+  readLocalizationNumber(block, "init_uniqueness_ratio",
+                         loc.init_uniqueness_ratio);
+  readLocalizationNumber(block, "init_min_translation_information",
+                         loc.init_min_translation_information);
+  readLocalizationNumber(block, "init_min_rotation_information",
+                         loc.init_min_rotation_information);
   readLocalizationNumber(block, "still_max_gyro", loc.still_max_gyro);
   readLocalizationNumber(block, "still_max_accel_deviation",
                          loc.still_max_accel_deviation);
@@ -304,6 +361,39 @@ void validateLocalization(const SlamConfiguration &config) {
   at_least_one("init_attempts", loc.init_attempts);
   fraction("init_min_matched_fraction", loc.init_min_matched_fraction);
   positive("init_max_rms", loc.init_max_rms);
+  positive("init_coarse_resolution", loc.init_coarse_resolution);
+  at_least_one("init_coarse_max_points_per_voxel",
+               loc.init_coarse_max_points_per_voxel);
+  positive("init_coarse_gate", loc.init_coarse_gate);
+  positive("init_coarse_voxel", loc.init_coarse_voxel);
+  positive("init_fine_gate", loc.init_fine_gate);
+  positive("init_fine_voxel", loc.init_fine_voxel);
+  if (loc.init_fine_voxel > loc.init_coarse_voxel) {
+    fail("init_fine_voxel", "must be <= localization.init_coarse_voxel (the "
+                            "fine stage uses the finer thinning)");
+  }
+  at_least_one("init_reg_iterations", loc.init_reg_iterations);
+  at_least_one("init_optimizer_iterations", loc.init_optimizer_iterations);
+  positive("init_heading_step", loc.init_heading_step);
+  positive("init_position_step", loc.init_position_step);
+  at_least_one("init_max_candidates", loc.init_max_candidates);
+  at_least_one("init_refine_candidates", loc.init_refine_candidates);
+  at_least_one("init_max_refinements", loc.init_max_refinements);
+  if (loc.init_max_refinements < loc.init_refine_candidates) {
+    fail("init_max_refinements",
+         "must be >= localization.init_refine_candidates (every distinct "
+         "result needs a coarse refinement)");
+  }
+  positive("init_separation_distance", loc.init_separation_distance);
+  positive("init_separation_angle", loc.init_separation_angle);
+  finite("init_uniqueness_ratio", loc.init_uniqueness_ratio);
+  if (loc.init_uniqueness_ratio < 1.0) {
+    fail("init_uniqueness_ratio", "must be >= 1");
+  }
+  at_least_zero("init_min_translation_information",
+                loc.init_min_translation_information);
+  at_least_zero("init_min_rotation_information",
+                loc.init_min_rotation_information);
   positive("still_max_gyro", loc.still_max_gyro);
   positive("still_max_accel_deviation", loc.still_max_accel_deviation);
   at_least_one("still_motion_samples", loc.still_motion_samples);

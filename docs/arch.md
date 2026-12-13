@@ -104,6 +104,8 @@ class SlamRunner {
 	+startProcessing()
 	+stopProcessing()
 	+requestReset()
+	+requestSetPose(hint, hasZ) id
+	+requestSetMode(mode) id
 }
 
 class ISlamOutput {
@@ -119,6 +121,9 @@ class ISlamControl {
 	+startProcessing()
 	+stopProcessing()
 	+requestReset()
+	+requestSetPose(hint, hasZ) id
+	+requestSetMode(mode) id
+	+modeSwitchUnavailable() optional~string~
 }
 
 class IRegistration {
@@ -387,6 +392,18 @@ recorded for both.
   applies before the next scan (`SlamPipeline::reset`, which clears the pose,
   both maps and the server's accumulated map history). Nothing clears the map
   or state from another thread.
+- `SetPose` and `SetMode` (`requestSetPose`, `requestSetMode`) return a request
+  id at once and are applied by the loop between two scans, also while stopped,
+  without stopping. The runner holds one pending slot per kind under a mutex
+  (never held while the pipeline runs): the latest request wins, the replaced
+  id is reported to the pipeline as superseded, and when both are pending the
+  mode is applied first. The pipeline (`applyModeRequest`, `setPose`,
+  `noteSuperseded`) records each outcome and publishes it with the localization
+  status (`ISlamOutput::updateLocalizationStatus`, SLAM thread only), which the
+  server stores for `GetStatus` and for the state stamped on each pose. The
+  handlers answer the argument and configuration errors themselves
+  (`UNAVAILABLE`, `INVALID_ARGUMENT`, `FAILED_PRECONDITION`); what depends on the
+  state at the time of applying comes back through the status under the id.
 - The server's stream and `GetMap` handlers only read data published through
   `ISlamOutput`, under the server's own mutexes. Published clouds are
   `shared_ptr<const PointCloud>`; the latest map increment and the newest

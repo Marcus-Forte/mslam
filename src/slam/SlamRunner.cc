@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace mslam {
@@ -35,6 +36,74 @@ void SlamRunner::requestReset() {
   reset_requested_.store(true);
 }
 
+std::uint64_t SlamRunner::requestSetPose(const AlignmentHint &hint,
+                                         bool has_z) {
+  std::lock_guard lock(request_mutex_);
+  const std::uint64_t id = next_request_id_++;
+  if (pending_pose_) {
+    if (superseded_.size() >= kMaxSuperseded) {
+      superseded_.erase(superseded_.begin());
+    }
+    superseded_.push_back({pending_pose_->id,
+                           RequestKind::SetPose,
+                           RequestResult::Superseded,
+                           {}});
+  }
+  pending_pose_ = PendingPose{id, hint, has_z};
+  requests_pending_.store(true);
+  return id;
+}
+
+std::uint64_t SlamRunner::requestSetMode(SlamMode mode) {
+  std::lock_guard lock(request_mutex_);
+  const std::uint64_t id = next_request_id_++;
+  if (pending_mode_) {
+    if (superseded_.size() >= kMaxSuperseded) {
+      superseded_.erase(superseded_.begin());
+    }
+    superseded_.push_back({pending_mode_->id,
+                           RequestKind::SetMode,
+                           RequestResult::Superseded,
+                           {}});
+  }
+  pending_mode_ = PendingMode{id, mode};
+  requests_pending_.store(true);
+  return id;
+}
+
+std::optional<std::string> SlamRunner::modeSwitchUnavailable() const {
+  if (!with_imu_ || !with_lidar_) {
+    return "a mode switch needs both the IMU and the LiDAR (imu and lidar "
+           "are not both on in the configuration)";
+  }
+  return std::nullopt;
+}
+
+void SlamRunner::applyPendingRequests() {
+  if (!requests_pending_.load()) {
+    return;
+  }
+  std::optional<PendingMode> mode;
+  std::optional<PendingPose> pose;
+  std::vector<RequestOutcome> superseded;
+  {
+    std::lock_guard lock(request_mutex_);
+    mode = std::exchange(pending_mode_, std::nullopt);
+    pose = std::exchange(pending_pose_, std::nullopt);
+    superseded.swap(superseded_);
+    requests_pending_.store(false);
+  }
+  for (const RequestOutcome &outcome : superseded) {
+    pipeline_.noteSuperseded(outcome.id, outcome.kind);
+  }
+  if (mode) {
+    pipeline_.applyModeRequest(mode->id, mode->mode);
+  }
+  if (pose) {
+    pipeline_.setPose(pose->hint, pose->has_z, pose->id);
+  }
+}
+
 bool SlamRunner::applyPendingReset() {
   if (reset_requested_.exchange(false)) {
     pipeline_.reset();
@@ -61,6 +130,8 @@ void SlamRunner::run(const std::atomic<bool> &stop_requested) {
     if (applyPendingReset()) {
       held_scan.reset(); // belongs to the state that was just cleared
     }
+    // Also while stopped, and without stopping: a request is not a reset.
+    applyPendingRequests();
 
     if (!running_.load()) {
       held_since = Clock::now(); // the wait starts when processing resumes
@@ -103,7 +174,15 @@ void SlamRunner::run(const std::atomic<bool> &stop_requested) {
                     held_scan->header.timestamp, options_.max_imu_wait.count());
     }
 
+    // The seam, then whatever it (or another thread, since the top of the
+    // loop) asked for: applied exactly before this scan.
+    if (options_.before_scan) {
+      options_.before_scan(processed_scans_.load() + 1);
+    }
+    applyPendingRequests();
+
     pipeline_.processSyncedScan(*held_scan);
+    processed_scans_.fetch_add(1);
     held_scan.reset();
   }
 }

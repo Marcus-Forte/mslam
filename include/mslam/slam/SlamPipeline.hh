@@ -155,6 +155,33 @@ public:
   /// as fixed background keyframes. No seeding.
   ModeChange setMode(SlamMode mode);
 
+  /// A control request, by its id (ISlamControl): what the runner calls between
+  /// two scans. Each records its outcome in the status (published through
+  /// ISlamOutput::updateLocalizationStatus()) and returns it.
+  ///
+  /// setPose(): localization only (refused in mapping). From any state the
+  /// Localizer returns to Initializing with @p hint as its only hint, an empty
+  /// window and no last good pose; the estimator is not touched until the next
+  /// acceptance. @p has_z false: the hint's z is replaced by the pose's
+  /// current z (the Localizer's output pose: the prior while Initializing, the
+  /// estimate while Tracking or Lost, the frozen pose while waiting). The
+  /// window deskews rotation-only whatever the previous scan was (see
+  /// preprocessLocalized()). The current episode answers @p request_id from
+  /// here on (LocalizationStatus::episode_request_id). Refused (nothing
+  /// changed) in mapping and for a hint isValidHint() refuses; the outcome of
+  /// the alignment itself comes later, in the status.
+  RequestOutcome setPose(const AlignmentHint &hint, bool has_z = true,
+                         std::uint64_t request_id = 0);
+  /// setMode() as request @p request_id: Switched is Applied, NoOp is NoOp and
+  /// Refused carries the reason.
+  RequestOutcome applyModeRequest(std::uint64_t request_id, SlamMode mode);
+  /// Records that request @p id of @p kind was replaced by a newer one and
+  /// never ran.
+  void noteSuperseded(std::uint64_t id, RequestKind kind);
+  /// The status as last published (see
+  /// ISlamOutput::updateLocalizationStatus()).
+  const LocalizationStatus &localizationStatus() const { return status_; }
+
   /// The mode the pipeline runs in now.
   SlamMode mode() const {
     return localizer_ ? SlamMode::Localization : SlamMode::Mapping;
@@ -319,6 +346,11 @@ private:
   /// LocalizationMap::kMaxChunkPoints points; empty and null clouds drop out.
   static std::vector<std::shared_ptr<const PointCloud>>
   consolidate(const std::vector<std::shared_ptr<const PointCloud>> &clouds);
+  /// Refreshes status_ from the Localizer and the request history and hands it
+  /// to the output.
+  void publishStatus();
+  /// Ends a request: last_request, the recent list, a status.
+  RequestOutcome endRequest(RequestOutcome outcome);
   /// The pose the output gets: the odom pose, corrected by T_map_odom.
   Pose3D outputPose() const;
   /// Appends to records_. @p keyframe_id is the back end's sealed count right
@@ -372,6 +404,13 @@ private:
   std::string localization_map_hash_;
   std::optional<std::size_t> accepted_scan_;
   std::optional<std::size_t> confirmed_scan_;
+  /// The id of the request whose hint the Localizer's episode came from (0:
+  /// the start hints); the status copies it.
+  std::uint64_t episode_request_id_ = 0;
+  /// The fit of the last scan registered in localization (Tracking or Lost).
+  RegistrationFit tracking_fit_;
+  /// What publishStatus() hands out; the request history lives in it.
+  LocalizationStatus status_;
 
   // Runtime switch. background_: see backgroundClouds(). segment_increments_:
   // the non-empty increments published by this mapping segment with the

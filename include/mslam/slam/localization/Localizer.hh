@@ -3,6 +3,7 @@
 #include "mslam/common/Points.hh"
 #include "mslam/config/IConfig.hh"
 #include "mslam/map/LocalizationMap.hh"
+#include "mslam/slam/LocalizationStatus.hh"
 #include "mslam/slam/localization/InitialAligner.hh"
 #include "mslam/slam/registration/IcpWorkspace.hh"
 
@@ -25,15 +26,6 @@ namespace mslam {
 /// `initial_heading_sigma`. v1 has this one hint (the command line's
 /// `--initial-pose` already replaced the config's value). Pure.
 std::vector<AlignmentHint> startHints(const LocalizationParameters &parameters);
-
-/// Where a localization run is (todo.md, "Localization-only mode", Behaviour).
-enum class LocalizationState {
-  Initializing,   ///< collecting a still window, aligning it against the map
-  Tracking,       ///< registering against the frozen map
-  Lost,           ///< tracking goes on, but the fit is poor
-  WaitingForPose, ///< gave up; only setPose() or reset() leave it
-};
-std::string_view toString(LocalizationState state);
 
 /// Two consecutive IMU samples farther apart than this (or going backwards)
 /// break the stillness of a window: nothing shows that the sensor stayed still

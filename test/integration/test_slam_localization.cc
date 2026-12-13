@@ -47,6 +47,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
 #include <memory>
@@ -131,6 +132,12 @@ public:
     std::lock_guard lock(mutex_);
     ++keyframe_resets_;
   }
+  void
+  updateLocalizationStatus(const mslam::LocalizationStatus &status) override {
+    std::lock_guard lock(mutex_);
+    status_ = status;
+    ++status_updates_;
+  }
 
   std::size_t transformedScans() const { return transformed_scans_.load(); }
 
@@ -141,6 +148,8 @@ public:
   std::size_t resets_ = 0;
   std::size_t clears_ = 0;
   std::size_t keyframe_resets_ = 0;
+  std::size_t status_updates_ = 0;
+  mslam::LocalizationStatus status_; ///< the last one
   std::vector<mslam::SlamMode> modes_;
   /// The published map, in order: the non-empty increments since the last
   /// clear or reset.
@@ -426,6 +435,8 @@ Outcome replay(mslam::SlamConfiguration config, const ReplayOptions &options,
 struct LiveRun {
   Outcome run;
   mslam::integration::LiveOutcome outcome;
+  mslam::LocalizationStatus status; ///< the last one the pipeline published
+  std::vector<std::uint64_t> request_ids; ///< what the hook asked, in order
 };
 
 LiveRun replayLive(mslam::SlamConfiguration config, int threads,
@@ -457,6 +468,65 @@ LiveRun replayLive(mslam::SlamConfiguration config, int threads,
     live.run.version_at_end =
         pipeline.localizer()->map().map().contentVersion();
   }
+  return live;
+}
+
+/// The live loop with control requests made from the loop's own seam, right
+/// before the scan each one names (SlamRunnerOptions::before_scan): the live
+/// counterpart of the synchronous replay's switches. @p map set: a
+/// localization start in it, else a mapping start. @p ask is called with the
+/// runner and the 1-based scan about to be processed, and returns the ids of
+/// the requests it made.
+LiveRun replayLiveWithRequests(mslam::SlamConfiguration config, int threads,
+                               const MapCloud &map,
+                               const std::string &recording_name,
+                               const std::function<std::vector<std::uint64_t>(
+                                   mslam::SlamRunner &, std::size_t)> &ask) {
+  const auto logger = quietLogger();
+  config.parameters.num_threads = threads;
+  SuiteOutput output;
+  std::optional<mslam::LocalizationStart> start;
+  std::shared_ptr<mslam::IMap> registration_map;
+  if (map) {
+    config.mode = mslam::SlamMode::Localization;
+    start = makeStart(config, map, logger);
+    registration_map = start->map.registrationMap();
+  } else {
+    config.mode = mslam::SlamMode::Mapping;
+    registration_map = makeMap(config);
+  }
+  mslam::Slam slam(logger, config, registration_map);
+  mslam::SlamPipeline pipeline(slam, config, logger, output, std::move(start));
+  LiveRun live;
+  live.outcome = runLiveLoop(
+      pipeline, config, logger, recordingPath(recording_name),
+      [&output] { return output.transformedScans(); },
+      [&](mslam::SlamRunner &runner, std::size_t next_scan) {
+        for (const auto id : ask(runner, next_scan)) {
+          live.request_ids.push_back(id);
+        }
+      });
+  pipeline.finish(); // pose graph: seal the last keyframe, as the replay does
+  const auto result = pipeline.backendResult();
+  live.run.scans = pipeline.timings().scans;
+  live.run.rows =
+      mslam::resolveTrajectory(pipeline.scanRecords(), result.get());
+  live.run.final_pose = publishedPose(pipeline, slam);
+  live.run.transformed_scans = output.transformedScans();
+  live.run.increments = output.increments_;
+  live.run.modes = output.modes_;
+  live.run.localized = pipeline.localizer() != nullptr;
+  if (const auto *localizer = pipeline.localizer()) {
+    live.run.state = localizer->state();
+    live.run.counters = localizer->counters();
+    live.run.accepted_scan = pipeline.localizationAcceptedScan();
+    live.run.confirmed_scan = pipeline.localizationConfirmedScan();
+  }
+  for (const auto &segment : pipeline.modeSegments()) {
+    live.run.segment_modes.push_back(segment.mode);
+    live.run.segment_starts.push_back(segment.start_ns);
+  }
+  live.status = output.status_;
   return live;
 }
 
@@ -598,6 +668,26 @@ protected:
                        .hint = mslam::InitialPose{2.0, 0.0, 0.0, 1.5708}},
                       "living_room_garden");
 
+    // The live loop starts with the far hint, waits for a pose, and is given
+    // the true one by a SetPose request right before scan 31 (the first scan
+    // after the three rejected windows). Scans 31 to 40 are the new window.
+    {
+      auto far = config;
+      far.localization.initial_pose = mslam::InitialPose{2.0, 0.0, 0.0, 1.5708};
+      recovered_ = replayLiveWithRequests(
+          far, 1, map_, "living_room_garden",
+          [](mslam::SlamRunner &runner, std::size_t next_scan) {
+            std::vector<std::uint64_t> ids;
+            if (next_scan == 31) {
+              mslam::AlignmentHint hint;
+              hint.position_sigma = 0.1;
+              hint.heading_sigma = 0.1;
+              ids.push_back(runner.requestSetPose(hint, true));
+            }
+            return ids;
+          });
+    }
+
     std::cout << "Map: " << map_->size() << " published points, mapping run "
               << mapping_->scans << " scans\n"
               << "Localized (1 thread) vs mapping rows: "
@@ -615,6 +705,7 @@ protected:
     live_.reset();
     inside_.reset();
     outside_.reset();
+    recovered_.reset();
     map_.reset();
   }
 
@@ -632,6 +723,7 @@ protected:
   static std::optional<LiveRun> live_;
   static std::optional<Outcome> inside_;
   static std::optional<Outcome> outside_;
+  static std::optional<LiveRun> recovered_;
 };
 
 MapCloud SlamLocalization::map_;
@@ -641,6 +733,7 @@ std::optional<Outcome> SlamLocalization::localized_4_;
 std::optional<LiveRun> SlamLocalization::live_;
 std::optional<Outcome> SlamLocalization::inside_;
 std::optional<Outcome> SlamLocalization::outside_;
+std::optional<LiveRun> SlamLocalization::recovered_;
 
 // The recording in its own map: initialized from the identity at the first
 // window, tracked to the end, never Lost.
@@ -793,6 +886,53 @@ TEST_F(SlamLocalization, AHintFarOutsideEndsWaitingForAPose) {
   EXPECT_EQ(run.version_at_end, run.version_at_start);
 }
 
+// The way out of WaitingForPose: the live loop, started with a hint 2 m and 90
+// degrees off, gives up after three windows (scan 30); a SetPose request with
+// the true pose (the identity, small sigmas) made right before scan 31 starts a
+// new window, which is accepted at scan 40 and tracked to the end, and the
+// status names the request: it answered the hint, the alignment was accepted.
+TEST_F(SlamLocalization, ASetPoseRequestRecoversARunWaitingForAPose) {
+  const LiveRun &live = *recovered_;
+  ASSERT_TRUE(live.outcome.finished);
+  EXPECT_EQ(live.outcome.dropped_scans, 0U);
+  ASSERT_EQ(live.request_ids.size(), 1U);
+  const auto id = live.request_ids[0];
+
+  // It had given up before the request, and recovered after it.
+  EXPECT_EQ(live.run.counters.gave_up, 1U);
+  EXPECT_EQ(live.run.counters.accepted, 1U);
+  EXPECT_EQ(live.run.state, mslam::LocalizationState::Tracking);
+  EXPECT_EQ(live.run.counters.lost_scans, 0U);
+  ASSERT_TRUE(live.run.accepted_scan.has_value());
+  EXPECT_EQ(*live.run.accepted_scan, 40U);
+
+  // The status: the request applied, its hint the episode, the verdict.
+  EXPECT_EQ(live.status.last_request.id, id);
+  EXPECT_EQ(live.status.last_request.kind, mslam::RequestKind::SetPose);
+  EXPECT_EQ(live.status.last_request.result, mslam::RequestResult::Applied);
+  EXPECT_EQ(live.status.episode_request_id, id);
+  EXPECT_EQ(live.status.state, mslam::LocalizationState::Tracking);
+  EXPECT_TRUE(live.status.has_alignment);
+  EXPECT_EQ(live.status.alignment_reason, mslam::AlignmentReason::Accepted);
+  EXPECT_GE(live.status.alignment_matched_fraction, 0.95);
+  EXPECT_LE(live.status.alignment_rms_m, 0.02);
+  EXPECT_TRUE(live.status.has_tracking_fit);
+  EXPECT_GT(live.status.map_points, 0U);
+
+  // And the trajectory is the unperturbed one, to the accuracy of a start that
+  // came 30 scans later: the sensor was still across scans 31 to 40, as across
+  // 1 to 10, but a different window gives a slightly different gravity and bias
+  // start. Measured 2026-12-13: median 0.22 mm / 0.06 mrad, p99 8.4 mm /
+  // 1.6 mrad, max 14.8 mm / 2.7 mrad (row 723); the bounds leave about 2 times.
+  const Outcome &reference = *localized_1_;
+  ASSERT_EQ(live.run.rows.size(), reference.rows.size() - 30);
+  const std::vector<mslam::StampedPose> tail(reference.rows.begin() + 30,
+                                             reference.rows.end());
+  const Deviation d = deviation(live.run.rows, tail, 0);
+  EXPECT_LT(d.max_m, 0.03) << d;
+  EXPECT_LT(d.max_rad, 0.006) << d;
+}
+
 // === SlamLocalizationSwitch ==================================================
 
 // The runtime switch on the same recording, for the odometry and the pose-graph
@@ -823,6 +963,22 @@ protected:
           replay(graph, {.threads = threads, .switches = switches},
                  "living_room_garden");
     }
+    // The live loop asks for the same switches from its own seam, so that
+    // each one is applied right before the same scan.
+    const auto ask = [&switches](mslam::SlamRunner &runner,
+                                 std::size_t next_scan) {
+      std::vector<std::uint64_t> ids;
+      for (const SwitchRequest &request : switches) {
+        if (request.scan == next_scan) {
+          ids.push_back(runner.requestSetMode(request.mode));
+        }
+      }
+      return ids;
+    };
+    odometry_live_ =
+        replayLiveWithRequests(odometry, 1, nullptr, "living_room_garden", ask);
+    graph_live_ =
+        replayLiveWithRequests(graph, 1, nullptr, "living_room_garden", ask);
     // The drain of the back end alone: the same run with finish() right
     // before the switch, as far as that switch.
     drain_ = replay(graph,
@@ -848,6 +1004,8 @@ protected:
     odometry_[1].reset();
     graph_[0].reset();
     graph_[1].reset();
+    odometry_live_.reset();
+    graph_live_.reset();
     drain_.reset();
   }
 
@@ -875,6 +1033,9 @@ protected:
   static std::optional<Outcome> odometry_[2];
   static std::optional<Outcome> graph_[2];
   static std::optional<Outcome> drain_;
+  /// The live loop with requestSetMode from its seam, at 1 thread.
+  static std::optional<LiveRun> odometry_live_;
+  static std::optional<LiveRun> graph_live_;
 };
 
 std::optional<Outcome> SlamLocalizationSwitch::odometry_plain_;
@@ -882,6 +1043,8 @@ std::optional<Outcome> SlamLocalizationSwitch::graph_plain_;
 std::optional<Outcome> SlamLocalizationSwitch::odometry_[2];
 std::optional<Outcome> SlamLocalizationSwitch::graph_[2];
 std::optional<Outcome> SlamLocalizationSwitch::drain_;
+std::optional<LiveRun> SlamLocalizationSwitch::odometry_live_;
+std::optional<LiveRun> SlamLocalizationSwitch::graph_live_;
 
 TEST_F(SlamLocalizationSwitch, BothSwitchesHappenAndTheSegmentsAreRecorded) {
   for (const Outcome *run : runs()) {
@@ -1026,6 +1189,49 @@ TEST_F(SlamLocalizationSwitch, FourThreadsMatchOneThreadBitForBit) {
     EXPECT_EQ(graph_[0]->switches[i].after, graph_[1]->switches[i].after);
     EXPECT_EQ(graph_[0]->switches[i].change.map_points,
               graph_[1]->switches[i].change.map_points);
+  }
+}
+
+// The live loop with SetMode requests (SlamRunner::requestSetMode, made from
+// its before_scan seam) is the synchronous `--switch` replay: the requests are
+// applied right before scans 800 and 1000 on the loop thread, and every row and
+// the final pose are the same bits. Odometry and pose graph.
+TEST_F(SlamLocalizationSwitch, TheLiveLoopSwitchesLikeTheSynchronousReplay) {
+  const struct {
+    const char *what;
+    const LiveRun *live;
+    const Outcome *sync;
+  } pairs[] = {{"odometry", &*odometry_live_, &*odometry_[0]},
+               {"pose graph", &*graph_live_, &*graph_[0]}};
+  for (const auto &pair : pairs) {
+    SCOPED_TRACE(pair.what);
+    const LiveRun &live = *pair.live;
+    ASSERT_TRUE(live.outcome.finished)
+        << "The live run did not consume the recording";
+    EXPECT_EQ(live.outcome.dropped_scans, 0U);
+    EXPECT_EQ(live.outcome.imu_wait_timeouts, 0U);
+    EXPECT_EQ(live.run.scans, live.outcome.emitted_scans);
+    ASSERT_EQ(live.request_ids.size(), 2U);
+    EXPECT_LT(live.request_ids[0], live.request_ids[1]);
+
+    // Both switches ended as applied, told through the status by their ids.
+    ASSERT_EQ(live.status.recent_requests.size(), 2U);
+    for (std::size_t i = 0; i < 2; ++i) {
+      EXPECT_EQ(live.status.recent_requests[i].id, live.request_ids[i]);
+      EXPECT_EQ(live.status.recent_requests[i].kind,
+                mslam::RequestKind::SetMode);
+      EXPECT_EQ(live.status.recent_requests[i].result,
+                mslam::RequestResult::Applied)
+          << live.status.recent_requests[i].reason;
+    }
+    EXPECT_EQ(live.status.last_request.id, live.request_ids[1]);
+    EXPECT_EQ(live.status.mode, mslam::SlamMode::Mapping);
+
+    // The same segments, starting at the same scans, and the same bits.
+    EXPECT_EQ(live.run.segment_modes, pair.sync->segment_modes);
+    EXPECT_EQ(live.run.segment_starts, pair.sync->segment_starts);
+    EXPECT_EQ(live.run.modes, pair.sync->modes);
+    expectIdentical(live.run, *pair.sync, "live loop against synchronous");
   }
 }
 

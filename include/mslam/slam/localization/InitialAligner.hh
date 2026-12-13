@@ -5,6 +5,7 @@
 #include "mslam/map/IMap.hh"
 #include "mslam/map/LocalizationMap.hh"
 #include "mslam/map/VoxelHashMap.hh"
+#include "mslam/slam/LocalizationStatus.hh"
 #include "mslam/slam/Preprocessor.hh"
 #include "mslam/slam/registration/IcpWorkspace.hh"
 #include "mslam/slam/registration/PointToPlaneRegistration.hh"
@@ -84,29 +85,6 @@ struct InitialAlignerParameters {
 CoarseMapParameters
 coarseMapParameters(const InitialAlignerParameters &parameters,
                     spdlog::logger &logger);
-
-/// Why an alignment was or was not accepted, in the order the checks run.
-enum class AlignmentReason {
-  Accepted,
-  TooFewPoints,   ///< the fine-thinned window has fewer than min_matches points
-  NoGravity,      ///< the specific force gives no usable orientation
-  SearchTooLarge, ///< more candidates than max_candidates
-  NoConvergence,  ///< no refinement found a single correspondence
-  TooFewMatches,  ///< no result has min_matches matches
-  LowMatchedFraction, ///< no result has min_matched_fraction matched
-  HighRms,            ///< the best result's RMS is above max_rms
-  Ambiguous,          ///< a distinct runner-up fits almost as well
-  Degenerate,         ///< the scene does not constrain the pose
-};
-std::string_view toString(AlignmentReason reason);
-
-/// What the caller knows about where the sensor is: the hint of the config
-/// (`localization.initial_pose`) and the window of the search around it.
-struct AlignmentHint {
-  InitialPose pose;            ///< x, y, z (m) and heading (rad), map frame
-  double position_sigma = 0.0; ///< m, >= 0
-  double heading_sigma = 0.0;  ///< rad, >= 0; pi or more is a full sweep
-};
 
 /// A pose and the fresh fit measured at it (measureFit()).
 struct AlignedPose {

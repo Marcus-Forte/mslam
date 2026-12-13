@@ -3,12 +3,15 @@
 #include "mslam/common/Points.hh"
 #include "mslam/common/State.hh"
 #include "mslam/config/IConfig.hh"
+#include "mslam/slam/LocalizationStatus.hh"
 
 #include <Eigen/Geometry>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
+#include <string>
 
 namespace mslam {
 
@@ -55,6 +58,13 @@ public:
   /// (so a status reader knows the mode before the first scan), and later at
   /// each runtime switch. The default ignores it.
   virtual void updateMode(SlamMode /*mode*/) {}
+
+  /// The localization status (see LocalizationStatus): once per scan in
+  /// localization, and whenever something changes (a control request ended, a
+  /// mode switch, a reset), also in mapping, where only the request fields mean
+  /// something. A small copy; keep the call cheap. The default ignores it.
+  virtual void updateLocalizationStatus(const LocalizationStatus & /*status*/) {
+  }
 
   /// The SLAM state was reset: anything accumulated from earlier increments
   /// (map and keyframes) is stale.
@@ -106,6 +116,14 @@ public:
 /// Control of a running SLAM loop, callable from any thread (the gRPC
 /// server's handlers). Requests are applied by the SLAM thread between two
 /// scans.
+///
+/// requestSetPose() and requestSetMode() return at once with a request id (one
+/// monotonic counter, from 1; 0 is the start hints) and never block on the
+/// SLAM thread. What a request came to is told later, through
+/// ISlamOutput::updateLocalizationStatus(), by id: applied, a no-op, refused
+/// (with the reason) or superseded. The latest request of a kind wins: a newer
+/// one replaces a pending one, which ends as superseded and never runs.
+/// Neither stops processing, unlike requestReset().
 class ISlamControl {
 public:
   virtual ~ISlamControl() = default;
@@ -116,6 +134,25 @@ public:
   /// Stops processing, then clears the pose, IMU state and map before the
   /// next scan is handled.
   virtual void requestReset() = 0;
+
+  /// Asks for a new initialization at @p hint (localization only; the
+  /// pipeline refuses it in mapping, through the status). @p has_z false:
+  /// the z of the hint is ignored and the pose's current z is used, taken when
+  /// the request is applied. The caller has checked @p hint is finite with
+  /// sigmas >= 0 (isValidHint()).
+  virtual std::uint64_t requestSetPose(const AlignmentHint &hint,
+                                       bool has_z) = 0;
+
+  /// Asks for a switch to @p mode (SlamPipeline::setMode()); asking for the
+  /// mode the pipeline is in is a no-op.
+  virtual std::uint64_t requestSetMode(SlamMode mode) = 0;
+
+  /// Why requestSetMode() can never succeed with this configuration (the IMU
+  /// or the LiDAR is off), or nullopt. Constant for the life of the control;
+  /// the server answers FAILED_PRECONDITION with it instead of queuing.
+  virtual std::optional<std::string> modeSwitchUnavailable() const {
+    return std::nullopt;
+  }
 };
 
 } // namespace mslam

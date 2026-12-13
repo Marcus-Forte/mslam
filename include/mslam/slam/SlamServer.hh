@@ -10,6 +10,7 @@
 #include <grpcpp/grpcpp.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <spdlog/logger.h>
 #include <string>
@@ -49,6 +50,9 @@ public:
   void updateGraphStatus(const GraphStatus &status) override;
   /// Thread-safe: GetStatus reports it. Not reset by reset().
   void updateMode(SlamMode mode) override;
+  /// Thread-safe: GetStatus reports it, and the poses are stamped with its
+  /// state. Not reset by reset() (the pipeline publishes a fresh one).
+  void updateLocalizationStatus(const LocalizationStatus &status) override;
   void updateTransformedScan(PointCloud scan) override;
   /// Full reset: drops the map (see clearMap()) and the keyframes, and starts
   /// a new keyframe epoch (open StreamKeyframes streams announce it).
@@ -121,6 +125,15 @@ private:
   grpc::Status GetStatus(grpc::ServerContext *, const sensors::Empty *,
                          sensors::SlamStatus *response) override;
 
+  /// The checks of the call are listed at the rpc in slam.proto: UNAVAILABLE
+  /// (no control), INVALID_ARGUMENT, FAILED_PRECONDITION, in that order; the
+  /// request is queued only when all pass.
+  grpc::Status SetPose(grpc::ServerContext *, const sensors::SetPoseRequest *,
+                       sensors::SetPoseReply *response) override;
+
+  grpc::Status SetMode(grpc::ServerContext *, const sensors::SetModeRequest *,
+                       sensors::SetModeReply *response) override;
+
   std::shared_ptr<spdlog::logger> logger_;
   std::string address_;
   std::unique_ptr<grpc::Server> server_;
@@ -150,6 +163,12 @@ private:
   mutable std::mutex graph_status_mutex_;
   GraphStatus graph_status_;
   std::atomic<SlamMode> mode_{SlamMode::Mapping};
+  // The last localization status; the state the poses are stamped with is
+  // kept apart in an atomic so that GetPose never takes the status lock.
+  mutable std::mutex localization_mutex_;
+  std::optional<LocalizationStatus> localization_status_;
+  std::atomic<sensors::LocalizationState> pose_state_{
+      sensors::LOCALIZATION_STATE_UNKNOWN};
 
   mutable std::mutex map_increment_mutex_;
   mutable std::mutex transformed_scan_mutex_;

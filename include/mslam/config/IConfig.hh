@@ -232,6 +232,15 @@ struct InitialPose {
   double heading = 0.0; // rad
 };
 
+/// What the caller knows about where the sensor is: the hint of the config
+/// (`localization.initial_pose`) or of a SetPose request, and the window of the
+/// search around it.
+struct AlignmentHint {
+  InitialPose pose;            ///< x, y, z (m) and heading (rad), map frame
+  double position_sigma = 0.0; ///< m, >= 0
+  double heading_sigma = 0.0;  ///< rad, >= 0; pi or more is a full sweep
+};
+
 /**
  * @brief Localization against a frozen map (`slam.mode` localization; the
  * block is parsed and validated in every mode).

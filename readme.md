@@ -123,8 +123,9 @@ alignment below), and then register every scan against the frozen map: the
 pose is in the map's frame, and nothing is added to the map or to the pose
 graph (whatever `slam.strategy` says). The pipeline can also switch mode at
 runtime between scans (`SlamPipeline::setMode()`, `bench_slam --switch`,
-docs/arch.md "Switching modes"; the RPC and the client are later steps). The
-Lost and recovery values are provisional (Step 4e). The
+docs/arch.md "Switching modes"; the `SetMode` and `SetPose` RPCs are in "Control
+requests" below, the client is a later step). The Lost and recovery values are
+provisional (Step 4e). The
 trajectory file of a localization run (`-t`, `--tum`) says `frame = map
 (localized against <file>, frozen)` with a hash of the map file's bytes
 (FNV-1a 64, not cryptographic) and has a row for every scan once the
@@ -971,6 +972,61 @@ with every result of the back end), `keyframes` and `loop_closures` (accepted
 loop edges); all 0 for odometry. The viewer picks `StreamKeyframes` instead of
 `StreamMap` when the strategy is `POSE_GRAPH`, and shows the two counts below
 the LEDs.
+
+## Control requests (`SetPose`, `SetMode`) and the localization status
+
+`SlamService` (`grpc/slam.proto`) has these RPCs: `GetMap` and `GetMapIncrements`
+(deprecated), `StreamMap`, `StreamKeyframes`, `GetTransformedScan`,
+`GetCorrespondences`, `GetPose` (a stream), `Start`, `Stop`, `Reset`,
+`GetStatus`, and the two below.
+
+- **`SetPose(x, y, [z], heading, position_sigma_m, heading_sigma_rad)`**
+  (localization): a new initialization at that hint, from any state; the way out
+  of `Lost` and `WaitingForPose`. It is the config's `initial_pose` format; without
+  `z` the pose's current z is used (taken when the request is applied). Hold the
+  sensor still for the window.
+- **`SetMode(mode)`**: the runtime switch between mapping and localization
+  (`SlamPipeline::setMode()`); asking for the current mode is a no-op that
+  returns OK.
+
+Both return at once with a `request_id`. The ids come from one counter, from 1
+(0 is the start hints: the config's or the command line's), and increase across
+the two RPCs. The SLAM thread applies the request between two scans, also while
+processing is stopped, and does not stop (unlike `Reset`). `SlamRunner` keeps one
+pending slot per kind: the latest request wins, and a replaced one ends as
+`SUPERSEDED` and never runs. When both are pending the mode is applied first, then
+the pose, so a `SetPose` queued with a switch to mapping is refused.
+
+Errors of the call itself: `UNAVAILABLE` (no control attached yet: the server
+starts before the SLAM loop does), `INVALID_ARGUMENT` (a non-finite value, a
+negative sigma, an unknown mode), `FAILED_PRECONDITION` (`SetMode` when `imu` or
+`lidar` is off in the config, `SetPose` when the server's current mode is not
+localization), checked in that order. What depends on the state the SLAM thread
+finds when it applies the request is not an error of the call: it ends in the
+status under the request id as `APPLIED`, `NO_OP`, `REFUSED` (with the reason: the
+map is still seeding, nothing published yet, not `Tracking` when leaving
+localization, a `SetPose` after a switch to mapping) or `SUPERSEDED`. `Start`,
+`Stop` and `Reset` still return OK silently when no control is attached.
+
+`GetStatus` carries the localization status (`SlamStatus.localization`, absent
+from a server that has not published one; its state is then `UNKNOWN`), which the
+pipeline publishes through `ISlamOutput::updateLocalizationStatus()` once per
+scan in localization and at every change: the `state`; `last_request` and the
+last 8 `recent_requests` with their results; the `episode_request_id`, the id of
+the `SetPose` whose hint the current initialization came from (0 for the start
+hints), so a client matches "accepted" or "`HIGH_RMS`" to its request; the last
+alignment (reason, matched fraction, RMS, uniqueness, the two information
+values) and the last tracking fit; the frozen map's points and voxels; and the
+counters (windows aligned since the hint, scans in `Lost`, `Lost` runs, the
+longest). `Pose3D` carries `localization_state` and `mode`, stamped from the last
+status (`UNKNOWN` and mapping outside localization); a pose goes out per IMU
+sample and the state changes per scan, so the stamp can lag by one scan.
+
+`SlamRunnerOptions::before_scan` is a seam for deterministic tests (null in the
+program): it is called on the loop thread right before the pending requests are
+applied for the scan about to be processed, so a request made there is applied
+exactly where `bench_slam --switch N=mode` applies it, and a live run equals the
+synchronous replay bit for bit (`SlamLocalizationSwitch`).
 
 ## Map stream (`StreamMap`)
 

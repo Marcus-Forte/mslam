@@ -1551,38 +1551,117 @@ Each step is one engineer task with its tests, reviewed before the next.
         at scan 10, first Lost scan 1001, one Lost run of 209 scans, ends
         `WaitingForPose`, never Tracking after the first Lost scan, the map
         untouched).
-    - The live loop with switches needs Step 5's `requestSetMode` (the
-      switch is applied between scans by the loop thread), so it is added to
-      Step 5's bullet below.
+    - The live loop with switches needed Step 5's `requestSetMode` (the
+      switch is applied between scans by the loop thread); it is in Step 5.
     - `ctest --preset gcc` 726 of 726 (37 s); `ctest --preset gcc-integration`
       6 of 6 (SlamIntegration 7.3 s, Neighborhood 34.4 s, RotationOnlyDeskew 6.7
       s, SlamLocalization 8.2 s, SlamLocalizationSwitch 9.5 s,
       SlamLocalizationCrossSession 7.8 s). The odometry and pose-graph `bench_slam`
       TUM and CSV and `register_scans` equal `build/baseline/` byte for byte.
     - Left open: the Lost policy above (a Lost pose that diverges and cannot
-      recover); the accuracy against truth (Step 8); the live loop with
-      switches (Step 5).
-- [ ] **Step 5, control and status (C++).**
-  - `ISlamControl::requestSetPose`: latest wins, applied between scans, no
-    stop.
-  - `ISlamControl::requestSetMode` (2026-12-13): the same rules, with the
-    refusals of "Switching modes at runtime".
-  - The live loop with a runtime switch (`SlamRunner` with
-    `RecordingSensorDriver`, `requestSetMode` at a chosen scan) equal to the
-    synchronous `--switch` replay bit for bit: the test that Step 4e could not
-    write without the request.
-  - The proto changes:
-    - `SetPose`;
-    - `rpc SetMode(SetModeRequest) returns (SetModeReply)` (the `SlamMode`
-      enum and `SlamStatus.mode` already came with Step 1, instead of a
-      `SLAM_STRATEGY_LOCALIZATION` value);
-    - the pose's state and mode fields;
-    - in `SlamStatus`: the state, the reason of the last rejection, the request
-      id it answers, the last fit, the init confidence, map points, and Lost
-      scans.
-  - `ISlamOutput::updateLocalizationStatus()`, a no-op by default.
-  - The error codes above.
-  - `test_slam_server` cases over the wire.
+      recover; `SetPose` is now the way out, Step 5); the accuracy against
+      truth (Step 8).
+- [x] **Step 5, control and status (C++).** (done 2026-12-13)
+  - **Control path.** `ISlamControl::requestSetPose(hint, has_z)` and
+    `requestSetMode(mode)` return a request id at once (one counter, from 1;
+    the start hints are request 0), plus `modeSwitchUnavailable()` (the reason
+    a switch can never succeed: `imu` or `lidar` off), which the server turns
+    into FAILED_PRECONDITION.
+    - `SlamRunner` keeps one pending slot per kind under a mutex (never held
+      while the pipeline runs). Latest wins; a replaced id is reported as
+      superseded when the loop next drains the slots (at most 64 are
+      remembered; they only feed the status's recent list). Applied on the
+      loop thread at the top of every iteration, so also while stopped and
+      without stopping, and again right before each scan: mode first, then
+      pose.
+    - The determinism seam is `SlamRunnerOptions::before_scan(next_scan)`,
+      null by default: called on the loop thread right before the pending
+      requests are applied for the scan about to be processed (1-based, scans
+      this runner handed to the pipeline plus one), so a request made in it is
+      applied exactly where `bench_slam --switch N=mode` applies it.
+    - `SlamPipeline::setPose(hint, has_z, id)` (localization only; refused in
+      mapping and for a hint `isValidHint()` refuses, with a reason),
+      `applyModeRequest(id, mode)` and `noteSuperseded(id, kind)`, each ending
+      in a `RequestOutcome` (applied, no-op, refused with the reason, or
+      superseded) recorded in the status. `setPose` does not touch the
+      estimator; the Localizer returns to Initializing and the window deskews
+      rotation-only. The guard in `preprocessLocalized` (a stale
+      `previous_scan_used_imu_` after `setPose`) now has its test, and fails
+      without the guard (checked by removing it).
+    - `AlignmentHint` moved from `InitialAligner.hh` to `IConfig.hh` and the
+      enums `LocalizationState` and `AlignmentReason` to the light
+      `LocalizationStatus.hh`, so that `SlamOutput.hh` (and the gRPC server,
+      which does not link moptim) can use them; no behaviour change.
+  - **Status.** `ISlamOutput::updateLocalizationStatus(const
+    LocalizationStatus &)`, a no-op by default, from the SLAM thread once per
+    localization scan and at every change (start, request end, switch, reset).
+    It carries the mode and state, the `episode_request_id` (the request whose
+    hint the current episode came from; 0 for the start hints, a reset and a
+    switch from mapping), `last_request` and the last 8 outcomes
+    (`recent_requests`, oldest first: an addition to the brief, so that a poll
+    does not miss a request a newer one overtook), the last alignment (reason,
+    matched fraction, RMS, uniqueness, the two information values), the last
+    tracking fit, the map's points and voxels, and the counters (attempts,
+    Lost scans, Lost runs, longest Lost run). A SetPose's alignment verdict is
+    that alignment once `episode_request_id` is its id.
+  - **Proto (additive).** `rpc SetPose` and `rpc SetMode` with the messages of
+    the brief (`SetPoseRequest` has `optional double z`); enums
+    `LocalizationState` (`UNKNOWN` = 0), `AlignmentReason` (`NONE` = 0),
+    `RequestKind`, `RequestResult`; `RequestOutcome`; the status as one nested
+    message `SlamStatus.localization` (field 10; absent from a server without
+    one, so its state reads `UNKNOWN`), not flat fields; `Pose3D` fields 7
+    (`localization_state`) and 8 (`mode`), stamped from the last status (the
+    state can lag a pose by one scan). The split between errors of the call and
+    outcomes through the status is documented at the two rpcs.
+  - **Errors, in this order.** UNAVAILABLE without a control;
+    INVALID_ARGUMENT for a non-finite value, a negative sigma or an unknown
+    mode; FAILED_PRECONDITION for `SetMode` with `imu` or `lidar` off and for
+    `SetPose` when the server's mode is not localization. Everything that
+    depends on the state when the request is applied (seeding, empty map, not
+    Tracking, a `SetPose` after a pending `SetMode` that changed the mode)
+    comes back through the status under the id. `Start`, `Stop` and `Reset`
+    still return OK silently with no control (the item under "Found during the
+    review", unchanged by choice). `main.cc` needed no change: the runner is
+    the control and `setControl` runs before `run()`.
+  - **Tests (24 new in `ctest --preset gcc`, 3 live ones in the integration
+    suites).**
+    - `test_slam_server`, over the wire with a fake control
+      (`SlamServerControl`, 8): the three codes of each RPC and their order,
+      ids increasing across the two RPCs, the hint forwarded (with and without
+      z), `GetStatus` after `updateLocalizationStatus`, `Pose3D` carrying state
+      and mode, an old-style status reading `UNKNOWN` and mapping.
+    - `test_slam_pipeline`: `SlamPipelineSetPose` (every state, z, refused in
+      mapping, refused hint), the deskew test, `SlamPipelineStatus` (one call
+      per localization scan, per change, the request kinds, the bounded list),
+      and `SlamRunnerRequests` (ids, `modeSwitchUnavailable`, latest wins with
+      70 requests, mode before pose, the seam applies before its scan (the
+      status index proves it), applied without stopping and while stopped, a
+      race with a feeder thread for a thread sanitizer).
+    - `SlamLocalizationSwitch.TheLiveLoopSwitchesLikeTheSynchronousReplay`: the
+      live loop with `requestSetMode` made from the seam before scans 800 and
+      1000 equals the synchronous `--switch` replay bit for bit (every row, the
+      final pose, the segments and their start stamps), odometry and pose
+      graph; both requests Applied in the status. The Step 4e note about this
+      test is gone.
+    - `SlamLocalization.ASetPoseRequestRecoversARunWaitingForAPose`: the live
+      loop with the far hint (2 m, 90 degrees) gives up at scan 30, a SetPose
+      with the true pose (identity, 0.1 m / 0.1 rad) made before scan 31 is
+      accepted at scan 40 and tracked to the end; the status names the request
+      as the episode, `ACCEPTED`, matched >= 0.95; the rows equal the
+      unperturbed trajectory within median 0.22 mm, p99 8.4 mm, max 14.8 mm /
+      2.7 mrad (a different window gives a slightly different start).
+  - **Checks (dev container, aarch64, GCC 16).** `ctest --preset gcc` 750 of
+    750, 37 s; `ctest --preset gcc-integration` 6 of 6: SlamIntegration 7.5 s,
+    Neighborhood 32.8 s, RotationOnlyDeskew 6.7 s, SlamLocalization 10.4 s (was
+    8.2: one more live run), SlamLocalizationSwitch 13.5 s (was 9.5: two more
+    live runs), CrossSession 7.6 s. The odometry and pose-graph `bench_slam` TUM,
+    CSV and stdout and `register_scans` equal `build/baseline/` byte for byte.
+  - **Left for Step 6:** regenerate `slam_pb2*` only; the clients and the viewer
+    (the contract is in the proto comments and the readme, "Control requests").
+    Not done: TSan (the runtime does not run here; the locking is one mutex over
+    the two slots and the superseded list, taken for a few instructions by the
+    requesting threads and by the loop when it drains, never while calling the
+    pipeline, plus an atomic flag to skip the lock).
 - [ ] **Step 6, clients (Python).**
   - Regenerate only `slam_pb2*`.
   - `client/tools/set_pose.py`.
@@ -1672,6 +1751,9 @@ Each step is one engineer task with its tests, reviewed before the next.
 
 - Start, Stop and Reset return OK silently when no control is attached
   (`SlamServer.cc:660-684`), and the server starts before `setControl`.
+  Step 5 left them as they are on purpose (a client that polls them before the
+  loop is up gets OK and nothing happens); the new `SetPose` and `SetMode` return
+  UNAVAILABLE in that case.
 - `ResetImuPreintegration()` resets the preintegrator with
   `previous_state_`'s biases, which `ResetPose()` never clears
   (`Slam.cc:92-105`). After a Reset, the first window integrates with stale

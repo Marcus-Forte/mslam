@@ -134,6 +134,7 @@ void SlamPipeline::startLocalization(LocalizationStart &start) {
   logger_->info("Localization start: map {} points ({} published), state {}",
                 localizer_->map().statistics().points_kept, points,
                 toString(localizer_->state()));
+  publishStatus();
 }
 
 Pose3D SlamPipeline::outputPose() const {
@@ -530,13 +531,11 @@ void SlamPipeline::preprocessLocalized(const Scan &scan) {
     deskew_motion_ = makeDeskewMotion();
     // Initializing (and the scans ignored while waiting) deskew rotation-only,
     // whatever previous_scan_used_imu_ says: no velocity is known there, the
-    // estimator was not predicted since its reset. Today the flag is false in
-    // those states (reset() and an acceptance clear it); a setPose after a
-    // Lost timeout (Step 5) would return to Initializing with it still true
-    // from the last tracked scan, and the window would be sheared by a stale
-    // velocity. There is no way to reach that state from the pipeline's API
-    // before Step 5, so no test covers it yet: Step 5 must add one (a window
-    // deskewed rotation-only after setPose from a tracked state).
+    // estimator was not predicted since its reset. The flag is false after
+    // reset() and an acceptance, but not after setPose(): the last tracked
+    // scan left it true, and without this guard the new window would be
+    // sheared by a stale velocity (SlamPipelineLocalization.
+    // ASetPoseFromTrackingDeskewsTheNextWindowRotationOnly).
     if (localizer_->state() == LocalizationState::Initializing ||
         localizer_->state() == LocalizationState::WaitingForPose) {
       deskew_motion_.translate = false;
@@ -595,6 +594,7 @@ void SlamPipeline::processLocalizedScan(const Scan &scan) {
         preprocessLocalized(scan);
       }
       publishLocalizedScan();
+      publishStatus();
       return;
     }
     // The sensor was still across the alignment: the window's scans have a pose
@@ -626,12 +626,14 @@ void SlamPipeline::processLocalizedScan(const Scan &scan) {
   timings_.update += since(start);
 
   const Eigen::Affine3d estimate = slam_.getTransform();
+  tracking_fit_ = slam_.lastFit();
   localizer_->onTracked(slam_.lastFit(), estimate, end_ns);
   last_scan_tracked_ = localizer_->lastScanTracked();
   if (last_scan_tracked_) {
     recordScan(scan, estimate, /*seed=*/false);
   }
   publishLocalizedScan();
+  publishStatus();
 }
 
 void SlamPipeline::resetLocalization() {
@@ -643,9 +645,12 @@ void SlamPipeline::resetLocalization() {
   last_scan_tracked_ = false;
   accepted_scan_.reset();
   confirmed_scan_.reset();
+  episode_request_id_ = 0; // the start hints again
+  tracking_fit_ = {};
   // The map stays and the output is not reset: its map epoch is unchanged, so
   // no viewer reloads the map.
   publishPose();
+  publishStatus();
   logger_->info("SLAM reset (localization): estimator, synchronizer, records "
                 "and Localizer cleared; the map is kept");
 }
@@ -724,7 +729,128 @@ ModeChange SlamPipeline::setMode(SlamMode mode) {
   out = mode == SlamMode::Localization ? switchToLocalization()
                                        : switchToMapping();
   timings_.mode_switch += since(start);
+  if (out.switched()) {
+    publishStatus();
+  }
   return out;
+}
+
+// --- Control requests ------------------------------------------------------
+
+RequestOutcome SlamPipeline::setPose(const AlignmentHint &hint, bool has_z,
+                                     std::uint64_t request_id) {
+  RequestOutcome outcome;
+  outcome.id = request_id;
+  outcome.kind = RequestKind::SetPose;
+  if (!localizer_) {
+    outcome.result = RequestResult::Refused;
+    outcome.reason = "set_pose needs the localization mode; the pipeline is "
+                     "mapping";
+    logger_->warn("SetPose {} refused: {}", request_id, outcome.reason);
+    return endRequest(std::move(outcome));
+  }
+  AlignmentHint resolved = hint;
+  if (!has_z) {
+    resolved.pose.z = localizer_->output().pose.translation().z();
+  }
+  try {
+    localizer_->setPose(resolved);
+  } catch (const std::invalid_argument &error) {
+    outcome.result = RequestResult::Refused;
+    outcome.reason = error.what();
+    logger_->warn("SetPose {} refused: {}", request_id, outcome.reason);
+    return endRequest(std::move(outcome));
+  }
+  episode_request_id_ = request_id;
+  // The prior the Localizer shows changed with the hint.
+  publishPose();
+  outcome.result = RequestResult::Applied;
+  return endRequest(std::move(outcome));
+}
+
+RequestOutcome SlamPipeline::applyModeRequest(std::uint64_t request_id,
+                                              SlamMode mode) {
+  const ModeChange change = setMode(mode);
+  RequestOutcome outcome;
+  outcome.id = request_id;
+  outcome.kind = RequestKind::SetMode;
+  switch (change.result) {
+  case ModeChange::Result::Switched:
+    outcome.result = RequestResult::Applied;
+    break;
+  case ModeChange::Result::NoOp:
+    outcome.result = RequestResult::NoOp;
+    break;
+  case ModeChange::Result::Refused:
+    outcome.result = RequestResult::Refused;
+    outcome.reason = change.reason;
+    break;
+  }
+  return endRequest(std::move(outcome));
+}
+
+void SlamPipeline::noteSuperseded(std::uint64_t id, RequestKind kind) {
+  RequestOutcome outcome;
+  outcome.id = id;
+  outcome.kind = kind;
+  outcome.result = RequestResult::Superseded;
+  outcome.reason = "replaced by a newer request before it was applied";
+  endRequest(std::move(outcome));
+}
+
+RequestOutcome SlamPipeline::endRequest(RequestOutcome outcome) {
+  logger_->info("Request {} ({}): {}{}{}", outcome.id, toString(outcome.kind),
+                toString(outcome.result), outcome.reason.empty() ? "" : ": ",
+                outcome.reason);
+  status_.last_request = outcome;
+  auto &recent = status_.recent_requests;
+  if (recent.size() >= LocalizationStatus::kRecentRequests) {
+    recent.erase(recent.begin());
+  }
+  recent.push_back(outcome);
+  publishStatus();
+  return outcome;
+}
+
+void SlamPipeline::publishStatus() {
+  LocalizationStatus &status = status_;
+  status.mode = mode();
+  status.episode_request_id = episode_request_id_;
+  status.has_alignment = false;
+  status.has_tracking_fit = false;
+  status.map_points = 0;
+  status.map_voxels = 0;
+  status.attempts = 0;
+  status.lost_scans = 0;
+  status.lost_runs = 0;
+  status.longest_lost_run = 0;
+  status.state = LocalizationState::Initializing;
+  if (localizer_) {
+    status.state = localizer_->state();
+    if (const auto &alignment = localizer_->lastAlignment()) {
+      status.has_alignment = true;
+      status.alignment_reason = alignment->reason;
+      status.alignment_matched_fraction = alignment->fit.matchedFraction();
+      status.alignment_rms_m = alignment->fit.rms_m;
+      status.alignment_uniqueness = alignment->uniqueness;
+      status.translation_information = alignment->translation_information;
+      status.rotation_information = alignment->rotation_information;
+    }
+    if (tracking_fit_.valid) {
+      status.has_tracking_fit = true;
+      status.tracking_matched_fraction = tracking_fit_.matchedFraction();
+      status.tracking_rms_m = tracking_fit_.rms_m;
+    }
+    const auto &map = localizer_->map().statistics();
+    status.map_points = map.points_kept;
+    status.map_voxels = map.voxels;
+    status.attempts = localizer_->attempts();
+    const LocalizerCounters &counters = localizer_->counters();
+    status.lost_scans = counters.lost_scans;
+    status.lost_runs = counters.lost_runs;
+    status.longest_lost_run = counters.longest_lost_run;
+  }
+  output_.updateLocalizationStatus(status);
 }
 
 ModeChange SlamPipeline::switchToLocalization() {
@@ -790,6 +916,8 @@ ModeChange SlamPipeline::switchToLocalization() {
   out.map_voxels = statistics.voxels;
 
   // From here nothing can fail. The rows so far become fixed map-frame rows.
+  episode_request_id_ = 0; // no hint: the pose is known
+  tracking_fit_ = {};
   fixRecords(result.get());
   if (corrected_) {
     slam_.changeFrame(T_map_odom_); // pose and velocity into the map frame

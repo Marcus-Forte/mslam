@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>
 #include <limits>
@@ -30,7 +31,25 @@ public:
   void startProcessing() override { ++starts; }
   void stopProcessing() override { ++stops; }
   void requestReset() override { ++resets; }
+  std::uint64_t requestSetPose(const mslam::AlignmentHint &hint,
+                               bool has_z_in) override {
+    poses.push_back(hint);
+    has_z.push_back(has_z_in);
+    return next_id++;
+  }
+  std::uint64_t requestSetMode(mslam::SlamMode mode) override {
+    modes.push_back(mode);
+    return next_id++;
+  }
+  std::optional<std::string> modeSwitchUnavailable() const override {
+    return unavailable;
+  }
   int starts = 0, stops = 0, resets = 0;
+  std::uint64_t next_id = 1;
+  std::vector<mslam::AlignmentHint> poses;
+  std::vector<bool> has_z;
+  std::vector<mslam::SlamMode> modes;
+  std::optional<std::string> unavailable;
 };
 
 class FakeSensorStatus final : public mslam::ISensorStatus {
@@ -794,6 +813,335 @@ TEST(SlamServerStatus, IsServedOverTheWire) {
   source->status = {.link = mslam::SensorLink::Disconnected,
                     .address = "sensor:50051"};
   EXPECT_EQ(get().sensor_link(), sensors::SENSOR_LINK_DISCONNECTED);
+}
+
+// ---------------------------------------------------------------------------
+// SetPose, SetMode and the localization status, over the wire.
+
+sensors::SetPoseRequest poseRequest() {
+  sensors::SetPoseRequest request;
+  request.set_x(1.5);
+  request.set_y(-2.0);
+  request.set_z(0.25);
+  request.set_heading(0.5);
+  request.set_position_sigma_m(0.3);
+  request.set_heading_sigma_rad(0.2);
+  return request;
+}
+
+// The control must outlive the server's handlers: declared first, destroyed
+// last (the server stops in the RunningServer's destructor).
+struct ControlledServer {
+  ControlledServer() {
+    server.server.setControl(&control);
+    server.server.updateMode(mslam::SlamMode::Localization);
+  }
+  ~ControlledServer() { server.server.setControl(nullptr); }
+
+  grpc::Status setPose(const sensors::SetPoseRequest &request,
+                       sensors::SetPoseReply *reply = nullptr) {
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + 5s);
+    sensors::SetPoseReply scratch;
+    return server.stub->SetPose(&context, request, reply ? reply : &scratch);
+  }
+  grpc::Status setMode(sensors::SlamMode mode,
+                       sensors::SetModeReply *reply = nullptr) {
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + 5s);
+    sensors::SetModeRequest request;
+    request.set_mode(mode);
+    sensors::SetModeReply scratch;
+    return server.stub->SetMode(&context, request, reply ? reply : &scratch);
+  }
+  sensors::SlamStatus status() {
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + 5s);
+    sensors::SlamStatus out;
+    EXPECT_TRUE(server.stub->GetStatus(&context, sensors::Empty{}, &out).ok());
+    return out;
+  }
+
+  FakeControl control;
+  RunningServer server;
+};
+
+TEST(SlamServerControl, SetPoseAndSetModeAreUnavailableWithoutAControl) {
+  RunningServer rs;
+  rs.server.updateMode(mslam::SlamMode::Localization);
+  grpc::ClientContext pose_context;
+  sensors::SetPoseReply pose_reply;
+  EXPECT_EQ(
+      rs.stub->SetPose(&pose_context, poseRequest(), &pose_reply).error_code(),
+      grpc::StatusCode::UNAVAILABLE);
+  grpc::ClientContext mode_context;
+  sensors::SetModeRequest mode_request;
+  mode_request.set_mode(sensors::SLAM_MODE_MAPPING);
+  sensors::SetModeReply mode_reply;
+  EXPECT_EQ(
+      rs.stub->SetMode(&mode_context, mode_request, &mode_reply).error_code(),
+      grpc::StatusCode::UNAVAILABLE);
+  // The absence of a control is the first answer, even for a bad request.
+  grpc::ClientContext bad_context;
+  auto bad = poseRequest();
+  bad.set_x(std::nan(""));
+  EXPECT_EQ(rs.stub->SetPose(&bad_context, bad, &pose_reply).error_code(),
+            grpc::StatusCode::UNAVAILABLE);
+  EXPECT_EQ(pose_reply.request_id(), 0U);
+
+  // The existing Start, Stop and Reset stay silent OK (documented, unchanged).
+  sensors::Empty empty;
+  auto &service = static_cast<sensors::SlamService::Service &>(rs.server);
+  EXPECT_TRUE(service.Start(nullptr, &empty, &empty).ok());
+  EXPECT_TRUE(service.Reset(nullptr, &empty, &empty).ok());
+}
+
+TEST(SlamServerControl, SetPoseRefusesBadValuesBeforeTheMode) {
+  ControlledServer cs;
+  const auto expect_invalid = [&](auto edit) {
+    auto request = poseRequest();
+    edit(request);
+    EXPECT_EQ(cs.setPose(request).error_code(),
+              grpc::StatusCode::INVALID_ARGUMENT);
+  };
+  const double inf = std::numeric_limits<double>::infinity();
+  expect_invalid([&](auto &r) { r.set_x(std::nan("")); });
+  expect_invalid([&](auto &r) { r.set_y(inf); });
+  expect_invalid([&](auto &r) { r.set_z(-inf); });
+  expect_invalid([&](auto &r) { r.set_heading(std::nan("")); });
+  expect_invalid([&](auto &r) { r.set_position_sigma_m(-0.1); });
+  expect_invalid([&](auto &r) { r.set_heading_sigma_rad(-1e-9); });
+  expect_invalid([&](auto &r) { r.set_position_sigma_m(inf); });
+  // A non-finite z that is not given (cleared) is no error; zero sigmas are.
+  auto request = poseRequest();
+  request.clear_z();
+  request.set_position_sigma_m(0.0);
+  request.set_heading_sigma_rad(0.0);
+  EXPECT_TRUE(cs.setPose(request).ok());
+
+  // The mode check comes after the values: a bad request in mapping is still
+  // INVALID_ARGUMENT.
+  cs.server.server.updateMode(mslam::SlamMode::Mapping);
+  auto bad = poseRequest();
+  bad.set_x(std::nan(""));
+  EXPECT_EQ(cs.setPose(bad).error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+  EXPECT_EQ(cs.control.poses.size(), 1U); // only the good one got through
+}
+
+TEST(SlamServerControl, SetPoseNeedsTheLocalizationMode) {
+  ControlledServer cs;
+  cs.server.server.updateMode(mslam::SlamMode::Mapping);
+  sensors::SetPoseReply reply;
+  EXPECT_EQ(cs.setPose(poseRequest(), &reply).error_code(),
+            grpc::StatusCode::FAILED_PRECONDITION);
+  EXPECT_EQ(reply.request_id(), 0U);
+  EXPECT_TRUE(cs.control.poses.empty());
+  cs.server.server.updateMode(mslam::SlamMode::Localization);
+  EXPECT_TRUE(cs.setPose(poseRequest(), &reply).ok());
+  EXPECT_EQ(cs.control.poses.size(), 1U);
+}
+
+TEST(SlamServerControl, SetModeErrorCodes) {
+  ControlledServer cs;
+  EXPECT_TRUE(cs.setMode(sensors::SLAM_MODE_MAPPING).ok());
+  EXPECT_TRUE(cs.setMode(sensors::SLAM_MODE_LOCALIZATION).ok());
+  ASSERT_EQ(cs.control.modes.size(), 2U);
+  EXPECT_EQ(cs.control.modes[0], mslam::SlamMode::Mapping);
+  EXPECT_EQ(cs.control.modes[1], mslam::SlamMode::Localization);
+
+  // A mode this server does not know (a newer client).
+  EXPECT_EQ(cs.setMode(static_cast<sensors::SlamMode>(7)).error_code(),
+            grpc::StatusCode::INVALID_ARGUMENT);
+  EXPECT_EQ(cs.control.modes.size(), 2U);
+
+  // IMU or LiDAR off in the configuration: it can never succeed.
+  cs.control.unavailable = "no IMU";
+  sensors::SetModeReply reply;
+  const auto status = cs.setMode(sensors::SLAM_MODE_MAPPING, &reply);
+  EXPECT_EQ(status.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
+  EXPECT_NE(status.error_message().find("no IMU"), std::string::npos);
+  EXPECT_EQ(reply.request_id(), 0U);
+  EXPECT_EQ(cs.control.modes.size(), 2U);
+  // The invalid mode is reported before the configuration's refusal.
+  EXPECT_EQ(cs.setMode(static_cast<sensors::SlamMode>(7)).error_code(),
+            grpc::StatusCode::INVALID_ARGUMENT);
+
+  // SetMode is not conditioned on the server's current mode.
+  cs.control.unavailable.reset();
+  cs.server.server.updateMode(mslam::SlamMode::Mapping);
+  EXPECT_TRUE(cs.setMode(sensors::SLAM_MODE_LOCALIZATION).ok());
+}
+
+TEST(SlamServerControl, RequestIdsIncreaseAndTheHintIsForwarded) {
+  ControlledServer cs;
+  sensors::SetPoseReply pose_reply;
+  sensors::SetModeReply mode_reply;
+  ASSERT_TRUE(cs.setPose(poseRequest(), &pose_reply).ok());
+  ASSERT_TRUE(cs.setMode(sensors::SLAM_MODE_MAPPING, &mode_reply).ok());
+  const auto first = pose_reply.request_id();
+  const auto second = mode_reply.request_id();
+  ASSERT_TRUE(cs.setPose(poseRequest(), &pose_reply).ok());
+  EXPECT_GE(first, 1U);
+  EXPECT_GT(second, first);
+  EXPECT_GT(pose_reply.request_id(), second);
+
+  ASSERT_EQ(cs.control.poses.size(), 2U);
+  const auto &hint = cs.control.poses[0];
+  EXPECT_EQ(hint.pose.x, 1.5);
+  EXPECT_EQ(hint.pose.y, -2.0);
+  EXPECT_EQ(hint.pose.z, 0.25);
+  EXPECT_EQ(hint.pose.heading, 0.5);
+  EXPECT_EQ(hint.position_sigma, 0.3);
+  EXPECT_EQ(hint.heading_sigma, 0.2);
+  EXPECT_TRUE(cs.control.has_z[0]);
+
+  // Without z the control is told, so it takes the current z when it applies.
+  auto no_z = poseRequest();
+  no_z.clear_z();
+  ASSERT_TRUE(cs.setPose(no_z).ok());
+  EXPECT_FALSE(cs.control.has_z[2]);
+}
+
+mslam::LocalizationStatus sampleStatus() {
+  mslam::LocalizationStatus status;
+  status.mode = mslam::SlamMode::Localization;
+  status.state = mslam::LocalizationState::Lost;
+  status.episode_request_id = 4;
+  status.last_request = {5, mslam::RequestKind::SetMode,
+                         mslam::RequestResult::Refused, "still seeding"};
+  status.recent_requests = {
+      {3, mslam::RequestKind::SetPose, mslam::RequestResult::Superseded, "x"},
+      status.last_request};
+  status.has_alignment = true;
+  status.alignment_reason = mslam::AlignmentReason::HighRms;
+  status.alignment_matched_fraction = 0.9;
+  status.alignment_rms_m = 0.03;
+  status.alignment_uniqueness = 1.5;
+  status.translation_information = 0.2;
+  status.rotation_information = 0.7;
+  status.has_tracking_fit = true;
+  status.tracking_matched_fraction = 0.6;
+  status.tracking_rms_m = 0.04;
+  status.map_points = 1000;
+  status.map_voxels = 800;
+  status.attempts = 2;
+  status.lost_scans = 7;
+  status.lost_runs = 2;
+  status.longest_lost_run = 5;
+  return status;
+}
+
+TEST(SlamServerControl, TheStatusCarriesWhatThePipelinePublished) {
+  ControlledServer cs;
+  cs.server.server.updateLocalizationStatus(sampleStatus());
+  const auto status = cs.status();
+  ASSERT_TRUE(status.has_localization());
+  const auto &l = status.localization();
+  EXPECT_EQ(status.mode(), sensors::SLAM_MODE_LOCALIZATION);
+  EXPECT_EQ(l.state(), sensors::LOCALIZATION_STATE_LOST);
+  EXPECT_EQ(l.episode_request_id(), 4U);
+  EXPECT_EQ(l.last_request().request_id(), 5U);
+  EXPECT_EQ(l.last_request().kind(), sensors::REQUEST_KIND_SET_MODE);
+  EXPECT_EQ(l.last_request().result(), sensors::REQUEST_RESULT_REFUSED);
+  EXPECT_EQ(l.last_request().reason(), "still seeding");
+  ASSERT_EQ(l.recent_requests_size(), 2);
+  EXPECT_EQ(l.recent_requests(0).request_id(), 3U);
+  EXPECT_EQ(l.recent_requests(0).result(), sensors::REQUEST_RESULT_SUPERSEDED);
+  EXPECT_EQ(l.alignment_reason(), sensors::ALIGNMENT_REASON_HIGH_RMS);
+  EXPECT_EQ(l.alignment_matched_fraction(), 0.9);
+  EXPECT_EQ(l.alignment_rms_m(), 0.03);
+  EXPECT_EQ(l.alignment_uniqueness(), 1.5);
+  EXPECT_EQ(l.alignment_translation_information(), 0.2);
+  EXPECT_EQ(l.alignment_rotation_information(), 0.7);
+  EXPECT_TRUE(l.has_tracking_fit());
+  EXPECT_EQ(l.tracking_matched_fraction(), 0.6);
+  EXPECT_EQ(l.tracking_rms_m(), 0.04);
+  EXPECT_EQ(l.map_points(), 1000U);
+  EXPECT_EQ(l.map_voxels(), 800U);
+  EXPECT_EQ(l.attempts(), 2U);
+  EXPECT_EQ(l.lost_scans(), 7U);
+  EXPECT_EQ(l.lost_runs(), 2U);
+  EXPECT_EQ(l.longest_lost_run(), 5U);
+
+  // A status that has not seen a window or a request says so, and in mapping
+  // the state is UNKNOWN whatever the pipeline's default.
+  mslam::LocalizationStatus mapping;
+  mapping.mode = mslam::SlamMode::Mapping;
+  cs.server.server.updateMode(mslam::SlamMode::Mapping);
+  cs.server.server.updateLocalizationStatus(mapping);
+  const auto after = cs.status().localization();
+  EXPECT_EQ(after.state(), sensors::LOCALIZATION_STATE_UNKNOWN);
+  EXPECT_EQ(after.alignment_reason(), sensors::ALIGNMENT_REASON_NONE);
+  EXPECT_EQ(after.last_request().request_id(), 0U);
+  EXPECT_EQ(after.last_request().result(), sensors::REQUEST_RESULT_NONE);
+  EXPECT_FALSE(after.has_tracking_fit());
+  EXPECT_EQ(after.recent_requests_size(), 0);
+}
+
+TEST(SlamServerControl, AnOldStyleStatusIsUnknownAndMapping) {
+  RunningServer rs; // no pipeline ever published a localization status
+  grpc::ClientContext context;
+  context.set_deadline(std::chrono::system_clock::now() + 5s);
+  sensors::SlamStatus status;
+  ASSERT_TRUE(rs.stub->GetStatus(&context, sensors::Empty{}, &status).ok());
+  EXPECT_EQ(status.mode(), sensors::SLAM_MODE_MAPPING);
+  EXPECT_FALSE(status.has_localization());
+  EXPECT_EQ(status.localization().state(), sensors::LOCALIZATION_STATE_UNKNOWN);
+  EXPECT_EQ(status.localization().last_request().request_id(), 0U);
+}
+
+TEST(SlamServerControl, PosesCarryTheStateAndTheMode) {
+  RunningServer rs;
+  const auto next_pose = [&](const std::function<void()> &publish) {
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + 10s);
+    auto reader = rs.stub->GetPose(&context, sensors::Empty{});
+    // The stream sends what was published after it connected: publish until
+    // one arrives (the handler polls every 100 ms).
+    std::atomic<bool> done{false};
+    std::thread publisher([&] {
+      while (!done.load()) {
+        publish();
+        std::this_thread::sleep_for(20ms);
+      }
+    });
+    sensors::Pose3D pose;
+    const bool ok = reader->Read(&pose);
+    done.store(true);
+    publisher.join();
+    context.TryCancel();
+    reader->Finish();
+    EXPECT_TRUE(ok);
+    return pose;
+  };
+  const auto publish_pose = [&] {
+    rs.server.updatePose(mslam::Pose3D::Ones());
+  };
+
+  // Mapping: UNKNOWN, mapping.
+  auto pose = next_pose(publish_pose);
+  EXPECT_EQ(pose.mode(), sensors::SLAM_MODE_MAPPING);
+  EXPECT_EQ(pose.localization_state(), sensors::LOCALIZATION_STATE_UNKNOWN);
+  EXPECT_EQ(pose.x(), 1.0);
+
+  // Localization: the state of the last status.
+  rs.server.updateMode(mslam::SlamMode::Localization);
+  auto status = sampleStatus();
+  rs.server.updateLocalizationStatus(status);
+  pose = next_pose(publish_pose);
+  EXPECT_EQ(pose.mode(), sensors::SLAM_MODE_LOCALIZATION);
+  EXPECT_EQ(pose.localization_state(), sensors::LOCALIZATION_STATE_LOST);
+
+  status.state = mslam::LocalizationState::Tracking;
+  rs.server.updateLocalizationStatus(status);
+  pose = next_pose(publish_pose);
+  EXPECT_EQ(pose.localization_state(), sensors::LOCALIZATION_STATE_TRACKING);
+
+  // Back to mapping: the stale state is not stamped on a mapping pose.
+  rs.server.updateMode(mslam::SlamMode::Mapping);
+  pose = next_pose(publish_pose);
+  EXPECT_EQ(pose.mode(), sensors::SLAM_MODE_MAPPING);
+  EXPECT_EQ(pose.localization_state(), sensors::LOCALIZATION_STATE_UNKNOWN);
 }
 
 // ---------------------------------------------------------------------------

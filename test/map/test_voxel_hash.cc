@@ -673,7 +673,7 @@ TEST(VoxelHashMapOccupancy, TellsWhetherTheVoxelOfAPointHoldsAnyPoint) {
   EXPECT_FALSE(VoxelHashMap(0.5F, 2).isOccupied({0.6F, 0.6F, 0.6F}));
 }
 
-TEST(VoxelHashMapOccupancy, ChangesNothingAndWorksOnAFrozenMap) {
+TEST(VoxelHashMapOccupancy, ChangesNothingAndWorksOnAFrozenVoxelMap) {
   VoxelHashMap map(0.25F, 1);
   PointCloud scan;
   scan.emplace_back(1.0F, 1.0F, 1.0F);

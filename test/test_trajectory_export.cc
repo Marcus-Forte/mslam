@@ -327,7 +327,7 @@ TEST(TumTrajectory, TheMappingHeaderIsUnchanged) {
                       "correction of its keyframe)");
 }
 
-TEST(TumTrajectory, ALocalizationHeaderNamesTheFrozenMap) {
+TEST(TumTrajectory, ALocalizationHeaderNamesTheLocalizationMap) {
   mslam::TumExportInfo mapping;
   mapping.points_per_second = 200000;
   auto info = mapping;

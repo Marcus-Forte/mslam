@@ -1,4 +1,4 @@
-#include "mslam/map/FrozenMap.hh"
+#include "mslam/map/LocalizationMap.hh"
 
 #include <gtest/gtest.h>
 
@@ -45,11 +45,11 @@ PointCloud flattened(const std::vector<SharedCloud> &chunks) {
   return concatenated(chunks);
 }
 
-const FrozenMapParameters kParameters{0.5F, 3, 2};
+const LocalizationMapParameters kParameters{0.5F, 3, 2};
 
 } // namespace
 
-TEST(FrozenMap, ListOrderEqualsOneAddScanOfTheConcatenation) {
+TEST(LocalizationMap, ListOrderEqualsOneAddScanOfTheConcatenation) {
   // Dense enough that voxels fill up (3 points per voxel) across the clouds.
   const std::vector<SharedCloud> clouds = {
       randomCloud(6000, 4.0F, 1), randomCloud(5000, 4.0F, 2),
@@ -62,8 +62,9 @@ TEST(FrozenMap, ListOrderEqualsOneAddScanOfTheConcatenation) {
   ASSERT_LT(kept_by_reference.size(), 15000U); // some were refused
 
   for (const bool startup : {true, false}) {
-    const auto frozen = startup ? FrozenMap::forStartup(clouds, kParameters)
-                                : FrozenMap::forSwitch(clouds, kParameters);
+    const auto frozen = startup
+                            ? LocalizationMap::forStartup(clouds, kParameters)
+                            : LocalizationMap::forSwitch(clouds, kParameters);
     EXPECT_EQ(frozen.statistics().points_read, 15000U);
     EXPECT_EQ(frozen.statistics().points_kept, kept_by_reference.size());
     EXPECT_EQ(frozen.statistics().voxels, reference.size());
@@ -88,26 +89,27 @@ TEST(FrozenMap, ListOrderEqualsOneAddScanOfTheConcatenation) {
   }
 }
 
-TEST(FrozenMap, StartupChunksAreTheKeptPointsInOrderInBoundedChunks) {
+TEST(LocalizationMap, StartupChunksAreTheKeptPointsInOrderInBoundedChunks) {
   // 200k points over a small box: far more than 65536 are kept, and the last
   // chunk is partial.
   const std::vector<SharedCloud> clouds = {randomCloud(120000, 20.0F, 5),
                                            randomCloud(80000, 20.0F, 6)};
-  const FrozenMapParameters parameters{0.5F, 6, 1};
+  const LocalizationMapParameters parameters{0.5F, 6, 1};
   VoxelHashMap reference(parameters.voxel_size,
                          parameters.max_points_per_voxel);
   const PointCloud kept = reference.addScan(concatenated(clouds));
-  ASSERT_GT(kept.size(), 2 * FrozenMap::kMaxChunkPoints);
+  ASSERT_GT(kept.size(), 2 * LocalizationMap::kMaxChunkPoints);
 
-  const auto frozen = FrozenMap::forStartup(clouds, parameters);
+  const auto frozen = LocalizationMap::forStartup(clouds, parameters);
   const auto &chunks = frozen.chunks();
-  ASSERT_EQ(chunks.size(), (kept.size() + FrozenMap::kMaxChunkPoints - 1) /
-                               FrozenMap::kMaxChunkPoints);
+  ASSERT_EQ(chunks.size(),
+            (kept.size() + LocalizationMap::kMaxChunkPoints - 1) /
+                LocalizationMap::kMaxChunkPoints);
   for (std::size_t i = 0; i < chunks.size(); ++i) {
     ASSERT_TRUE(chunks[i]);
-    EXPECT_LE(chunks[i]->size(), FrozenMap::kMaxChunkPoints);
+    EXPECT_LE(chunks[i]->size(), LocalizationMap::kMaxChunkPoints);
     if (i + 1 < chunks.size()) {
-      EXPECT_EQ(chunks[i]->size(), FrozenMap::kMaxChunkPoints);
+      EXPECT_EQ(chunks[i]->size(), LocalizationMap::kMaxChunkPoints);
     }
     EXPECT_FALSE(chunks[i]->empty());
   }
@@ -116,12 +118,13 @@ TEST(FrozenMap, StartupChunksAreTheKeptPointsInOrderInBoundedChunks) {
   EXPECT_GE(frozen.statistics().chunk_bytes, kept.size() * sizeof(Point));
 }
 
-TEST(FrozenMap, AStartupBuildDropsItsReferenceToTheInput) {
+TEST(LocalizationMap, AStartupBuildDropsItsReferenceToTheInput) {
   std::vector<SharedCloud> clouds = {randomCloud(1000, 5.0F, 1),
                                      randomCloud(1000, 5.0F, 2)};
   const std::vector<SharedCloud> mine = clouds; // the caller's own references
   ASSERT_EQ(mine[0].use_count(), 2);
-  const auto frozen = FrozenMap::forStartup(std::move(clouds), kParameters);
+  const auto frozen =
+      LocalizationMap::forStartup(std::move(clouds), kParameters);
   // The build received the pointers by value and let go of them.
   EXPECT_EQ(mine[0].use_count(), 1);
   EXPECT_EQ(mine[1].use_count(), 1);
@@ -133,12 +136,12 @@ TEST(FrozenMap, AStartupBuildDropsItsReferenceToTheInput) {
   }
 }
 
-TEST(FrozenMap, ASwitchBuildPublishesNothingAndKeepsNoReference) {
+TEST(LocalizationMap, ASwitchBuildPublishesNothingAndKeepsNoReference) {
   const std::vector<SharedCloud> clouds = {randomCloud(2000, 5.0F, 1),
                                            randomCloud(2000, 5.0F, 2)};
   ASSERT_EQ(clouds[0].use_count(), 1);
   const auto frozen =
-      FrozenMap::forSwitch(clouds, kParameters); // a copy goes in
+      LocalizationMap::forSwitch(clouds, kParameters); // a copy goes in
   EXPECT_TRUE(frozen.chunks().empty());
   EXPECT_EQ(frozen.statistics().chunk_bytes, 0U);
   EXPECT_EQ(clouds[0].use_count(), 1);
@@ -146,43 +149,46 @@ TEST(FrozenMap, ASwitchBuildPublishesNothingAndKeepsNoReference) {
   EXPECT_GT(frozen.statistics().points_kept, 0U);
 }
 
-TEST(FrozenMap, AnEmptyResultIsRefused) {
-  EXPECT_THROW(FrozenMap::forStartup({}, kParameters), std::invalid_argument);
-  EXPECT_THROW(FrozenMap::forSwitch({}, kParameters), std::invalid_argument);
+TEST(LocalizationMap, AnEmptyResultIsRefused) {
+  EXPECT_THROW(LocalizationMap::forStartup({}, kParameters),
+               std::invalid_argument);
+  EXPECT_THROW(LocalizationMap::forSwitch({}, kParameters),
+               std::invalid_argument);
   const std::vector<SharedCloud> only_empty = {std::make_shared<PointCloud>(),
                                                nullptr};
-  EXPECT_THROW(FrozenMap::forStartup(only_empty, kParameters),
+  EXPECT_THROW(LocalizationMap::forStartup(only_empty, kParameters),
                std::invalid_argument);
   // No point can be kept without a slot per voxel.
-  FrozenMapParameters no_slots = kParameters;
+  LocalizationMapParameters no_slots = kParameters;
   no_slots.max_points_per_voxel = 0;
-  EXPECT_THROW(FrozenMap::forStartup({randomCloud(10, 1.0F, 1)}, no_slots),
-               std::invalid_argument);
+  EXPECT_THROW(
+      LocalizationMap::forStartup({randomCloud(10, 1.0F, 1)}, no_slots),
+      std::invalid_argument);
 }
 
-TEST(FrozenMap, BadParametersAreRefused) {
+TEST(LocalizationMap, BadParametersAreRefused) {
   const std::vector<SharedCloud> clouds = {randomCloud(10, 1.0F, 1)};
-  FrozenMapParameters bad = kParameters;
+  LocalizationMapParameters bad = kParameters;
   bad.voxel_size = 0.0F;
-  EXPECT_THROW(FrozenMap::forStartup(clouds, bad), std::invalid_argument);
+  EXPECT_THROW(LocalizationMap::forStartup(clouds, bad), std::invalid_argument);
   bad.voxel_size = std::nanf("");
-  EXPECT_THROW(FrozenMap::forStartup(clouds, bad), std::invalid_argument);
+  EXPECT_THROW(LocalizationMap::forStartup(clouds, bad), std::invalid_argument);
   bad = kParameters;
   bad.search_radius = VoxelHashMap::kMaxAdjacentVoxels + 1;
-  EXPECT_THROW(FrozenMap::forSwitch(clouds, bad), std::invalid_argument);
+  EXPECT_THROW(LocalizationMap::forSwitch(clouds, bad), std::invalid_argument);
   bad.search_radius = -1;
-  EXPECT_THROW(FrozenMap::forSwitch(clouds, bad), std::invalid_argument);
+  EXPECT_THROW(LocalizationMap::forSwitch(clouds, bad), std::invalid_argument);
 }
 
-TEST(FrozenMap, StatisticsDescribeTheBuild) {
+TEST(LocalizationMap, StatisticsDescribeTheBuild) {
   auto cloud = std::make_shared<PointCloud>();
   cloud->emplace_back(-1.0F, 2.0F, 3.0F);
   cloud->emplace_back(4.0F, -5.0F, 0.5F);
   cloud->emplace_back(0.0F, 0.0F, 9.0F);
   // Same voxel as the first one, refused with one point per voxel.
   cloud->emplace_back(-1.0F, 2.0F, 3.0F);
-  const auto frozen =
-      FrozenMap::forStartup({cloud}, FrozenMapParameters{1.0F, 1, 1});
+  const auto frozen = LocalizationMap::forStartup(
+      {cloud}, LocalizationMapParameters{1.0F, 1, 1});
 
   const auto &statistics = frozen.statistics();
   EXPECT_EQ(statistics.points_read, 4U);
@@ -195,9 +201,9 @@ TEST(FrozenMap, StatisticsDescribeTheBuild) {
   EXPECT_EQ(statistics.chunk_bytes, 3U * sizeof(Point));
 }
 
-TEST(FrozenMap, TheMapIsFrozenAndKeepsItsVersion) {
+TEST(LocalizationMap, TheMapIsFrozenAndKeepsItsVersion) {
   const auto frozen =
-      FrozenMap::forStartup({randomCloud(500, 3.0F, 1)}, kParameters);
+      LocalizationMap::forStartup({randomCloud(500, 3.0F, 1)}, kParameters);
   const auto shared = frozen.sharedMap();
   ASSERT_TRUE(shared->isFrozen());
   const auto version = shared->contentVersion();
@@ -212,8 +218,9 @@ TEST(FrozenMap, TheMapIsFrozenAndKeepsItsVersion) {
   EXPECT_EQ(frozen.map().contentVersion(), version);
 }
 
-TEST(FrozenMap, ReleaseForMappingReturnsAWritableMapWithTheSameVersion) {
-  auto frozen = FrozenMap::forStartup({randomCloud(500, 3.0F, 1)}, kParameters);
+TEST(LocalizationMap, ReleaseForMappingReturnsAWritableMapWithTheSameVersion) {
+  auto frozen =
+      LocalizationMap::forStartup({randomCloud(500, 3.0F, 1)}, kParameters);
   const auto version = frozen.map().contentVersion();
   const std::size_t kept = frozen.statistics().points_kept;
   ASSERT_TRUE(frozen.holdsMap());
@@ -229,7 +236,7 @@ TEST(FrozenMap, ReleaseForMappingReturnsAWritableMapWithTheSameVersion) {
   EXPECT_NE(map->contentVersion(), version);
   EXPECT_NO_THROW(map->setNumAdjacentVoxelSearch(1));
 
-  // The FrozenMap lets go of everything.
+  // The LocalizationMap lets go of everything.
   EXPECT_FALSE(frozen.holdsMap());
   EXPECT_THROW(frozen.map(), std::logic_error);
   EXPECT_THROW(frozen.sharedMap(), std::logic_error);
@@ -239,10 +246,11 @@ TEST(FrozenMap, ReleaseForMappingReturnsAWritableMapWithTheSameVersion) {
   EXPECT_EQ(map.use_count(), 1);
 }
 
-TEST(FrozenMap, IsMovable) {
-  auto first = FrozenMap::forSwitch({randomCloud(200, 2.0F, 4)}, kParameters);
+TEST(LocalizationMap, IsMovable) {
+  auto first =
+      LocalizationMap::forSwitch({randomCloud(200, 2.0F, 4)}, kParameters);
   const auto version = first.map().contentVersion();
-  FrozenMap second = std::move(first);
+  LocalizationMap second = std::move(first);
   EXPECT_TRUE(second.holdsMap());
   EXPECT_EQ(second.map().contentVersion(), version);
 }
@@ -251,15 +259,17 @@ TEST(FrozenMap, IsMovable) {
 
 namespace {
 
-FrozenMapParameters withCoarse(float voxel, std::size_t points, int radius) {
-  FrozenMapParameters parameters = kParameters;
+LocalizationMapParameters withCoarse(float voxel, std::size_t points,
+                                     int radius) {
+  LocalizationMapParameters parameters = kParameters;
   parameters.coarse = CoarseMapParameters{voxel, points, radius};
   return parameters;
 }
 
 } // namespace
 
-TEST(FrozenMapCoarse, EqualsOneAddScanOfTheConcatenationWithTheCoarseSpec) {
+TEST(LocalizationMapCoarse,
+     EqualsOneAddScanOfTheConcatenationWithTheCoarseSpec) {
   const std::vector<SharedCloud> clouds = {
       randomCloud(6000, 4.0F, 1), randomCloud(5000, 4.0F, 2),
       std::make_shared<PointCloud>(), randomCloud(4000, 4.0F, 3)};
@@ -271,8 +281,9 @@ TEST(FrozenMapCoarse, EqualsOneAddScanOfTheConcatenationWithTheCoarseSpec) {
   ASSERT_LT(kept.size(), 15000U); // the first 4 points of a voxel only
 
   for (const bool startup : {true, false}) {
-    const auto frozen = startup ? FrozenMap::forStartup(clouds, parameters)
-                                : FrozenMap::forSwitch(clouds, parameters);
+    const auto frozen = startup
+                            ? LocalizationMap::forStartup(clouds, parameters)
+                            : LocalizationMap::forSwitch(clouds, parameters);
     ASSERT_TRUE(frozen.hasCoarseMap());
     const VoxelHashMap &coarse = frozen.coarseMap();
     EXPECT_TRUE(coarse.isFrozen());
@@ -287,8 +298,9 @@ TEST(FrozenMapCoarse, EqualsOneAddScanOfTheConcatenationWithTheCoarseSpec) {
     EXPECT_GT(frozen.statistics().coarse_table_bytes, 0U);
 
     // The fine map is what it was without a coarse spec.
-    const auto plain = startup ? FrozenMap::forStartup(clouds, kParameters)
-                               : FrozenMap::forSwitch(clouds, kParameters);
+    const auto plain = startup
+                           ? LocalizationMap::forStartup(clouds, kParameters)
+                           : LocalizationMap::forSwitch(clouds, kParameters);
     EXPECT_EQ(frozen.statistics().points_kept, plain.statistics().points_kept);
     EXPECT_EQ(frozen.statistics().voxels, plain.statistics().voxels);
     EXPECT_TRUE(sameBytes(dynamic_cast<const VoxelHashMap &>(frozen.map())
@@ -298,7 +310,7 @@ TEST(FrozenMapCoarse, EqualsOneAddScanOfTheConcatenationWithTheCoarseSpec) {
   }
 }
 
-TEST(FrozenMapCoarse, KeepsTheFirstPointsOfAVoxelInInputOrder) {
+TEST(LocalizationMapCoarse, KeepsTheFirstPointsOfAVoxelInInputOrder) {
   // Four points in one coarse voxel (1 m), in two fine voxels (0.5 m), across
   // two clouds: the coarse map keeps the first two, in input order, whatever
   // the fine map does with them.
@@ -308,9 +320,9 @@ TEST(FrozenMapCoarse, KeepsTheFirstPointsOfAVoxelInInputOrder) {
   auto second = std::make_shared<PointCloud>();
   second->emplace_back(0.2F, 0.2F, 0.2F, 3.0F);
   second->emplace_back(0.8F, 0.2F, 0.2F, 4.0F);
-  const auto frozen = FrozenMap::forSwitch(
+  const auto frozen = LocalizationMap::forSwitch(
       {first, second},
-      FrozenMapParameters{0.5F, 8, 1, CoarseMapParameters{1.0F, 2, 1}});
+      LocalizationMapParameters{0.5F, 8, 1, CoarseMapParameters{1.0F, 2, 1}});
   const PointCloud &coarse = frozen.coarseMap().getPointCloudRepresentation();
   ASSERT_EQ(coarse.size(), 2U);
   EXPECT_EQ(coarse[0].intensity, 1.0F);
@@ -320,12 +332,12 @@ TEST(FrozenMapCoarse, KeepsTheFirstPointsOfAVoxelInInputOrder) {
   EXPECT_EQ(frozen.statistics().coarse_voxels, 1U);
 }
 
-TEST(FrozenMapCoarse, BothMapsAreFilledBeforeAnInputCloudIsReleased) {
+TEST(LocalizationMapCoarse, BothMapsAreFilledBeforeAnInputCloudIsReleased) {
   std::vector<SharedCloud> clouds = {randomCloud(1000, 5.0F, 1),
                                      randomCloud(1000, 5.0F, 2)};
   const std::vector<SharedCloud> mine = clouds;
   const auto frozen =
-      FrozenMap::forStartup(std::move(clouds), withCoarse(1.0F, 3, 1));
+      LocalizationMap::forStartup(std::move(clouds), withCoarse(1.0F, 3, 1));
   EXPECT_EQ(mine[0].use_count(), 1);
   EXPECT_EQ(mine[1].use_count(), 1);
   // Both clouds are in the coarse map: its points come from both.
@@ -336,9 +348,9 @@ TEST(FrozenMapCoarse, BothMapsAreFilledBeforeAnInputCloudIsReleased) {
             reference.getPointCloudRepresentation().size());
 }
 
-TEST(FrozenMapCoarse, IsFrozenAndKeepsItsVersion) {
-  const auto frozen = FrozenMap::forSwitch({randomCloud(2000, 4.0F, 8)},
-                                           withCoarse(1.0F, 4, 2));
+TEST(LocalizationMapCoarse, IsFrozenAndKeepsItsVersion) {
+  const auto frozen = LocalizationMap::forSwitch({randomCloud(2000, 4.0F, 8)},
+                                                 withCoarse(1.0F, 4, 2));
   const VoxelHashMap &coarse = frozen.coarseMap();
   const auto version = coarse.contentVersion();
   EXPECT_THROW(
@@ -351,9 +363,9 @@ TEST(FrozenMapCoarse, IsFrozenAndKeepsItsVersion) {
   EXPECT_NE(coarse.contentVersion(), frozen.map().contentVersion());
 }
 
-TEST(FrozenMapCoarse, ReleaseForMappingDropsIt) {
-  auto frozen = FrozenMap::forStartup({randomCloud(2000, 4.0F, 9)},
-                                      withCoarse(1.0F, 4, 2));
+TEST(LocalizationMapCoarse, ReleaseForMappingDropsIt) {
+  auto frozen = LocalizationMap::forStartup({randomCloud(2000, 4.0F, 9)},
+                                            withCoarse(1.0F, 4, 2));
   ASSERT_TRUE(frozen.hasCoarseMap());
   ASSERT_GT(frozen.statistics().coarse_voxels, 0U);
   const auto map = frozen.releaseForMapping();
@@ -366,9 +378,9 @@ TEST(FrozenMapCoarse, ReleaseForMappingDropsIt) {
   EXPECT_FALSE(map->isFrozen());
 }
 
-TEST(FrozenMapCoarse, WithoutASpecNothingChanges) {
+TEST(LocalizationMapCoarse, WithoutASpecNothingChanges) {
   const auto frozen =
-      FrozenMap::forStartup({randomCloud(2000, 4.0F, 4)}, kParameters);
+      LocalizationMap::forStartup({randomCloud(2000, 4.0F, 4)}, kParameters);
   EXPECT_FALSE(frozen.hasCoarseMap());
   EXPECT_THROW(frozen.coarseMap(), std::logic_error);
   EXPECT_EQ(frozen.statistics().coarse_points, 0U);
@@ -378,26 +390,27 @@ TEST(FrozenMapCoarse, WithoutASpecNothingChanges) {
   EXPECT_FALSE(kParameters.coarse.has_value());
 }
 
-TEST(FrozenMapCoarse, BadCoarseParametersAreRefused) {
+TEST(LocalizationMapCoarse, BadCoarseParametersAreRefused) {
   const std::vector<SharedCloud> clouds = {randomCloud(100, 2.0F, 1)};
-  EXPECT_THROW(FrozenMap::forStartup(clouds, withCoarse(0.0F, 4, 1)),
+  EXPECT_THROW(LocalizationMap::forStartup(clouds, withCoarse(0.0F, 4, 1)),
                std::invalid_argument);
-  EXPECT_THROW(FrozenMap::forStartup(clouds, withCoarse(std::nanf(""), 4, 1)),
+  EXPECT_THROW(
+      LocalizationMap::forStartup(clouds, withCoarse(std::nanf(""), 4, 1)),
+      std::invalid_argument);
+  EXPECT_THROW(LocalizationMap::forStartup(clouds, withCoarse(1.0F, 0, 1)),
                std::invalid_argument);
-  EXPECT_THROW(FrozenMap::forStartup(clouds, withCoarse(1.0F, 0, 1)),
+  EXPECT_THROW(LocalizationMap::forStartup(clouds, withCoarse(1.0F, 4, -1)),
                std::invalid_argument);
-  EXPECT_THROW(FrozenMap::forStartup(clouds, withCoarse(1.0F, 4, -1)),
+  EXPECT_THROW(LocalizationMap::forStartup(clouds, withCoarse(1.0F, 4, 9)),
                std::invalid_argument);
-  EXPECT_THROW(FrozenMap::forStartup(clouds, withCoarse(1.0F, 4, 9)),
-               std::invalid_argument);
-  EXPECT_NO_THROW(FrozenMap::forStartup(clouds, withCoarse(1.0F, 4, 8)));
+  EXPECT_NO_THROW(LocalizationMap::forStartup(clouds, withCoarse(1.0F, 4, 8)));
 }
 
-TEST(FrozenMapCoarse, MovesWithTheMap) {
-  auto first =
-      FrozenMap::forSwitch({randomCloud(500, 2.0F, 4)}, withCoarse(1.0F, 4, 2));
+TEST(LocalizationMapCoarse, MovesWithTheMap) {
+  auto first = LocalizationMap::forSwitch({randomCloud(500, 2.0F, 4)},
+                                          withCoarse(1.0F, 4, 2));
   const VoxelHashMap *coarse = &first.coarseMap();
-  FrozenMap second = std::move(first);
+  LocalizationMap second = std::move(first);
   EXPECT_TRUE(second.hasCoarseMap());
   EXPECT_EQ(&second.coarseMap(), coarse);
 }

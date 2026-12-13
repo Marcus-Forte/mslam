@@ -15,9 +15,9 @@
 // `localization` block (the block is read whatever `slam.mode` is).
 //
 // The map is the PLY of --map (its provenance comments are checked against the
-// config, as a localization start will), built with FrozenMap::forStartup: the
-// fine map from the config's `map.*` keys, and the coarse map from
-// `localization.init_coarse_*`.
+// config, as a localization start will), built with
+// LocalizationMap::forStartup: the fine map from the config's `map.*` keys, and
+// the coarse map from `localization.init_coarse_*`.
 //
 // The window is readPbscanFirstScans(): the raw points of the first N scans
 // without the (0,0,0) misses and closer than `min_distance_to_center`, not
@@ -43,7 +43,7 @@
 #include "msensor/conversions/lidar_imu_conversions.hh"
 #include "msensor/recorder/scan_player.hh"
 #include "mslam/config/JsonConfig.hh"
-#include "mslam/map/FrozenMap.hh"
+#include "mslam/map/LocalizationMap.hh"
 #include "mslam/slam/ImuMath.hh"
 #include "mslam/slam/ImuScanSync.hh"
 #include "mslam/slam/MapProvenance.hh"
@@ -326,7 +326,7 @@ int run(int argc, char **argv) {
        mslam::mapProvenanceWarnings(file.comments, config)) {
     std::printf("map warning: %s\n", warning.c_str());
   }
-  mslam::FrozenMapParameters map_parameters;
+  mslam::LocalizationMapParameters map_parameters;
   map_parameters.voxel_size = config.map_parameters.resolution;
   map_parameters.max_points_per_voxel =
       config.map_parameters.max_points_per_voxel;
@@ -336,8 +336,8 @@ int run(int argc, char **argv) {
   clouds.push_back(
       std::make_shared<const mslam::PointCloud>(std::move(file.cloud)));
   const auto build_start = std::chrono::steady_clock::now();
-  const mslam::FrozenMap map =
-      mslam::FrozenMap::forStartup(std::move(clouds), map_parameters);
+  const mslam::LocalizationMap map =
+      mslam::LocalizationMap::forStartup(std::move(clouds), map_parameters);
   const double build_ms = std::chrono::duration<double, std::milli>(
                               std::chrono::steady_clock::now() - build_start)
                               .count();

@@ -12,10 +12,10 @@
 
 namespace mslam {
 
-/// The coarse companion map of a FrozenMap: the same points at a larger voxel,
-/// for the global part of an initial alignment (InitialAligner). The defaults
-/// are the config's `localization.init_coarse_*` (0.25 m voxels, 8 points per
-/// voxel; the radius follows from `init_coarse_gate`, see
+/// The coarse companion map of a LocalizationMap: the same points at a larger
+/// voxel, for the global part of an initial alignment (InitialAligner). The
+/// defaults are the config's `localization.init_coarse_*` (0.25 m voxels, 8
+/// points per voxel; the radius follows from `init_coarse_gate`, see
 /// searchRadiusForGate()).
 struct CoarseMapParameters {
   float voxel_size = 0.25F;
@@ -23,10 +23,10 @@ struct CoarseMapParameters {
   int search_radius = 4; ///< voxels, [0, VoxelHashMap::kMaxAdjacentVoxels]
 };
 
-/// How the voxel map of a FrozenMap is built: the config's `map.resolution`,
-/// `map.max_points_per_voxel` and `map.search_radius`, and optionally the
-/// coarse companion map.
-struct FrozenMapParameters {
+/// How the voxel map of a LocalizationMap is built: the config's
+/// `map.resolution`, `map.max_points_per_voxel` and `map.search_radius`, and
+/// optionally the coarse companion map.
+struct LocalizationMapParameters {
   float voxel_size = 0.2F;
   std::size_t max_points_per_voxel = 5;
   int search_radius = 1; ///< voxels, [0, VoxelHashMap::kMaxAdjacentVoxels]
@@ -57,17 +57,17 @@ struct FrozenMapParameters {
  *   no reference to the input is kept, so the session's clouds are freed
  *   when their owners drop them.
  *
- * With `FrozenMapParameters::coarse` the build also fills a coarse
+ * With `LocalizationMapParameters::coarse` the build also fills a coarse
  * VoxelHashMap (frozen too), read through coarseMap().
  *
  * releaseForMapping() hands the VoxelHashMap back, unfrozen, for a switch to
- * mapping and drops the coarse map; the FrozenMap is empty after it.
+ * mapping and drops the coarse map; the LocalizationMap is empty after it.
  *
  * Thread safety: the readers of the map are safe for concurrent use (IMap's
- * contract). The FrozenMap object itself is not synchronized; call
+ * contract). The LocalizationMap object itself is not synchronized; call
  * releaseForMapping() from the thread that owns it.
  */
-class FrozenMap {
+class LocalizationMap {
 public:
   /// Largest number of points in one published chunk (`StreamMap`'s default
   /// chunk).
@@ -95,20 +95,20 @@ public:
   /// \throws std::invalid_argument if no point is kept, or the parameters are
   ///         not valid (voxel size not finite and > 0, no points per voxel,
   ///         search radius outside [0, VoxelHashMap::kMaxAdjacentVoxels]).
-  static FrozenMap
+  static LocalizationMap
   forStartup(std::vector<std::shared_ptr<const PointCloud>> clouds,
-             const FrozenMapParameters &parameters);
+             const LocalizationMapParameters &parameters);
 
   /// The build at a mapping-to-localization switch (see the class comment).
   /// Same errors as forStartup().
-  static FrozenMap
+  static LocalizationMap
   forSwitch(std::vector<std::shared_ptr<const PointCloud>> clouds,
-            const FrozenMapParameters &parameters);
+            const LocalizationMapParameters &parameters);
 
-  FrozenMap(FrozenMap &&) noexcept = default;
-  FrozenMap &operator=(FrozenMap &&) noexcept = default;
-  FrozenMap(const FrozenMap &) = delete;
-  FrozenMap &operator=(const FrozenMap &) = delete;
+  LocalizationMap(LocalizationMap &&) noexcept = default;
+  LocalizationMap &operator=(LocalizationMap &&) noexcept = default;
+  LocalizationMap(const LocalizationMap &) = delete;
+  LocalizationMap &operator=(const LocalizationMap &) = delete;
 
   /// False after releaseForMapping().
   bool holdsMap() const { return map_ != nullptr; }
@@ -141,15 +141,16 @@ public:
 
   /// Unfreezes the VoxelHashMap and returns it, with its content and content
   /// version unchanged, for a pipeline that goes on mapping into it. The
-  /// FrozenMap holds no map afterwards (holdsMap() is false, map() and
+  /// LocalizationMap holds no map afterwards (holdsMap() is false, map() and
   /// sharedMap() throw) and no chunks or coarse map.
   /// \throws std::logic_error if called twice.
   std::shared_ptr<VoxelHashMap> releaseForMapping();
 
 private:
-  FrozenMap() = default;
-  static FrozenMap build(std::vector<std::shared_ptr<const PointCloud>> clouds,
-                         const FrozenMapParameters &parameters, bool publish);
+  LocalizationMap() = default;
+  static LocalizationMap
+  build(std::vector<std::shared_ptr<const PointCloud>> clouds,
+        const LocalizationMapParameters &parameters, bool publish);
 
   std::shared_ptr<VoxelHashMap> map_;
   std::shared_ptr<VoxelHashMap> coarse_map_;

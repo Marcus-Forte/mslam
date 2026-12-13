@@ -2,8 +2,8 @@
 
 #include "mslam/common/Points.hh"
 #include "mslam/config/IConfig.hh"
-#include "mslam/map/FrozenMap.hh"
 #include "mslam/map/IMap.hh"
+#include "mslam/map/LocalizationMap.hh"
 #include "mslam/map/VoxelHashMap.hh"
 #include "mslam/slam/Preprocessor.hh"
 #include "mslam/slam/registration/IcpWorkspace.hh"
@@ -41,7 +41,7 @@ SearchRadius searchRadiusForGate(double gate_m, double resolution_m);
 /// "Localization-only mode", Step 4b). The defaults are those of
 /// LocalizationParameters.
 struct InitialAlignerParameters {
-  // The coarse map (built by FrozenMap, see coarseMapParameters()).
+  // The coarse map (built by LocalizationMap, see coarseMapParameters()).
   double coarse_resolution = 0.25;
   std::size_t coarse_max_points_per_voxel = 8;
   double coarse_gate = 1.0;

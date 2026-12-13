@@ -1,4 +1,4 @@
-#include "mslam/map/FrozenMap.hh"
+#include "mslam/map/LocalizationMap.hh"
 
 #include <algorithm>
 #include <cmath>
@@ -14,22 +14,22 @@ namespace {
 void validateMap(const char *label, float voxel_size,
                  std::size_t max_points_per_voxel, int search_radius) {
   if (!std::isfinite(voxel_size) || !(voxel_size > 0.0F)) {
-    throw std::invalid_argument(std::string("FrozenMap: the ") + label +
+    throw std::invalid_argument(std::string("LocalizationMap: the ") + label +
                                 "voxel size must be finite and greater than 0");
   }
   if (max_points_per_voxel == 0) {
-    throw std::invalid_argument(std::string("FrozenMap: ") + label +
+    throw std::invalid_argument(std::string("LocalizationMap: ") + label +
                                 "max points per voxel must be at least 1");
   }
   if (search_radius < 0 || search_radius > VoxelHashMap::kMaxAdjacentVoxels) {
     throw std::invalid_argument(
-        std::string("FrozenMap: the ") + label +
+        std::string("LocalizationMap: the ") + label +
         "search radius must be in [0, " +
         std::to_string(VoxelHashMap::kMaxAdjacentVoxels) + "]");
   }
 }
 
-void validate(const FrozenMapParameters &parameters) {
+void validate(const LocalizationMapParameters &parameters) {
   validateMap("", parameters.voxel_size, parameters.max_points_per_voxel,
               parameters.search_radius);
   if (parameters.coarse) {
@@ -41,12 +41,13 @@ void validate(const FrozenMapParameters &parameters) {
 
 } // namespace
 
-FrozenMap
-FrozenMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
-                 const FrozenMapParameters &parameters, bool publish) {
+LocalizationMap
+LocalizationMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
+                       const LocalizationMapParameters &parameters,
+                       bool publish) {
   validate(parameters);
 
-  FrozenMap frozen;
+  LocalizationMap frozen;
   auto map = std::make_shared<VoxelHashMap>(parameters.voxel_size,
                                             parameters.max_points_per_voxel);
   map->setNumAdjacentVoxelSearch(parameters.search_radius);
@@ -112,8 +113,9 @@ FrozenMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
   clouds.clear();
 
   if (statistics.points_kept == 0) {
-    throw std::invalid_argument("FrozenMap: the map would be empty (no point "
-                                "was kept)");
+    throw std::invalid_argument(
+        "LocalizationMap: the map would be empty (no point "
+        "was kept)");
   }
 
   statistics.bounds_min = low;
@@ -137,45 +139,47 @@ FrozenMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
   return frozen;
 }
 
-FrozenMap
-FrozenMap::forStartup(std::vector<std::shared_ptr<const PointCloud>> clouds,
-                      const FrozenMapParameters &parameters) {
+LocalizationMap LocalizationMap::forStartup(
+    std::vector<std::shared_ptr<const PointCloud>> clouds,
+    const LocalizationMapParameters &parameters) {
   return build(std::move(clouds), parameters, true);
 }
 
-FrozenMap
-FrozenMap::forSwitch(std::vector<std::shared_ptr<const PointCloud>> clouds,
-                     const FrozenMapParameters &parameters) {
+LocalizationMap LocalizationMap::forSwitch(
+    std::vector<std::shared_ptr<const PointCloud>> clouds,
+    const LocalizationMapParameters &parameters) {
   return build(std::move(clouds), parameters, false);
 }
 
-const IMap &FrozenMap::map() const {
+const IMap &LocalizationMap::map() const {
   if (!map_) {
-    throw std::logic_error("FrozenMap::map: the map was released for mapping");
+    throw std::logic_error(
+        "LocalizationMap::map: the map was released for mapping");
   }
   return *map_;
 }
 
-const VoxelHashMap &FrozenMap::coarseMap() const {
+const VoxelHashMap &LocalizationMap::coarseMap() const {
   if (!coarse_map_) {
-    throw std::logic_error("FrozenMap::coarseMap: there is no coarse map (not "
-                           "requested, or released for mapping)");
+    throw std::logic_error(
+        "LocalizationMap::coarseMap: there is no coarse map (not "
+        "requested, or released for mapping)");
   }
   return *coarse_map_;
 }
 
-std::shared_ptr<const VoxelHashMap> FrozenMap::sharedMap() const {
+std::shared_ptr<const VoxelHashMap> LocalizationMap::sharedMap() const {
   if (!map_) {
     throw std::logic_error(
-        "FrozenMap::sharedMap: the map was released for mapping");
+        "LocalizationMap::sharedMap: the map was released for mapping");
   }
   return map_;
 }
 
-std::shared_ptr<VoxelHashMap> FrozenMap::releaseForMapping() {
+std::shared_ptr<VoxelHashMap> LocalizationMap::releaseForMapping() {
   if (!map_) {
     throw std::logic_error(
-        "FrozenMap::releaseForMapping: the map was already released");
+        "LocalizationMap::releaseForMapping: the map was already released");
   }
   map_->unfreeze();
   chunks_.clear();

@@ -2,7 +2,7 @@
 // from one sampling and a window from another, so the data are noise-free but
 // not identical. The sensor frame of a window is the room seen from the truth
 // pose.
-#include "mslam/map/FrozenMap.hh"
+#include "mslam/map/LocalizationMap.hh"
 #include "mslam/slam/ImuMath.hh"
 #include "mslam/slam/Transform.hh"
 #include "mslam/slam/localization/InitialAligner.hh"
@@ -110,11 +110,11 @@ PointCloud toCloud(const std::vector<Eigen::Vector3d> &points) {
 
 struct Scene {
   std::vector<Patch> patches;
-  FrozenMap map;
+  LocalizationMap map;
 };
 
-FrozenMapParameters mapParameters() {
-  FrozenMapParameters parameters;
+LocalizationMapParameters mapParameters() {
+  LocalizationMapParameters parameters;
   parameters.voxel_size = 0.1F;
   parameters.max_points_per_voxel = 5;
   // One voxel, as `map.search_radius` is in the integration configs and
@@ -129,9 +129,9 @@ Scene makeScene(std::vector<Patch> patches, double density = 250.0,
                 int search_radius = 1) {
   auto cloud =
       std::make_shared<const PointCloud>(toCloud(sample(patches, density, 1)));
-  FrozenMapParameters parameters = mapParameters();
+  LocalizationMapParameters parameters = mapParameters();
   parameters.search_radius = search_radius;
-  return {std::move(patches), FrozenMap::forStartup({cloud}, parameters)};
+  return {std::move(patches), LocalizationMap::forStartup({cloud}, parameters)};
 }
 
 // The scenes are built once: the maps are the expensive part.

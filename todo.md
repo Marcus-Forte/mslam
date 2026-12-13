@@ -169,7 +169,7 @@ runtime".
     `reset`, into methods used only by localization, so the odometry and
     pose-graph code stays textually unchanged.
   - The `Localizer` holds a pure `InitialAligner`, a pure state machine, and
-    a `FrozenMap` value (fine map, coarse map, published chunks, statistics).
+    a `LocalizationMap` value (named `FrozenMap` until 2026-12-13) (fine map, coarse map, published chunks, statistics).
   - No second pipeline class: the runner, `bench_slam` and the tests share one
     `SlamPipeline`.
   - No general strategy interface yet: it would refactor the interleaved
@@ -209,7 +209,7 @@ Implemented in Steps 4d to 6; Steps 1 to 3 lay the ground.
   stop processing, and the latest request wins. Switching to the current mode
   is a no-op that returns OK.
 - **mapping → localization:**
-  - Build a `FrozenMap` from the session's published clouds: with the pose
+  - Build a `LocalizationMap` from the session's published clouds: with the pose
     graph the latest result's `map_clouds` plus any loaded background; with
     odometry every increment published since start, which the pipeline then
     keeps as shared pointers (no copy, no change to the results).
@@ -328,7 +328,7 @@ States: `Initializing`, `Tracking`, `Lost`, `WaitingForPose`.
     distance from 1 g, above a threshold over contiguous samples.
   - When the window is full: compose the prior from the hint and the window's
     mean specific force (fact 3), align coarse to fine against the
-    `FrozenMap` over the hint's window, then gate.
+    `LocalizationMap` over the hint's window, then gate.
   - **Accepted:** `Slam::resetTo(T)`.
     - It sets position and rotation and zero velocity.
     - It keeps the biases: zero at start, the last good ones after a
@@ -600,7 +600,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       file of the pose-graph run is byte-identical.
 - [x] **Step 2, the frozen map** (reversible since 2026-12-13; done
   2026-12-13, result at the end of the step).
-  - A `FrozenMap`, built in the core from a list of clouds (the PLY's points
+  - A `LocalizationMap`, built in the core from a list of clouds (the PLY's points
     at start, or the session's published clouds at a switch):
     - the fine `VoxelHashMap` (the config's resolution, points per voxel and
       search radius), filled in list and then point order;
@@ -636,7 +636,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       `memoryStatistics()` (voxels, pool capacity in bytes, hash table as an
       estimate: bucket count x (key + value + 4 bytes)). `IMap::contentVersion()`
       defaults to `nullopt`, documented for Step 7 (key = map pointer +
-      version). `FrozenMap` (`maps` library, `FrozenMapParameters`):
+      version). `LocalizationMap` (`maps` library, `LocalizationMapParameters`):
       `forStartup()` publishes chunks of at most 65536 points and `forSwitch()`
       publishes nothing; both release their references to the input as each
       cloud goes into the map; `releaseForMapping()` returns the unfrozen map
@@ -658,7 +658,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       (`map.max_range` only prunes the registration map); `frame` is `map` also
       for a localization start (the loaded map's frame); the warnings do not
       compare `points_per_second` or the strategy; an unknown format version
-      gives one line saying nothing was checked. `FrozenMap` does not filter
+      gives one line saying nothing was checked. `LocalizationMap` does not filter
       non-finite points (it equals `addScan`, which does not either): the PLY
       loader of Step 4d should.
     - Checked: 36 new tests (`ctest --preset gcc` 526 tests, 25 s;
@@ -795,8 +795,8 @@ Each step is one engineer task with its tests, reviewed before the next.
   - Result (2026-12-13, dev container, aarch64, GCC 16, 11 hardware threads):
     - **Built as briefed.**
       - `VoxelHashMap::isOccupied(point)`: one hash lookup.
-      - `FrozenMapParameters::coarse` (`CoarseMapParameters`: voxel, points per
-        voxel, radius): `FrozenMap` fills a second frozen `VoxelHashMap` in the
+      - `LocalizationMapParameters::coarse` (`CoarseMapParameters`: voxel, points per
+        voxel, radius): `LocalizationMap` fills a second frozen `VoxelHashMap` in the
         same pass as the fine one (each input cloud goes into both before it is
         released), read through `coarseMap()` (throws when there is none or
         after `releaseForMapping()`, which drops it), with `coarse_points`,
@@ -852,7 +852,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       `ctest --preset gcc-integration` 3 suites, 49.0 s: `SlamIntegration`
       7.2 s, `SlamIntegrationNeighborhood` 35.1 s,
       `SlamIntegrationRotationOnlyDeskew` 6.7 s). 33 are in
-      `test_initial_aligner.cc`, 8 are `FrozenMapCoarse.*`, 3
+      `test_initial_aligner.cc`, 8 are `LocalizationMapCoarse.*`, 3
       `VoxelHashMapOccupancy.*` and 6 are in `test_json_config`. The aligner
       tests use synthetic rooms (random samples of planes, a map from one
       sampling and a window from another, noise-free), with a fine map of
@@ -901,7 +901,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       `register_scans` give identical lines (poses, `registration:`, `map:`,
       `loops:`, `pose_graph:` and the `register_scans` lines), timings aside.
       ASan and UBSan (GCC 16, `-O1`, Debug, the recipe of AGENTS.md):
-      `test_initial_aligner` (32 tests, 524 s), `test_frozen_map` and
+      `test_initial_aligner` (32 tests, 524 s), `test_localization_map` and
       `test_voxel_hash` pass with no report (run on the first version of the
       aligner tests, before the speed-up and the radius-1 maps; the aligner
       code did not change).

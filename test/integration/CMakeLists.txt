@@ -25,6 +25,21 @@ target_link_libraries(test_slam_integration
 target_compile_definitions(test_slam_integration
   PRIVATE MSLAM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
+# Localization: the recording localized in its own map, perturbed hints, the
+# runtime switch and the cross-session pairs (todo.md, Step 4e). A separate
+# executable with the live-loop helpers of ReplayHarness.hh.
+if(MSLAM_INTEGRATION_TESTS)
+  add_executable(test_slam_localization
+    test_slam_localization.cc)
+else()
+  add_executable(test_slam_localization EXCLUDE_FROM_ALL
+    test_slam_localization.cc)
+endif()
+target_link_libraries(test_slam_localization
+  slam slam_io maps mslam::config scan_recorder GTest::gtest_main)
+target_compile_definitions(test_slam_localization
+  PRIVATE MSLAM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
 # One CTest entry per suite: the tests of a suite share its replays
 # (SetUpTestSuite), which one process per test would repeat. The neighborhood
 # suite replays a long outdoor recording (about 40 s) and gets its own entry, so
@@ -39,13 +54,24 @@ if(MSLAM_INTEGRATION_TESTS)
   # translates.
   add_test(NAME SlamIntegrationRotationOnlyDeskew COMMAND test_slam_integration
     --gtest_filter=SlamIntegrationRotationOnlyDeskew.*)
+  # Localization (each suite shares its replays, about 10 to 15 s):
+  # a recording in its own map, the runtime switch, and the `full-house` map
+  # with the other recordings of that house.
+  add_test(NAME SlamLocalization COMMAND test_slam_localization
+    --gtest_filter=SlamLocalization.*)
+  add_test(NAME SlamLocalizationSwitch COMMAND test_slam_localization
+    --gtest_filter=SlamLocalizationSwitch.*)
+  add_test(NAME SlamLocalizationCrossSession COMMAND test_slam_localization
+    --gtest_filter=SlamLocalizationCrossSession.*)
   set_tests_properties(SlamIntegration SlamIntegrationNeighborhood
-    SlamIntegrationRotationOnlyDeskew PROPERTIES LABELS integration)
+    SlamIntegrationRotationOnlyDeskew SlamLocalization SlamLocalizationSwitch
+    SlamLocalizationCrossSession PROPERTIES LABELS integration)
 endif()
 
 # Build and run directly, without going through CTest.
 add_custom_target(integration-test
   COMMAND $<TARGET_FILE:test_slam_integration>
-  DEPENDS test_slam_integration
+  COMMAND $<TARGET_FILE:test_slam_localization>
+  DEPENDS test_slam_integration test_slam_localization
   USES_TERMINAL
   COMMENT "Running mslam integration tests")

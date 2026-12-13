@@ -1435,46 +1435,142 @@ Each step is one engineer task with its tests, reviewed before the next.
       71.5 %, RMS 65.8 mm, information 0.217 / 0.859); with the preprocessed
       window the information thresholds still pass for both accepted pairs
       (0.14 and 1.2 against 0.03 and 0.1).
-- [ ] **Step 4e, test harness and integration suite.**
-  - Open items from the Step 4d part 1 result (2026-12-13):
-    - **Self-localization deviation.** `living_room_garden` in its own
-      pose-graph map deviates from the mapping run's rows by up to 61.6 mm /
-      11.8 mrad (pose-graph rows) and 42.7 mm / 13.9 mrad (odometry rows),
-      median 4.0 mm, p99 28.6 mm: far above the 9.9 mm seam bound planned
-      below. The cause is not known: where in the recording it happens (the
-      largest rows are about 729 and 742), at what speed, and with what fit.
-      Look before asserting a bound.
-    - **`full-house-fast` in the `full-house` map** (default hint, real
-      window): accepted at scan 10, matched fraction below 50 % from CSV row
-      986, Lost from about scan 1205, never recovers, `WaitingForPose` after
-      the timeout. `map.search_radius` 3 gives the same result.
-  - `CountingOutput` counts transformed scans: one per processed scan in every
-    strategy, so odometry and the pose graph keep working.
-  - Suite `SlamLocalization` (one CTest entry): map `living_room_garden` with
-    `mslam_pose_graph.jsonc` inside the test (no binary map checked in),
-    freeze it, and localize the same recording from the identity.
-  - It checks the plumbing, not accuracy, because the init window is the
-    map's own keyframe 0. It checks:
-    - no Lost scan;
-    - the per-scan deviation from the mapping run's rows stays below the
-      mapping trajectory's own seams (max 9.9 mm and 11.0 mrad);
-    - `contentVersion()` unchanged;
-    - 1 and 4 threads equal bit for bit, and the live loop equal to the
-      synchronous replay.
-  - A hint perturbed inside the basin converges to within [to measure] mm of
-    the unperturbed run. A hint far outside ends in `WaitingForPose`.
-  - Cross-session pairs from Step 0b, if any exist (for example the
-    `full-house` map with `full-house-fast` localized).
-  - The runtime switch on `living_room_garden`, with odometry and with the
-    pose graph: mapping → localization → mapping with `--switch`; no pose jump
-    at either switch, `contentVersion()` constant while localizing, the map
-    after the switch back contains the frozen one, 1 and 4 threads and the
-    live loop equal to the synchronous replay bit for bit.
+- [x] **Step 4e, test harness and integration suite.** (done 2026-12-13)
+  - **Phase 1, the two open items of the Step 4d part 1 result, diagnosed
+    before any bound was written** (dev container, aarch64, GCC 16;
+    `test/bench_coverage.cc` is new and kept, see the readme):
+    - **Self-localization deviation: not a localization defect.**
+      `living_room_garden` in its own pose-graph map deviates from the
+      pose-graph mapping rows by median 4.1 mm / 1.17 mrad, p99 28.6 mm / 8.3
+      mrad, max 61.6 mm (row 729, 61.5 mm of it in z) / 11.8 mrad (row 742).
+      - The mapping runs do not agree either: odometry rows against
+        pose-graph rows differ by median 2.5 mm, p99 27.7 mm, max 28.6 mm /
+        17.2 mrad (row 703 / 746). The deviation sits where they disagree:
+        Spearman 0.70 of the per-scan deviation with the odometry-against-pose-
+        graph one (0.64 with the scan's fit RMS; speed 0.30, angular rate
+        0.24, the first-round correction -0.06). By blocks of 100 rows the
+        median deviation is 1 to 6 mm everywhere except rows 600 to 800 (8.0
+        and 13.7 mm), where the two mapping runs differ by a median 18 mm
+        (against 0.3 to 4.5 mm elsewhere); the fit is the noisiest of the
+        recording over rows 500 to 800 (21 to 23 mm RMS; 8 to 15 mm
+        elsewhere).
+      - The fit: localization's final RMS is 0.7 mm above the mapping front
+        end's at the median (11.9 against 11.1 mm), and 5 mm above it at the
+        worst rows (21.4 against 16.1 mm at row 729); matched fraction 0.995
+        to 1.0. As a point-to-point check of the two poses against the frozen
+        map (`bench_coverage`, RMS of the nearest distances within 0.1 m, a
+        level dominated by the map's point spacing, so only the difference
+        means anything): localization's pose and the pose-graph row differ by
+        -0.01 mm on average over the run and by -0.12 mm in rows 700 to 760,
+        where the localization pose is the nearer to the map in 62 % of the
+        rows. Both trajectories fit the frozen map equally.
+      - Localizing in the odometry run's own map deviates from the odometry
+        rows by median 1.7 mm, p99 14.7 mm, max 34.1 mm (row 747); the two
+        localizations (in the odometry map and in the pose-graph map) differ
+        from each other by up to 36.3 mm at row 729. So this stretch is loosely
+        constrained, in z above all, and the frozen map picks one of several
+        trajectories that fit it equally well.
+      - A hint 0.3 m / 10 degrees off and one 2 m off converge to the
+        unperturbed trajectory to 3e-5 mm and 4e-6 mrad: the result is a
+        stable optimum, not noise.
+      - **Bound.** The 9.9 mm seam bound was the wrong yardstick: the seams
+        are the mapping trajectory's own steps, not the uncertainty of the
+        trajectory. The suite asserts the deviation from the pose-graph rows
+        from row 10 on: median 8 mm and 3 mrad, p99 40 mm and 12 mrad, max 80
+        mm and 16 mrad (1.3 to 2.6 times the measured figures, about the size of
+        the two mapping runs' own disagreement, 28.6 mm / 17.2 mrad). It
+        catches a frame, stamp or map mix-up (centimetres to metres), not
+        millimetres of accuracy; accuracy against truth is Step 8.
+    - **`full-house-fast` in the `full-house` map: the sensor leaves the mapped
+      area (design A's known limit); the tracking does not fail inside the
+      map.** `bench_coverage` with the fast recording's own mapping trajectory
+      moved into the map's frame by the accepted start pose, 0.3 m gate: the
+      covered fraction of a scan is 1.00 up to scan 920, 0.82 at 940, 0.70 at
+      960, 0.30 at 1020 (median nearest distance 203 mm against 30 to 40 mm
+      inside), 0.11 at 1060, 0.46, 0.78 and 0.50 at 1080, 1100 and 1120, and 0.95 to
+      1.00 from scan 1140 on. The localization's matched fraction goes the same way
+      (0.87 at 940, 0.46 at 1000, 0.26 at 1020, 0.16 at 1060, below 0.5 from
+      scan 996), and at scan 1000 the covered fraction at the localization's own
+      pose is 0.66 against 0.69 at the moved mapping pose. So the first
+      collapse of the fit is the end of the map (about 190 scans, 9 s, rooms
+      the `full-house` session did not walk), not a tracking failure at speed
+      (0.2 to 1.3 m/s, up to 3.3 rad/s there, and tracking was fine at up to
+      4.6 rad/s earlier, scan 500). Part 1's note was wrong in one number: the Localizer is
+      Lost at scan 1001 (5 bad scans, matched 46.2 %, RMS 38 mm), not 1205;
+      1209 is where it starts waiting for a pose (10 s Lost, 209 Lost scans).
+      - What it shows about the policy: while Lost the estimator keeps
+        registering against a map the sensor is outside of, and the pose
+        diverges (0.2 m at scan 1000, 2.3 m at 1075, 14 m at 1150), so when
+        the sensor is back in the map (scan 1140) the Lost pose is nowhere near
+        it and `recover_*` can never be met. Recovery is a pose from outside
+        (Step 5 `setPose`) or a new alignment from the last good pose; neither
+        is in this version. Not changed here; the suite pins the outcome.
+    - Tool: `test/bench_coverage.cc` (kept: a `bench_*` target, documented in
+      the readme), driven with a TUM file moved by a few lines of numpy in
+      scratch (not kept).
+  - **Result.**
+    - `CountingOutput` (now in `test/integration/ReplayHarness.hh`, with the
+      playback source and the live loop, shared by both integration
+      executables) counts transformed scans, one per processed scan in every
+      strategy and mode. `SlamIntegration`, `SlamIntegrationNeighborhood` and
+      `SlamIntegrationRotationOnlyDeskew` pass unchanged.
+    - New executable `test_slam_localization`, three suites, one CTest entry
+      each (label `integration`, in `gcc-integration`; each skips when a
+      recording is missing). The map is built in the test: a synchronous
+      `mslam_pose_graph.jsonc` replay whose published map (every increment since
+      the last clear, as `--save-map` writes it) is kept as clouds in memory and
+      given to `LocalizationMap::forStartup`; no PLY.
+      - `SlamLocalization` (8.2 s, 8 tests): `living_room_garden` localized in
+        its own map from the identity; no Lost scan, accepted at scan 10 and
+        confirmed at 11, a row per scan; the deviation bounds above; the map
+        never written (content version at the end equal to the start, one
+        chunk publication and nothing after it, no clear or reset); one
+        transformed scan per scan in every run; 1 and 4 threads and the live
+        loop bit for bit (every row and the final pose); a hint 0.3 m / 10
+        degrees off accepted at scan 10 and within 1e-5 m / 1e-5 rad of the
+        unperturbed rows (measured 3e-5 mm); a hint 2 m / 90 degrees off ends
+        `WaitingForPose` after 3 windows, no acceptance, no row.
+      - `SlamLocalizationSwitch` (9.5 s, 8 tests): `800=localization,
+        1000=mapping` with odometry and with the pose graph, at 1 and 4 threads,
+        compared with the unswitched runs: both switches succeed, three mode
+        segments, the output hears each, no map reset; the switch to mapping
+        and, with odometry, to localization move the published pose by less
+        than 1e-9; with the pose graph the jump at the switch to localization
+        (2.70 mm / 3.07 mrad here) equals what a `finish()` right before the
+        switch moves, and the switch adds nothing to it (a second run with
+        `finish()` called by the test, stopped at scan 810); the frozen map's
+        content version is constant between the switches and its point count at
+        the switch back equals the one it was built with; after the switch back
+        every frozen point is in the unfrozen map; no step above twice the
+        median step at the switches; the end 0.2 mm (odometry) and 1.6 mm (pose
+        graph) from the unswitched run; the odometry rows before the switch are
+        the unswitched run's exactly; 1 and 4 threads bit for bit.
+      - `SlamLocalizationCrossSession` (7.8 s, 2 tests): the `full-house` map
+        (pose graph, 117264 points) with `living-room-v2` (accepted at scan 10,
+        1465 tracked, no Lost scan, ends Tracking) and `full-house-fast` (accepted
+        at scan 10, first Lost scan 1001, one Lost run of 209 scans, ends
+        `WaitingForPose`, never Tracking after the first Lost scan, the map
+        untouched).
+    - The live loop with switches needs Step 5's `requestSetMode` (the
+      switch is applied between scans by the loop thread), so it is added to
+      Step 5's bullet below.
+    - `ctest --preset gcc` 726 of 726 (37 s); `ctest --preset gcc-integration`
+      6 of 6 (SlamIntegration 7.3 s, Neighborhood 34.4 s, RotationOnlyDeskew 6.7
+      s, SlamLocalization 8.2 s, SlamLocalizationSwitch 9.5 s,
+      SlamLocalizationCrossSession 7.8 s). The odometry and pose-graph `bench_slam`
+      TUM and CSV and `register_scans` equal `build/baseline/` byte for byte.
+    - Left open: the Lost policy above (a Lost pose that diverges and cannot
+      recover); the accuracy against truth (Step 8); the live loop with
+      switches (Step 5).
 - [ ] **Step 5, control and status (C++).**
   - `ISlamControl::requestSetPose`: latest wins, applied between scans, no
     stop.
   - `ISlamControl::requestSetMode` (2026-12-13): the same rules, with the
     refusals of "Switching modes at runtime".
+  - The live loop with a runtime switch (`SlamRunner` with
+    `RecordingSensorDriver`, `requestSetMode` at a chosen scan) equal to the
+    synchronous `--switch` replay bit for bit: the test that Step 4e could not
+    write without the request.
   - The proto changes:
     - `SetPose`;
     - `rpc SetMode(SetModeRequest) returns (SetModeReply)` (the `SlamMode`

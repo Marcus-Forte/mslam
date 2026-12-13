@@ -876,6 +876,31 @@ integration config with `strategy` and a synchronous `pose_graph` block; with
 build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc test/data/living_room_garden.pbscan 1
 ```
 
+### `bench_coverage`: how much of each scan lies on a map
+
+`bench_coverage` (a diagnostic, not registered with CTest, built by default:
+`--target bench_coverage`) places every scan of a recording at its pose in a
+trajectory, deskewed as `dense_cloud` does, and looks each point up in a map.
+It answers "is the sensor still inside the mapped area at this scan", which a
+localization's matched fraction cannot (it also drops when the tracking fails).
+
+```bash
+build/gcc/test/bench_coverage -c test/integration/mslam_pose_graph.jsonc \
+  -t run.tum -m map.ply [--gate 0.3] [--search-radius n] recording.pbscan > cov.csv
+```
+
+`-t` is a TUM file or the CSV of `bench_slam --trajectory` (as for
+`dense_cloud`), `-m` a PLY map (built with `map.*` of the config, the search
+radius raised to `ceil(gate / resolution)` so that the gate is reached). One CSV
+row per scan: `scan,points,within_gate,within_0.1,median_mm,rms_0.1_mm`: the
+fraction of the points whose nearest map point is within the gate and within
+0.1 m, the median nearest distance, and the RMS of those within 0.1 m (compare
+two trajectories of the same scans with it, not its level). To ask whether
+another session leaves a map, move that session's own mapping trajectory into
+the map's frame (the accepted pose of a localization run is the start) and run
+it on the moved TUM file. Used for the `full-house-fast` in `full-house` case of
+todo.md, Step 4e.
+
 ### `bench_align`: the localization start's initial alignment
 
 `bench_align` runs the `InitialAligner` offline (not registered with CTest,

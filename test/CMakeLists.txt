@@ -159,6 +159,11 @@ target_link_libraries(bench_slam slam slam_io slam_loader maps mslam::config sca
 add_executable(bench_align bench_align.cc)
 target_link_libraries(bench_align slam slam_io maps mslam::config scan_recorder)
 
+# How much of each scan lies on a map, for a trajectory (a diagnostic of the
+# localization work, not registered with CTest, built by default).
+add_executable(bench_coverage bench_coverage.cc)
+target_link_libraries(bench_coverage slam slam_io slam_dense maps mslam::config scan_recorder)
+
 add_executable(test_initial_aligner
 test_initial_aligner.cc)
 target_link_libraries(test_initial_aligner slam maps GTest::gtest_main)

@@ -4,7 +4,15 @@
 #include "mslam/slam/registration/IRegistration.hh"
 #include "mslam/slam/registration/IcpWorkspace.hh"
 
+#include "moptim/LossFunction.hh"
+
+#include <memory>
+
 namespace mslam {
+
+/// A robust loss on the point-to-plane residuals (metres). None is the plain
+/// least squares every registration used before the option existed.
+enum class RobustLossKind { None, Huber, Cauchy };
 
 /// Point-to-plane ICP: minimizes the distance of each scan point to the plane
 /// through its map correspondence (normal from a KNN neighbourhood), with an
@@ -24,6 +32,13 @@ public:
 
   SlamState Align(const SlamState &state, const IMap &map,
                   const PointCloud &scan) override;
+
+  /// Attaches a robust loss to the point-to-plane cost (Huber: quadratic up to
+  /// @p scale_m, linear beyond; Cauchy: scale_m is its scale), for the Align
+  /// calls that follow. RobustLossKind::None (the default) attaches nothing and
+  /// the cost is the one of a registration without this option, bit for bit.
+  /// \throws std::invalid_argument for a scale that is not finite and > 0.
+  void setRobustLoss(RobustLossKind kind, double scale_m);
 
   /// The pose change the first round of the last Align() applied (invalid if
   /// that round found no correspondences).
@@ -52,6 +67,7 @@ private:
       std::make_shared<SE3Manifold>();
   FirstRoundIncrement first_round_;
   RegistrationFit fit_;
+  std::shared_ptr<moptim::LossFunction<double>> loss_; ///< null: none
 };
 
 } // namespace mslam

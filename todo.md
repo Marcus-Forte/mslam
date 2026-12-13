@@ -1086,7 +1086,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       `bench_align` a1: `-0.000421344 -0.000096776 0.000340721 0.000020044
       0.000076582 -0.000011740`. Not run: the integration suites (nothing in
       them uses the new code), sanitizers.
-- [ ] **Step 0b, the real basin and gates.**
+- [x] **Step 0b, the real basin and gates** (done 2026-12-13, result below).
   - Measured with the aligner on the cross-session pairs of Step 0a, and in
     the simulator on a second scripted `two_rooms` trajectory that starts
     elsewhere after a still period (also used in Step 8).
@@ -1099,6 +1099,213 @@ Each step is one engineer task with its tests, reviewed before the next.
     off by default. moptim has Huber, Cauchy and Geman-McClure
     (`LossFunction.hh`, used by `ChunkedCost`).
   - The defaults of Step 1 are set from these results.
+  - **Result (2026-12-13).** Dev container, aarch64, GCC 16, 11 hardware
+    threads; `bench_align` grid mode driven by `test/localization_align.py`
+    (raw data in `build/localization_probe/0b/`, git-ignored: one CSV per
+    variant, window and pair).
+    - Pairs (the first 10 scans of one recording against the pose-graph map,
+      `mslam_pose_graph.jsonc`, of another; window = raw points, not
+      preprocessed). Positive: `full-house-fast` and `living-room-v2` in the
+      `full-house` map, `full-house` and `full-house-fast` in the
+      `living-room-v2` map. Self: `living_room_garden` in its own map.
+      Negative (any acceptance is a false accept): `living_room_garden` in
+      both house maps, `full-house` in the `living_room_garden` map.
+      Simulator: `two_rooms_loop` in its own map (self), and
+      `two_rooms_relocalize` (new, `simulator/trajectories/`: starts 2.12 m
+      and 75 deg from the loop's start, still for 2 s, then through both
+      rooms) in that map, with the TRUTH of its start.
+    - There is no ground truth for the real pairs: the reference of a
+      positive pair is the pose accepted from the identity hint with the
+      narrow window, and "correct" means within 2 cm and 0.5 deg of it (self
+      pairs: the identity). The simulator reference is the truth, `1.5 -1.5 0`
+      and heading 75 deg in the loop's map frame; the conversion from the two
+      `--gt-log` files was checked by aligning the loop's own first scans (error
+      0.14 mm) and against `bench_slam --trajectory` (41 rows: 2.6 mm mean,
+      9.5 mm max, 0.03 deg).
+    - Grid: hint error 0 / 0.25 / 0.5 / 1 / 2 m (4 directions, 1 at 0 m) x
+      heading error 0 / 15 / 30 / 60 / 90 / 180 deg = 102 hints per pair and
+      window; window (a) = the defaults (0.5 m, 0.26 rad, one heading), window
+      (b) = 1.5 m and pi (full sweep: 12 headings x 5 positions = 60
+      candidates, 6 coarse refinements). 10 pairs x 102 x 2 windows = 2040
+      runs per variant. The 2 m and 180 deg corners were NOT cut.
+    - Reading the error classes: the narrow window cannot contain a heading
+      error beyond its 15 deg, so those rows measure what the gates do with a
+      wrong answer, not the basin.
+    - **Success rate per hint error** (final defaults, correct / runs, all
+      positive, self and truth pairs pooled; window a at heading error 0 or
+      15 deg / 30 deg / 60 deg and more):
+
+      | hint error | window a, <= 15 deg | a, 30 deg | a, >= 60 deg | window b, all headings |
+      | --- | --- | --- | --- | --- |
+      | 0 m | 14/14 | 2/7 | 0/21 | 42/42 |
+      | 0.25 m | 56/56 | 8/28 | 0/84 | 168/168 |
+      | 0.5 m | 55/56 | 8/28 | 0/84 | 168/168 |
+      | 1 m | 53/56 | 12/28 | 0/84 | 168/168 |
+      | 2 m | 32/56 | 13/28 | 0/84 | 167/168 |
+
+      Window (a) is reliable inside its contract (hints up to 0.5 m and 15
+      deg: 125 of 126 runs, the miss is a self-pair run at 0.5 m and 15 deg),
+      holds to 1 m (53 of 56 at heading 15 deg or less) and loses at 2 m (32 of
+      56); at 30 deg it finds the pose in about a third of the runs by luck of
+      the scene (43 of 119), beyond that never. Window (b) found the correct
+      pose in 713 of 714 runs, 2 m and 180 deg included (the one miss:
+      `living-room-v2` in `full-house`, 2 m, 15 deg, 0.5 m coarse voxels,
+      which is outside the 1.5 m window; it ends `low_matched_fraction`, so
+      the Localizer would try the next window). The pre-0b defaults (coarse
+      0.25 m) found 714 of 714. By class, window (b): positive 407/408, self
+      204/204, simulator truth 102/102.
+    - **Gates** (`localization_align.py gates`; correct = 966 results, wrong
+      = 1074 results with a pose, final variant):
+
+      | figure | correct | wrong |
+      | --- | --- | --- |
+      | RMS | 1.4 to 11.8 mm | 14.0 mm and up (real recordings: 37.8 mm and up) |
+      | matched fraction | 0.9906 to 0.9991 | 0.137 to 0.964 |
+      | matched points | 24300 and up | 3647 to 26470 |
+      | translation information | 0.2255 and up | 0.006 to 0.298 |
+      | rotation information | 1.26 and up | 0.064 to 2.39 |
+      | uniqueness (runner-up / best RMS) | 2.9 to 10.1 (where a runner-up exists) | no wrong result reached the test |
+
+      Neither the RMS nor the matched fraction separates alone with margin:
+      32 wrong results fit at 14 mm RMS (the simulator's half-turned fit of
+      the symmetric `two_rooms`, 89 to 91 % matched, narrow window and a 180
+      deg hint) and 117 wrong results are 95 % or more matched (the place-alike
+      fits of the house maps, 38 mm RMS and up). With both gates, `init_max_rms`
+      0.02 m (1.7 times the largest correct, 1.9 times the smallest real wrong)
+      and `init_min_matched_fraction` 0.95 (0.04 from both the smallest correct
+      and the largest simulator wrong), no wrong result passes. The old values
+      (0.03 m, 0.8) accepted those 31 simulator fits (31 of 2040 runs). The
+      matched count (1000) stays a floor against a tiny window: the correct
+      results have 24300 and up. The information thresholds stay (0.03 /
+      0.1): the smallest correct 0.2255 / 1.26 are 7.5 and 12 times above, the
+      synthetic corridor of Step 4b (0.0036 / 0.49 m^2) 8 times below the
+      translation one; no real degenerate scene exists in the recordings, so
+      they never decided a result. The uniqueness ratio stays 1.5: the correct
+      results that had a runner-up measured 2.9 to 10.1 and no wrong result
+      got to the test, so it is a margin, not an edge. `ambiguous` and
+      `degenerate` never occurred on the grid.
+    - **False-accept rate** at the new defaults over the whole grid: 0 of 2040
+      runs, and 0 of 612 runs of the three negative pairs (495
+      `low_matched_fraction`, 117 `high_rms`). With the old defaults: 31 of
+      2040 (all simulator, narrow window, heading error 180 deg).
+    - **With the pipeline's window** (`bench_align --preprocess`: each scan
+      through the config's voxel filter, `min_intensity` 50, 0.1 m; reduced
+      grid, 200 runs of the ten pairs, final defaults): 106 correct results, 0
+      false accepts, window (b) 70/70. The window is sparser: correct RMS 0.9
+      to 8.5 mm, matched 0.9937 and up, 6981 matches and up, but the smallest
+      information of a correct result is 0.054 / 0.35, only 1.8 times the
+      translation threshold. Step 4d should re-run this grid with its real
+      window and revisit that threshold.
+    - **Fine-map radius** (1 as the configs have it, against 3 =
+      `searchRadiusForGate(0.3, 0.1)`, old gates and coarse 0.25 m, the whole
+      grid): window (b) both 714/714 correct, but radius 3 separates the
+      wrong results better in RMS (smallest wrong 48.7 mm against 37.8 mm on
+      the real pairs, largest correct 12.7 against 11.8 mm; the simulator's
+      half-turned fit: 20.0 mm against 14.0 mm) and in the uniqueness of the
+      correct results (5.5 to 7.5 against 2.9 to 10.1). The narrow window gains
+      (150 against 131 of 408 positive runs correct, because 30 deg hints now
+      work 38 % against 13 %), but the matched fraction gets less selective
+      (smallest correct 0.9989, largest wrong 0.9933, against 0.9906 and
+      0.964). The fine stage costs 2.5 to 6 times more (full-house-fast in
+      full-house, wide window, 1 thread: 303 against 1497 ms with coarse
+      0.25 m), the whole alignment 1.6 times (with coarse 0.5 m: 2 to 3.6
+      times). Recommendation:
+      keep the config radius for the tracking, and give the aligner its own
+      wider fine view, because the gate (0.3 m) is only honoured at radius 3:
+      `LocalizationMap` would hold a third `VoxelHashMap` of the same points
+      for the aligner (fine and fit stages) at `searchRadiusForGate(
+      init_fine_gate, map.resolution)`, built once at startup next to the
+      coarse one (the same kind of copy, one more hash map and its own normal
+      cache), so the tracking registration of 4d keeps the config radius and
+      its behaviour, and nothing needs `setNumAdjacentVoxelSearch` on the
+      frozen map (it throws there). The alternative, a const lookup overload
+      that takes the radius per call, avoids the copy but changes `IMap`.
+      Not implemented here (it is a 4b/4d change); with it the
+      0b gate values should be re-checked, since the margins above are
+      measured at radius 1: at radius 3 the RMS gate has more room and the
+      matched fraction less, and the matched gate would move to about 0.996.
+    - **Search defaults** (window b, reduced grid 0 / 0.5 / 1 m x 0 / 90 / 180
+      deg, 10 pairs, 270 runs per variant unless noted; times are under 5
+      parallel jobs and only for the ranking):
+
+      | variant | correct | wrong accepted | note |
+      | --- | --- | --- | --- |
+      | coarse 0.25 m (old) | 189/189 | 0 | reference |
+      | coarse 0.5 m | 189/189 | 0 | median 848 against 2600 ms here, 2.3 times on the isolated runs |
+      | coarse 0.1 m | 189/189 | 0 | median 13199 ms, 5 times slower |
+      | heading 20 deg | 189/189 | 0 | no gain |
+      | heading 45 deg | 189/189 | 0 | |
+      | position step 0.5 m (400 candidates) | 189/189 | 0 | no gain |
+      | 2 refinements wanted (4 max) | 189/189 | 0 | |
+      | 5 wanted (10 max) | 189/189 | 0 | median 5014 ms, 1.9 times slower |
+
+      All of them use coarse 0.25 m and the old gates, and the times of the
+      variants are not comparable with each other beyond the ranking (the
+      variant runs overlapped with other work, 9 jobs for the first rows and 5
+      for the others).
+
+      A wider grid (0 / 1 / 2 m x 0 / 60 / 180 deg) with coarse 0.5 m: base
+      189/189; heading 60 deg 189/189; heading 45 deg 188/189; heading 90 deg
+      161/189 (28 misses, all at the 60 deg hints, 45 deg from a candidate);
+      2 wanted / 4 max 183/189 (6 misses at 2 m); 1 wanted / 2 max 159/189 with
+      3 false accepts (no runner-up, the half-turned simulator fit at 14 mm /
+      91 %, which the new matched gate stops). Decisions: coarse resolution
+      0.5 m (the one change), heading step 30 deg (60 deg also found all, but
+      45 and 90 deg did not, so 30 deg keeps a factor of two on the basin),
+      position step 1 m, 3 distinct results wanted and 6 refinements.
+    - **Time per alignment** (`bench_align --repeats 3` minima, machine
+      otherwise idle, `full-house-fast` in `full-house` / `living_room_garden`
+      in its own map, 1 thread; 4 threads in parentheses). Narrow window (one
+      candidate): 106 / 90 ms (43 / 40). Wide window (1.5 m, pi, 60 candidates): 790 / 868 ms (369 / 353). The old coarse 0.25 m: narrow
+      159 / 125 ms (60 / 46), wide 2092 / 1665 ms (693 / 591). Radius 3 with
+      coarse 0.5 m: narrow 215 / 220 ms, wide 2089 / 3089 ms (4 threads 695 /
+      1064). Mostly the coarse stage on the wide window: 459 / 449 ms of the
+      790 / 868. The Pi 5 is not measured (the cores are slower, expect 2 to 3
+      times); the target of 1 s is met on the dev container at 1 thread.
+    - **Lost and recover gates** (provisional, "revisit in 4e"): the per-scan
+      fit of the mapping runs (`bench_slam --trajectory`, `mslam.jsonc`, final
+      RMS / matched fraction) was, p50 / p99 / max RMS and min matched:
+      `full-house-fast` 11.9 / 22.6 / 32.8 mm, 0.786; `full-house` 10.0 / 16.3
+      / 24.2 mm, 0.754; `living-room-v2` 10.0 / 15.2 / 24.1 mm, 0.931;
+      `living_room_garden` 11.1 / 25.0 / 28.0 mm, 0.943; `outside` 17.9 / 28.7
+      / 32.6 mm, 0.867. The Lost values (0.08 m, 0.5) sit 2.4 and 1.5 times from
+      the worst tracked scan, and the recover values (0.05 m, 0.7) just above
+      it, so the values are kept. They measure tracking against the run's own
+      map; a real loss and a changed scene are not measured and need Step 4e.
+    - **Robust loss** (time-boxed; code in `PointToPlaneRegistration`,
+      `setRobustLoss(RobustLossKind, scale)`, `None` default, bit-identical to
+      before when not set: test `NoRobustLossIsBitIdenticalToNeverSettingOne`;
+      used by the aligner through `InitialAlignerParameters::loss_kind` and
+      `bench_align --loss huber|cauchy --loss-scale m`, not a config key).
+      Window b, 0 / 1 m x 0 / 90 / 180 deg, eight pairs, 120 runs per variant.
+      No loss: 75/75 correct positives, correct RMS 10.8 mm median. Huber 0.05
+      m, Cauchy 0.05 m and Cauchy 0.02 m: 75/75, the correct results move by
+      0.1 mm RMS and at most 0.7 mm in pose, so on these pairs (same house,
+      other session, hardly any changed surface) the loss neither helps nor
+      hurts the accepted pose. It lowers the wrong results (smallest RMS 38.9
+      to 27.0 mm), i.e. it narrows the gap the RMS gate lives on from 3.3 to 2.3
+      times, and their matched fraction. Decision: off, and not worth a key.
+      What would show a benefit is a pair with a changed scene (moved
+      furniture, a door), which the recordings do not have; the simulator could
+      make one with an edited scene (move an obstacle between the map and the
+      relocalization run) and the same grid, then the loss would be judged by
+      the correct-result RMS and the margin to the wrong ones.
+    - Defaults changed in `LocalizationParameters` (`IConfig.hh`):
+      `init_min_matched_fraction` 0.8 -> 0.95, `init_max_rms` 0.03 -> 0.02,
+      `init_coarse_resolution` 0.25 -> 0.5 (readme key table updated, and
+      the tests that pinned them). Unchanged and now documented as measured:
+      the sigmas, the counts, the steps, the gates of the fine stage, the
+      information thresholds, the uniqueness ratio, the Lost and recover gates
+      (provisional).
+    - Caveats: no ground truth on the real pairs (the reference is the
+      aligner's own accepted pose, so a shared systematic error would not
+      show); the first 10 scans of a recording are still and level, which is
+      the start the Localizer will wait for, but a recording that starts moving
+      is not covered; the maps are the pose-graph maps of the same recordings
+      the gates were measured on (the recordings of one house, two sessions
+      each at most); the simulator is noise-free; the grid hints are
+      deterministic offsets, not a distribution; times are for the dev
+      container and one thread count per column.
 - [ ] **Step 4d, pipeline integration.**
   - The early dispatch, and the map published at construction.
   - The output contract above: one transformed scan per processed scan.

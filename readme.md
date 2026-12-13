@@ -124,8 +124,9 @@ design, not what runs today.
 
 The optional top-level `localization` block is parsed and validated in every
 mode (unknown keys are rejected, so a typo is found before a switch needs the
-block). The values are placeholders until the gates are measured (todo.md, Step
-0b). Validation (`validateLocalization`, also run after the command-line
+block). The defaults of the initial alignment come from the Step 0b measurements
+(todo.md, "Step 0b result"); the Lost and recovery values are provisional until
+Step 4e. Validation (`validateLocalization`, also run after the command-line
 overrides): every value finite, the sigmas >= 0, the counts >= 1, the
 fractions in [0, 1], the RMS gates, the stillness thresholds and the timeout >
 0, and the recover gates at least as strict as the lost ones. A localization
@@ -156,9 +157,9 @@ heading).
 | `initial_pose` | `[0, 0, 0, 0]` | where the sensor starts in the map frame: `[x, y, z, heading]` (m, rad; exactly 4 numbers) |
 | `initial_position_sigma` / `initial_heading_sigma` | 0.5 m / 0.26 rad | the hint's search window |
 | `init_scans` / `init_attempts` | 10 / 3 | scans in the still window; windows tried before waiting for a pose |
-| `init_min_matches` / `init_min_matched_fraction` / `init_max_rms` | 1000 / 0.8 / 0.03 m | gates of the initial alignment |
+| `init_min_matches` / `init_min_matched_fraction` / `init_max_rms` | 1000 / 0.95 / 0.02 m | gates of the initial alignment |
 | `still_max_gyro` / `still_max_accel_deviation` / `still_motion_samples` | 0.05 rad/s / 0.5 m/s^2 / 5 | the sensor is still while the gyro norm and the distance of the scaled specific force's norm from g stay below the thresholds; this many contiguous samples above one count as motion |
-| `init_coarse_resolution` / `init_coarse_max_points_per_voxel` | 0.25 m / 8 | the coarse map of the initial alignment: a second voxel map of the same points (first N per voxel in file order) |
+| `init_coarse_resolution` / `init_coarse_max_points_per_voxel` | 0.5 m / 8 | the coarse map of the initial alignment: a second voxel map of the same points (first N per voxel in file order) |
 | `init_coarse_gate` | 1.0 m | coarse ICP gate; the coarse map's search radius is `ceil(gate / resolution)` voxels, clamped to 1..8 (a warning when clamped) |
 | `init_coarse_voxel` / `init_fine_voxel` | 0.1 m / 0.05 m | thinning of the init window (VoxelGrid centroids) for the scoring and the coarse stage, and for the fine stage (fine <= coarse) |
 | `init_fine_gate` | 0.3 m | fine ICP gate and fit gate (the fine map keeps its own `map.search_radius`) |
@@ -868,6 +869,20 @@ their eigenvalues, and the times. `--truth x,y,z,heading` adds the error of the
 result and the rank of the nearest candidate in the score order. With
 `--repeats n` it prints the minimum times and exits 1 if a repeat's result
 differs from the first in anything but the times.
+
+Measurement options (Step 0b; `test/localization_align.py` drives them):
+`--set init_<key>=<value>` (repeatable) overrides one numeric `init_*` key of
+the config; `--fine-radius n` sets the fine map's search radius (0 to 8) in
+place of `map.search_radius`; `--preprocess` hands the aligner the window as
+the pipeline will (each scan through the config's voxel filter: range,
+`voxel_size`, `min_intensity`) instead of the raw points; `--loss
+huber|cauchy --loss-scale m` puts a robust loss on both ICP stages (an
+experiment, off by default; not a config key); `--grid --label name
+[--reference x,y,z,rx,ry,rz] [--center x,y,z,heading] [--grid-positions ...]
+[--grid-directions ...] [--grid-headings ...]` aligns from every hint of a
+grid (position error in m, its direction and the heading error in degrees,
+around the center) and prints one `GRID,...` CSV line per hint with the
+outcome, the error against the reference and the fit figures.
 
 ## Sensor link status (`GetStatus`)
 

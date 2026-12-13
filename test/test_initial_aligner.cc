@@ -368,7 +368,7 @@ TEST(InitialAlignerParametersTest, FollowTheLocalizationBlock) {
   LocalizationParameters loc;
   EXPECT_EQ(InitialAlignerParameters::fromLocalization(loc).coarse_gate,
             loc.init_coarse_gate);
-  loc.init_coarse_resolution = 0.5;
+  loc.init_coarse_resolution = 0.4;
   loc.init_coarse_max_points_per_voxel = 4;
   loc.init_coarse_gate = 2.0;
   loc.init_coarse_voxel = 0.2;
@@ -390,7 +390,7 @@ TEST(InitialAlignerParametersTest, FollowTheLocalizationBlock) {
   loc.init_min_translation_information = 0.11;
   loc.init_min_rotation_information = 0.22;
   const auto p = InitialAlignerParameters::fromLocalization(loc);
-  EXPECT_EQ(p.coarse_resolution, 0.5);
+  EXPECT_EQ(p.coarse_resolution, 0.4);
   EXPECT_EQ(p.coarse_max_points_per_voxel, 4U);
   EXPECT_EQ(p.coarse_gate, 2.0);
   EXPECT_EQ(p.coarse_voxel, 0.2);
@@ -413,9 +413,9 @@ TEST(InitialAlignerParametersTest, FollowTheLocalizationBlock) {
   EXPECT_EQ(p.min_rotation_information, 0.22);
 
   const auto coarse = coarseMapParameters(p, *silentLogger());
-  EXPECT_EQ(coarse.voxel_size, 0.5F);
+  EXPECT_EQ(coarse.voxel_size, 0.4F);
   EXPECT_EQ(coarse.max_points_per_voxel, 4U);
-  EXPECT_EQ(coarse.search_radius, 4); // 2.0 / 0.5
+  EXPECT_EQ(coarse.search_radius, 5); // 2.0 / 0.4
 }
 
 // --- the basin ---------------------------------------------------------------

@@ -236,9 +236,12 @@ struct InitialPose {
  * @brief Localization against a frozen map (`slam.mode` localization; the
  * block is parsed and validated in every mode).
  *
- * The defaults are placeholders: the real basin and gates are measured in
- * Step 0b of the plan (todo.md). The sigmas follow the Step 0a probe, where a
- * prior up to 0.5 m and 15 deg always converged.
+ * The defaults were set from the Step 0b measurements (todo.md, "Step 0b
+ * result"): cross-session pairs of the recordings in test/data and the
+ * simulator, a grid of hint errors, no ground truth for the real pairs. The
+ * sigmas follow the Step 0a probe, where a prior up to 0.5 m and 15 deg always
+ * converged. Marked (0b) below: set by that step; "provisional": a first value
+ * to revisit in Step 4e, when the Localizer runs on the live pipeline.
  */
 struct LocalizationParameters {
   /// PLY file of the map, in the frame of the mapping session that made it.
@@ -253,16 +256,23 @@ struct LocalizationParameters {
   // --- Initial alignment ---
   unsigned int init_scans = 10;   // scans in the (still) window
   unsigned int init_attempts = 3; // windows tried before waiting for a pose
+  // Gates of the best result (0b). Every correct result of the grid (1.4 to
+  // 11.8 mm RMS, 99.1 to 99.9 % matched, at least 24300 matches) and every
+  // wrong one (37.8 mm and more on the recordings; on the simulator's
+  // symmetric rooms a half-turned fit at 14 mm and 91 % matched) are on
+  // opposite sides of 20 mm and 95 %. init_min_matches is a floor against a
+  // tiny window, not a discriminator.
   unsigned int init_min_matches = 1000;
-  double init_min_matched_fraction = 0.8; // [0, 1]
-  double init_max_rms = 0.03;             // m
+  double init_min_matched_fraction = 0.95; // [0, 1] (0b)
+  double init_max_rms = 0.02;              // m (0b)
 
-  // --- Initial alignment search (InitialAligner). Defaults marked (0a) are
-  // the settings of the Step 0a probe; the others are placeholders until Step
-  // 0b measures them (todo.md). ---
+  // --- Initial alignment search (InitialAligner). (0a): the settings of the
+  // Step 0a probe; (0b): confirmed or changed by Step 0b. ---
   // The coarse map: a second voxel map of the frozen map's points, at this
-  // voxel size with this many points per voxel (first N in file order).
-  double init_coarse_resolution = 0.25;              // m (0a)
+  // voxel size with this many points per voxel (first N in file order). 0.5 m
+  // found the same poses as 0.25 m on the whole grid, 2.3 times faster; 0.1 m
+  // was 5 times slower and no better (0b).
+  double init_coarse_resolution = 0.5;               // m (0b)
   unsigned int init_coarse_max_points_per_voxel = 8; // (0a)
   // Coarse ICP gate; the coarse map's search radius is
   // ceil(gate / resolution) voxels, clamped to 1..8.
@@ -276,20 +286,32 @@ struct LocalizationParameters {
   unsigned int init_optimizer_iterations = 5; // per round (0a)
   // Candidate grid: headings from initial_heading_sigma, positions from
   // initial_position_sigma.
-  double init_heading_step = 0.5236; // rad, 30 deg (0a: basin about +-15 deg)
-  double init_position_step = 1.0;   // m (0a: the basin holds at 1 m)
-  unsigned int init_max_candidates = 100;  // more: the search is refused
+  // (0b) 30 deg. With 0.5 m coarse voxels a 60 deg step lost no run of 189 on
+  // the wide window, 45 deg lost 1 (a hint 60 deg off, between its candidates),
+  // 90 deg lost 28: the margin of 30 deg is kept. 0.5 m steps found nothing
+  // more than 1 m.
+  double init_heading_step = 0.5236;      // rad, 30 deg
+  double init_position_step = 1.0;        // m
+  unsigned int init_max_candidates = 100; // more: the search is refused
+  // (0b) 3 distinct coarse results: with 2 the correct one was missed in 6 of
+  // 189 runs (2 m hints), with 1 there is no runner-up for the uniqueness test
+  // and the half-turned fit above was accepted by the gates of that day.
   unsigned int init_refine_candidates = 3; // distinct coarse results wanted
   unsigned int init_max_refinements = 6;   // coarse ICPs at most
   // Two results are distinct beyond this distance or this rotation angle.
   double init_separation_distance = 0.25; // m
   double init_separation_angle = 0.1745;  // rad, 10 deg
-  // The runner-up's RMS must exceed this times the best RMS.
+  // The runner-up's RMS must exceed this times the best RMS. The correct
+  // results that had a runner-up measured 2.9 to 10.1 times (0b); no wrong
+  // result ever reached this test (the RMS or matched gates stopped it), so
+  // 1.5 is a margin, not a measured edge.
   double init_uniqueness_ratio = 1.5; // >= 1
   // Degeneracy of the best result: smallest eigenvalue of the translation /
   // rotation block of the point-to-plane information, per matched point
   // (InitialAligner.hh). The defaults sit between a synthetic corridor (0.0036,
-  // 0.49 m^2) and the recordings (0.19 to 0.24, 1.7 to 1.8 m^2), Step 4b.
+  // 0.49 m^2) and the recordings (0.19 to 0.24, 1.7 to 1.8 m^2), Step 4b;
+  // the grid of Step 0b found 0.225 and 1.26 as the smallest of a correct
+  // result and no degenerate scene (0b: unchanged, no degenerate real scene).
   double init_min_translation_information = 0.03; // dimensionless, <= 1/3
   double init_min_rotation_information = 0.1;     // m^2
 
@@ -300,7 +322,12 @@ struct LocalizationParameters {
   // This many contiguous samples above a threshold count as motion.
   unsigned int still_motion_samples = 5;
 
-  // --- Lost and recovery (consecutive scans, on Slam::lastFit()) ---
+  // --- Lost and recovery (consecutive scans, on Slam::lastFit()). Provisional
+  // (0b), revisit in Step 4e: the per-scan fit of the mapping runs of five
+  // recordings had final RMS up to 33 mm (99.9th percentile 31 mm) and matched
+  // fractions down to 0.75 (0.1th percentile 0.79), so 0.08 m / 0.5 sit at 2.4
+  // and 1.5 times the worst scan and the recovery gates (0.05 m / 0.7) above
+  // the worst tracked scan. Not measured: real losses, which need Step 4e. ---
   double lost_min_matched_fraction = 0.5; // [0, 1]
   double lost_max_rms = 0.08;             // m
   unsigned int lost_scans = 5;

@@ -512,7 +512,7 @@ TEST_F(JsonConfigTest, LocalizationBlockParsesEveryKey) {
       "initial_pose": [1.5, -2.0, 0.25, 0.5],
       "initial_position_sigma": 1.0, "initial_heading_sigma": 0.5,
       "init_scans": 12, "init_attempts": 4, "init_min_matches": 2000,
-      "init_min_matched_fraction": 0.9, "init_max_rms": 0.02,
+      "init_min_matched_fraction": 0.9, "init_max_rms": 0.025,
       "still_max_gyro": 0.1, "still_max_accel_deviation": 0.7,
       "still_motion_samples": 8,
       "lost_min_matched_fraction": 0.4, "lost_max_rms": 0.1,
@@ -531,7 +531,7 @@ TEST_F(JsonConfigTest, LocalizationBlockParsesEveryKey) {
   EXPECT_EQ(loc.init_attempts, 4U);
   EXPECT_EQ(loc.init_min_matches, 2000U);
   EXPECT_EQ(loc.init_min_matched_fraction, 0.9);
-  EXPECT_EQ(loc.init_max_rms, 0.02);
+  EXPECT_EQ(loc.init_max_rms, 0.025);
   EXPECT_EQ(loc.still_max_gyro, 0.1);
   EXPECT_EQ(loc.still_max_accel_deviation, 0.7);
   EXPECT_EQ(loc.still_motion_samples, 8U);
@@ -553,8 +553,8 @@ TEST_F(JsonConfigTest, LocalizationDefaultsAreThePlaceholdersOfThePlan) {
   EXPECT_EQ(d.init_scans, 10U);
   EXPECT_EQ(d.init_attempts, 3U);
   EXPECT_EQ(d.init_min_matches, 1000U);
-  EXPECT_EQ(d.init_min_matched_fraction, 0.8);
-  EXPECT_EQ(d.init_max_rms, 0.03);
+  EXPECT_EQ(d.init_min_matched_fraction, 0.95);
+  EXPECT_EQ(d.init_max_rms, 0.02);
   EXPECT_EQ(d.still_max_gyro, 0.05);
   EXPECT_EQ(d.still_max_accel_deviation, 0.5);
   EXPECT_EQ(d.still_motion_samples, 5U);
@@ -822,7 +822,7 @@ TEST(LocalizationOverrides, AreRefusedWhenTheyContradictOrAreIncomplete) {
 
 TEST_F(JsonConfigTest, TheInitialAlignmentKeysHaveTheirDefaults) {
   const auto loc = load("").localization;
-  EXPECT_EQ(loc.init_coarse_resolution, 0.25);
+  EXPECT_EQ(loc.init_coarse_resolution, 0.5);
   EXPECT_EQ(loc.init_coarse_max_points_per_voxel, 8U);
   EXPECT_EQ(loc.init_coarse_gate, 1.0);
   EXPECT_EQ(loc.init_coarse_voxel, 0.1);
@@ -846,7 +846,7 @@ TEST_F(JsonConfigTest, TheInitialAlignmentKeysHaveTheirDefaults) {
 
 TEST_F(JsonConfigTest, TheInitialAlignmentKeysParse) {
   const auto loc = load("", "", R"(, "localization": {
-      "init_coarse_resolution": 0.5, "init_coarse_max_points_per_voxel": 4,
+      "init_coarse_resolution": 0.4, "init_coarse_max_points_per_voxel": 4,
       "init_coarse_gate": 2.0, "init_coarse_voxel": 0.2,
       "init_fine_gate": 0.4, "init_fine_voxel": 0.1,
       "init_reg_iterations": 12, "init_optimizer_iterations": 3,
@@ -857,7 +857,7 @@ TEST_F(JsonConfigTest, TheInitialAlignmentKeysParse) {
       "init_min_translation_information": 0.1,
       "init_min_rotation_information": 0.2 })")
                        .localization;
-  EXPECT_EQ(loc.init_coarse_resolution, 0.5);
+  EXPECT_EQ(loc.init_coarse_resolution, 0.4);
   EXPECT_EQ(loc.init_coarse_max_points_per_voxel, 4U);
   EXPECT_EQ(loc.init_coarse_gate, 2.0);
   EXPECT_EQ(loc.init_coarse_voxel, 0.2);

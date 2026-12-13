@@ -289,6 +289,12 @@ InitialAligner::InitialAligner(const InitialAlignerParameters &parameters,
            logger, createLoggingCorrespondenceFinder(logger, executor_),
            executor_, context_) {
   context_->setThreads(num_threads);
+  if (parameters.loss_kind != RobustLossKind::None) {
+    coarse_registration_.setRobustLoss(parameters.loss_kind,
+                                       parameters.loss_scale);
+    fine_registration_.setRobustLoss(parameters.loss_kind,
+                                     parameters.loss_scale);
+  }
 }
 
 InitialAlignment InitialAligner::align(const IMap &fine,

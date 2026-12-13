@@ -68,6 +68,10 @@ struct InitialAlignerParameters {
   double uniqueness_ratio = 1.5;
   double min_translation_information = 0.03;
   double min_rotation_information = 0.1;
+  // A robust loss on both ICP stages (Step 0b experiment; not a config key,
+  // off by default: the stages are plain least squares, as before).
+  RobustLossKind loss_kind = RobustLossKind::None;
+  double loss_scale = 0.05; ///< m, used when loss_kind is not None
 
   /// The settings of the `localization` block.
   static InitialAlignerParameters

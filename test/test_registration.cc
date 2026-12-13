@@ -13,6 +13,7 @@
 #include <bit>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 #include <random>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
@@ -351,6 +352,84 @@ TEST(PointToPlaneRegistration, ParallelAlignMatchesSequentialBitForBit) {
         << actual.rotation.transpose() << " vs "
         << expected.rotation.transpose();
   }
+}
+
+// A scan whose every fifth point sits 0.12 m off its surface (a changed
+// scene): the least-squares fit is pulled by them, a robust loss much less.
+mslam::PointCloud scanWithMovedPoints(const Eigen::Affine3d &truth) {
+  mslam::PointCloud scan = test::sampleRoom(150.0F, 2, 2.5F);
+  mslam::transformCloud(truth.inverse(), scan);
+  for (std::size_t i = 0; i < scan.size(); i += 5) {
+    scan[i].x += 0.12F;
+  }
+  return scan;
+}
+
+double positionError(const mslam::SlamState &state, const Eigen::Affine3d &t) {
+  return (state.position - t.translation()).norm();
+}
+
+TEST(PointToPlaneRegistration, NoRobustLossIsBitIdenticalToNeverSettingOne) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  map.addScan(test::sampleRoom(400.0F, 1));
+  const Eigen::Affine3d truth = mslam::toAffine(0.04, -0.02, 0.01, 0, 0, 0.02);
+  mslam::PointCloud scan = test::sampleRoom(150.0F, 2, 2.5F);
+  mslam::transformCloud(truth.inverse(), scan);
+
+  mslam::PointToPlaneRegistration plain(
+      10, 5, 0.5F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  mslam::PointToPlaneRegistration none(
+      10, 5, 0.5F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  none.setRobustLoss(mslam::RobustLossKind::None, 0.0);
+
+  for (int call = 0; call < 2; ++call) {
+    const auto expected = plain.Align(mslam::SlamState{}, map, scan);
+    const auto actual = none.Align(mslam::SlamState{}, map, scan);
+    EXPECT_TRUE(sameBits(actual.position, expected.position));
+    EXPECT_TRUE(sameBits(actual.rotation, expected.rotation));
+  }
+}
+
+TEST(PointToPlaneRegistration, ARobustLossLimitsThePullOfMovedPoints) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  map.addScan(test::sampleRoom(400.0F, 1));
+  const Eigen::Affine3d truth = mslam::toAffine(0.04, -0.02, 0.01, 0, 0, 0.02);
+  const mslam::PointCloud scan = scanWithMovedPoints(truth);
+
+  mslam::PointToPlaneRegistration plain(
+      10, 5, 0.5F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  const double plain_error =
+      positionError(plain.Align(mslam::SlamState{}, map, scan), truth);
+
+  for (const auto kind :
+       {mslam::RobustLossKind::Huber, mslam::RobustLossKind::Cauchy}) {
+    // The loss is also attached to a registration that already solved once.
+    mslam::PointToPlaneRegistration robust(
+        10, 5, 0.5F, silentLogger(),
+        std::make_shared<mslam::CorrespondenceFinder>());
+    robust.Align(mslam::SlamState{}, map, scan);
+    robust.setRobustLoss(kind, 0.02);
+    const double robust_error =
+        positionError(robust.Align(mslam::SlamState{}, map, scan), truth);
+    EXPECT_LT(robust_error, plain_error)
+        << "loss kind " << static_cast<int>(kind);
+  }
+}
+
+TEST(PointToPlaneRegistration, ARobustLossNeedsAPositiveFiniteScale) {
+  mslam::PointToPlaneRegistration registration(
+      10, 5, 0.5F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  for (const double scale : {0.0, -0.1, std::numeric_limits<double>::infinity(),
+                             std::numeric_limits<double>::quiet_NaN()}) {
+    EXPECT_THROW(
+        registration.setRobustLoss(mslam::RobustLossKind::Huber, scale),
+        std::invalid_argument);
+  }
+  EXPECT_NO_THROW(registration.setRobustLoss(mslam::RobustLossKind::None, 0.0));
 }
 
 } // namespace

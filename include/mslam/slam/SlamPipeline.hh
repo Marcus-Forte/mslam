@@ -2,16 +2,22 @@
 
 #include "mslam/config/IConfig.hh"
 #include "mslam/map/IMap.hh"
+#include "mslam/map/LocalizationMap.hh"
 #include "mslam/slam/ImuScanSync.hh"
 #include "mslam/slam/Preprocessor.hh"
 #include "mslam/slam/ScanTrajectory.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamOutput.hh"
+#include "mslam/slam/localization/InitialAligner.hh"
+#include "mslam/slam/localization/Localizer.hh"
 #include "mslam/slam/posegraph/PoseGraphBackend.hh"
 
 #include <chrono>
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <spdlog/logger.h>
+#include <string>
 #include <vector>
 
 namespace mslam {
@@ -31,6 +37,29 @@ struct StageTimings {
 };
 
 /**
+ * @brief What a localization start hands to the pipeline (`slam.mode`
+ * localization), besides the Slam it is constructed with.
+ *
+ * The Slam must have been constructed with `map.registrationMap()`: the
+ * frozen fine map is the registration map, and the pipeline throws when it is
+ * another object. The map is moved into the pipeline's Localizer.
+ */
+struct LocalizationStart {
+  LocalizationMap map; ///< the frozen fine map and its coarse companion
+  /// Where the map came from and a hash of its file bytes (FNV-1a 64, not
+  /// cryptographic: it tells which file a trajectory was made against). Only
+  /// reported (TUM header, status); either may be empty.
+  std::string map_path;
+  std::string map_hash;
+  /// The hints Initializing tries, in order. Empty: startHints() of the
+  /// config's `localization` block.
+  std::vector<AlignmentHint> hints;
+  /// The aligner. Null: the real InitialAligner of the config's `init_*` keys
+  /// with `slam.num_threads` threads. Tests inject a scripted one.
+  std::unique_ptr<IInitialAligner> aligner;
+};
+
+/**
  * @brief The synchronous per-scan SLAM sequence, independent of where the
  * sensor data comes from.
  *
@@ -46,6 +75,11 @@ struct StageTimings {
  * true (or give up waiting), then call processSyncedScan(). See docs/arch.md
  * for the time convention.
  *
+ * Localization (`slam.mode` localization, a LocalizationStart): the same entry
+ * points dispatch at their top to the localization methods, which never write
+ * the map. See "Localization" in docs/arch.md for the frames, the states and
+ * what each publishes. Mapping is untouched by it.
+ *
  * Not thread-safe: use it from one thread.
  */
 class SlamPipeline {
@@ -54,8 +88,17 @@ public:
   static constexpr int kInitScans = 10;
 
   /// @param slam The estimator; its map is the registration map.
+  /// @param localization Set exactly when `config.mode` is localization.
+  /// \throws std::invalid_argument before anything is published: for a
+  ///         localization mode without a LocalizationStart, a LocalizationStart
+  ///         with the mapping mode, a localization start without the IMU or the
+  ///         LiDAR, or a Slam whose map is not the LocalizationMap's fine map
+  ///         (use `localization.map.registrationMap()`); and what the Localizer
+  ///         refuses (a map without a coarse map, a bad hint list, a zero
+  ///         count).
   SlamPipeline(Slam &slam, const SlamConfiguration &config,
-               std::shared_ptr<spdlog::logger> logger, ISlamOutput &output);
+               std::shared_ptr<spdlog::logger> logger, ISlamOutput &output,
+               std::optional<LocalizationStart> localization = std::nullopt);
 
   /// Queues an IMU sample for the scan whose window it falls in. Ignored when
   /// the IMU is disabled.
@@ -72,20 +115,29 @@ public:
   /// imuCovers() holds; if the caller gave up waiting it still works, with the
   /// samples that have arrived (the estimator then falls back to LiDAR-only
   /// registration if none did).
+  ///
+  /// In localization the scan goes through the Localizer's state: every scan
+  /// takes its window from the synchronizer, publishes exactly one transformed
+  /// scan and never a map increment (docs/arch.md, "Localization").
   void processSyncedScan(const Scan &scan);
 
   /// Processes one IMU sample (prediction) and publishes the pose. Low-level:
-  /// bypasses the synchroniser.
+  /// bypasses the synchroniser. \throws std::logic_error in localization, where
+  /// the Localizer decides when the estimator may be predicted.
   void processImu(const msensor::IMUData &imu);
 
   /// Processes one scan. @p imu_samples are the samples already given to
   /// processImu() for this scan's window; deskewing uses them. Low-level:
-  /// bypasses the synchroniser.
+  /// bypasses the synchroniser. \throws std::logic_error in localization, which
+  /// only takes scans through processSyncedScan().
   void processScan(const Scan &scan,
                    const std::vector<msensor::IMUData> &imu_samples);
 
   /// Resets the pose, the IMU state and the maps (and the pose-graph back
-  /// end), and tells the output.
+  /// end), and tells the output. In localization: the synchronizer, the
+  /// estimator (biases zeroed), the Localizer (back to Initializing with the
+  /// start hints) and the records; the map is not cleared and the output is
+  /// not told to reset, so its map epoch stays and no viewer reloads.
   void reset();
 
   /// End of a recording (pose-graph strategy; a no-op for odometry): seals the
@@ -103,10 +155,42 @@ public:
 
   /// True while the next scan will only seed the map (one of the first
   /// kInitScans): it is inserted at the identity pose and not registered, so
-  /// the state after it is not a registered pose.
+  /// the state after it is not a registered pose. (False in localization,
+  /// which seeds nothing.)
   bool seeding() const { return init_scan_count_ < kInitScans; }
 
-  /// Publishes the current pose to the output.
+  /// Whether the scan processed last has a pose of its own, i.e. a row of a
+  /// trajectory file. Mapping: every scan but the first kInitScans seed scans
+  /// (the state after a seed scan is not a registered pose). Localization:
+  /// the scan was registered and ended in Tracking or Lost
+  /// (Localizer::lastScanTracked()); the window scans of an accepted
+  /// initialization get their rows at confirmation, from scanRecords() only.
+  bool lastScanTracked() const { return last_scan_tracked_; }
+
+  /// The localization state machine; null in mapping. For status, `bench_slam`
+  /// and tests.
+  const Localizer *localizer() const { return localizer_.get(); }
+  /// The map file the localization start reported (LocalizationStart::map_path
+  /// and map_hash); empty in mapping.
+  const std::string &localizationMapPath() const {
+    return localization_map_path_;
+  }
+  const std::string &localizationMapHash() const {
+    return localization_map_hash_;
+  }
+  /// Localization: the number of scans processed (timings().scans, so the
+  /// first scan is 1) when the last initialization was accepted, and when its
+  /// acceptance was confirmed (the next scan, still). None before.
+  std::optional<std::size_t> localizationAcceptedScan() const {
+    return accepted_scan_;
+  }
+  std::optional<std::size_t> localizationConfirmedScan() const {
+    return confirmed_scan_;
+  }
+
+  /// Publishes the current pose to the output. In localization, in the states
+  /// other than Tracking and Lost, the Localizer's pose (the prior, or the
+  /// frozen last good pose) instead of the estimator's.
   void publishPose();
 
   const StageTimings &timings() const { return timings_; }
@@ -159,6 +243,19 @@ private:
   /// the scan end.
   DeskewMotion makeDeskewMotion() const;
 
+  // Localization (localizer_ is null in mapping, and none of this is used).
+  // Each method is what the entry point of the same name dispatches to.
+  void startLocalization(LocalizationStart &start);
+  void processLocalizedScan(const Scan &scan);
+  void resetLocalization();
+  /// The prediction of one IMU sample, as processImu() does it.
+  void predictLocalized(const msensor::IMUData &imu);
+  /// The preprocessing of processScan(), into filtered_scan_.
+  void preprocessLocalized(const Scan &scan);
+  /// The pose and the one transformed scan of the scan just processed, from
+  /// the Localizer's output().
+  void publishLocalizedScan();
+
   Slam &slam_;
   SlamConfiguration config_;
   std::shared_ptr<spdlog::logger> logger_;
@@ -178,6 +275,14 @@ private:
   std::uint64_t last_imu_time_ns_ = 0;
   StageTimings timings_;
   std::vector<ScanRecord> records_;
+  bool last_scan_tracked_ = false;
+
+  // Localization.
+  std::unique_ptr<Localizer> localizer_;
+  std::string localization_map_path_;
+  std::string localization_map_hash_;
+  std::optional<std::size_t> accepted_scan_;
+  std::optional<std::size_t> confirmed_scan_;
 
   // Pose-graph strategy (backend_ is null for odometry, and then none of the
   // rest is used).

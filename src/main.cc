@@ -5,6 +5,7 @@
 #include "msensor/config/config.hh"
 #include "msensor/lidar/mid360.hh"
 #include "mslam/map/VoxelHashMap.hh"
+#include "mslam/slam/LocalizationMapLoader.hh"
 #include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/SensorStatus.hh"
@@ -23,6 +24,7 @@
 #include <getopt.h>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -88,7 +90,7 @@ void printUsage(const char *program_name) {
       << "  -t, --trajectory <file>  On exit (SIGINT/SIGTERM), write the "
          "loop-corrected trajectory in the TUM format\n"
       << "      --mode <mode>        Start mode, overrides slam.mode: "
-         "mapping or localization (localization is not implemented yet)\n"
+         "mapping or localization\n"
       << "      --map <file.ply>     Map to localize in (the frame of the "
          "session that made it); overrides localization.map and implies "
          "--mode localization. A relative path is relative to the working "
@@ -256,12 +258,21 @@ static int runMslam(int argc, char **argv) {
   spdlog_logger->set_level(config.log_level);
   const auto logger = spdlog_logger;
 
-  // Create Map interface.
-  const auto voxel_map = std::make_shared<mslam::VoxelHashMap>(
-      config.map_parameters.resolution,
-      config.map_parameters.max_points_per_voxel);
-  voxel_map->setNumAdjacentVoxelSearch(config.map_parameters.search_radius);
-  const std::shared_ptr<mslam::IMap> map = voxel_map;
+  // Create Map interface. A localization start loads the map file first (an
+  // unreadable map ends the program before the sensors and the server start)
+  // and tracks in its frozen fine map; mapping starts with an empty one.
+  std::optional<mslam::LoadedLocalizationMap> loaded_map;
+  std::shared_ptr<mslam::IMap> map;
+  if (config.mode == mslam::SlamMode::Localization) {
+    loaded_map.emplace(mslam::loadLocalizationMap(config, *logger));
+    map = loaded_map->start.map.registrationMap();
+  } else {
+    const auto voxel_map = std::make_shared<mslam::VoxelHashMap>(
+        config.map_parameters.resolution,
+        config.map_parameters.max_points_per_voxel);
+    voxel_map->setNumAdjacentVoxelSearch(config.map_parameters.search_radius);
+    map = voxel_map;
+  }
 
   mslam::SlamServer slam_server(logger);
   slam_server.start();
@@ -328,7 +339,11 @@ static int runMslam(int argc, char **argv) {
   }
 
   mslam::Slam slam(logger, config, map);
-  mslam::SlamPipeline pipeline(slam, config, logger, slam_server);
+  mslam::SlamPipeline pipeline(slam, config, logger, slam_server,
+                               loaded_map
+                                   ? std::optional<mslam::LocalizationStart>(
+                                         std::move(loaded_map->start))
+                                   : std::nullopt);
   mslam::SlamRunner runner(pipeline, lidar_sensor, imu_sensor, config, logger);
   slam_server.setControl(&runner);
 
@@ -399,8 +414,8 @@ static int runMslam(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-  // An error from the pipeline (a localization start before it exists) or the
-  // sensors is reported like the option errors, not as an abort.
+  // An error from the map loader, the pipeline or the sensors is reported like
+  // the option errors, not as an abort.
   try {
     return runMslam(argc, argv);
   } catch (const std::exception &error) {

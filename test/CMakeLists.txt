@@ -152,7 +152,7 @@ target_link_libraries(mslam_draft moptim maps slam ILidar)
 # Offline replay benchmark (not registered with CTest, built by default):
 #   cmake --build --preset build-gcc --target bench_slam
 add_executable(bench_slam bench_slam.cc)
-target_link_libraries(bench_slam slam slam_io maps mslam::config scan_recorder)
+target_link_libraries(bench_slam slam slam_io slam_loader maps mslam::config scan_recorder)
 
 # Offline driver of the localization start's InitialAligner (not registered with
 # CTest, built by default): cmake --build --preset build-gcc --target bench_align
@@ -170,6 +170,12 @@ test_localizer.cc)
 target_link_libraries(test_localizer slam maps GTest::gtest_main)
 
 gtest_discover_tests(test_localizer)
+
+add_executable(test_localization_map_loader
+test_localization_map_loader.cc)
+target_link_libraries(test_localization_map_loader slam slam_io slam_loader maps GTest::gtest_main)
+
+gtest_discover_tests(test_localization_map_loader)
 
 add_executable(test_pose_graph_optimizer
 test_pose_graph_optimizer.cc)

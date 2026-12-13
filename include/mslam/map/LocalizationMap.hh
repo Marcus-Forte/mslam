@@ -121,6 +121,13 @@ public:
   /// releaseForMapping().
   std::shared_ptr<const VoxelHashMap> sharedMap() const;
 
+  /// The frozen map as the `IMap` a `Slam` registers against: the same object
+  /// as map(), for the one Slam that tracks in it (SlamPipeline checks the
+  /// identity). It is frozen, so a stray write through it throws
+  /// std::logic_error instead of changing the map.
+  /// \throws std::logic_error after releaseForMapping().
+  std::shared_ptr<IMap> registrationMap() const;
+
   /// Whether a coarse map was built and is still held.
   bool hasCoarseMap() const { return coarse_map_ != nullptr; }
   /// The frozen coarse map, for reading. Its search radius is the one of

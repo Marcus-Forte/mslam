@@ -60,7 +60,7 @@ add_subdirectory(src/slam)
 
 add_executable(mslam
 src/main.cc)
-target_link_libraries(mslam maps slam slam_io mslam::config msensor::server mid360 config)
+target_link_libraries(mslam maps slam slam_io slam_loader mslam::config msensor::server mid360 config)
 
 
 # playback_publisher and remote_recorder next to mslam (cmake/msensor_tools.cmake).

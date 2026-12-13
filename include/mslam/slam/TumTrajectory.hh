@@ -27,6 +27,10 @@ struct TumExportInfo {
   SlamStrategy strategy = SlamStrategy::Odometry;
   SlamMode mode = SlamMode::Mapping; ///< the start mode
   std::string localization_map;      ///< the frozen map's path (Localization)
+  /// FNV-1a 64 of the map file's bytes, lower-case hex, 16 digits; empty when
+  /// not known. Not cryptographic: it tells which file a trajectory was made
+  /// against.
+  std::string localization_map_hash;
   unsigned int points_per_second = 0;
   std::string config_path; ///< empty: not known
   bool deskew = false;

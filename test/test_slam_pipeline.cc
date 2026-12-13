@@ -1,5 +1,6 @@
 #include "SyntheticScene.hh"
 
+#include "mslam/map/LocalizationMap.hh"
 #include "mslam/map/VoxelHashMap.hh"
 #include "mslam/slam/SensorInput.hh"
 #include "mslam/slam/Slam.hh"
@@ -7,6 +8,8 @@
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/slam/SlamRunner.hh"
 #include "mslam/slam/Transform.hh"
+#include "mslam/slam/localization/InitialAligner.hh"
+#include "mslam/slam/localization/Localizer.hh"
 
 #include <gtest/gtest.h>
 #include <spdlog/sinks/ostream_sink.h>
@@ -17,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -228,28 +232,6 @@ TEST(SlamPipeline, ThePoseGraphStrategyAlsoReportsTheMappingMode) {
   ASSERT_EQ(f.output.modes_.size(), 1U);
   EXPECT_EQ(f.output.modes_.front(), mslam::SlamMode::Mapping);
   EXPECT_EQ(f.output.graph_status_updates_, 1); // still pose graph only
-}
-
-TEST(SlamPipeline, ALocalizationStartIsRefusedBeforeAnythingIsPublished) {
-  auto config = testConfig();
-  config.mode = mslam::SlamMode::Localization;
-  config.localization.map = "map.ply";
-  const auto map = makeMap(config.map_parameters);
-  mslam::Slam slam(silentLogger(), config, map);
-  RecordingOutput output;
-  try {
-    mslam::SlamPipeline pipeline(slam, config, silentLogger(), output);
-    FAIL() << "expected the pipeline to refuse a localization start";
-  } catch (const std::invalid_argument &error) {
-    const std::string message = error.what();
-    EXPECT_NE(message.find("localization"), std::string::npos) << message;
-    EXPECT_NE(message.find("not implemented"), std::string::npos) << message;
-  }
-  EXPECT_TRUE(output.modes_.empty());
-  EXPECT_EQ(output.pose_updates_, 0);
-  EXPECT_EQ(output.increments_, 0);
-  EXPECT_EQ(output.graph_status_updates_, 0);
-  EXPECT_EQ(output.resets_, 0);
 }
 
 TEST(SlamPipeline, FirstScansSeedTheMapAndAreConsumedWithoutRegistration) {
@@ -1555,6 +1537,461 @@ TEST(SensorInput, DefaultPolicyStillReplacesTheOldestScan) {
   const auto scan = input.nextScan();
   ASSERT_TRUE(scan);
   EXPECT_EQ(scan->header.sequence_number, 1U);
+}
+
+// --- localization start ----------------------------------------------------
+//
+// The pipeline with a LocalizationStart and a scripted aligner, on the room the
+// map is made of: scans are the map's own points, so a tracked scan fits.
+
+struct AlignerScript {
+  std::deque<mslam::InitialAlignment> results; // consumed in order
+  mslam::InitialAlignment fallback;            // then this one, forever
+  std::size_t calls = 0;
+};
+
+class ScriptedAligner final : public mslam::IInitialAligner {
+public:
+  explicit ScriptedAligner(std::shared_ptr<AlignerScript> script)
+      : script_(std::move(script)) {}
+  mslam::InitialAlignment align(const mslam::IMap &,
+                                const mslam::VoxelHashMap &,
+                                const mslam::PointCloud &,
+                                const Eigen::Vector3d &,
+                                const mslam::AlignmentHint &) override {
+    ++script_->calls;
+    if (script_->results.empty()) {
+      return script_->fallback;
+    }
+    auto result = std::move(script_->results.front());
+    script_->results.pop_front();
+    return result;
+  }
+
+private:
+  std::shared_ptr<AlignerScript> script_;
+};
+
+mslam::InitialAlignment rejected() {
+  mslam::InitialAlignment alignment;
+  alignment.reason = mslam::AlignmentReason::HighRms;
+  return alignment;
+}
+
+Eigen::Affine3d smallPose() {
+  Eigen::Affine3d pose = Eigen::Affine3d::Identity();
+  pose.linear() =
+      Eigen::AngleAxisd(0.01, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+  pose.translation() = Eigen::Vector3d(0.02, -0.01, 0.0);
+  return pose;
+}
+
+mslam::InitialAlignment accepted(const Eigen::Affine3d &pose) {
+  mslam::InitialAlignment alignment;
+  alignment.reason = mslam::AlignmentReason::Accepted;
+  alignment.has_pose = true;
+  alignment.pose = pose;
+  alignment.fit.valid = true;
+  alignment.fit.matched = 9000;
+  alignment.fit.points = 10000;
+  alignment.fit.rms_m = 0.01;
+  return alignment;
+}
+
+mslam::SlamConfiguration localizationConfig() {
+  mslam::SlamConfiguration config = imuConfig();
+  config.mode = mslam::SlamMode::Localization;
+  config.localization.map = "room.ply";
+  // Small counts keep the sequences short; the rest is the default.
+  config.localization.init_scans = 3;
+  config.localization.init_attempts = 2;
+  config.localization.still_motion_samples = 3;
+  config.localization.lost_scans = 2;
+  config.localization.recover_scans = 2;
+  config.localization.lost_timeout_s = 0.5;
+  return config;
+}
+
+mslam::LocalizationMap roomMap(const mslam::SlamConfiguration &config) {
+  mslam::LocalizationMapParameters parameters;
+  parameters.voxel_size = config.map_parameters.resolution;
+  parameters.max_points_per_voxel = config.map_parameters.max_points_per_voxel;
+  parameters.search_radius = config.map_parameters.search_radius;
+  parameters.coarse = mslam::CoarseMapParameters{0.5F, 4, 2};
+  return mslam::LocalizationMap::forStartup(
+      {std::make_shared<const mslam::PointCloud>(test::sampleRoom(400.0F, 1))},
+      parameters);
+}
+
+// Feeds scans with their IMU samples (every 5 ms, 2 ms off the scan boundaries)
+// the way the live loop does: the samples up to a little past the scan's end
+// first, then the scan.
+struct LocalizationFixture {
+  explicit LocalizationFixture(
+      mslam::SlamConfiguration config_in = localizationConfig())
+      : config(std::move(config_in)) {
+    script->fallback = rejected();
+    mslam::LocalizationStart start{
+        .map = roomMap(config),
+        .map_path = "room.ply",
+        .map_hash = "0123456789abcdef",
+        .hints = {},
+        .aligner = std::make_unique<ScriptedAligner>(script)};
+    chunk_count = start.map.chunks().size();
+    fine = start.map.registrationMap();
+    version = fine->contentVersion();
+    slam = std::make_unique<mslam::Slam>(silentLogger(), config, fine);
+    pipeline = std::make_unique<mslam::SlamPipeline>(
+        *slam, config, silentLogger(), output, std::move(start));
+  }
+
+  /// Scan @p index; @p shift_x moves it off the map (nothing to match);
+  /// @p gyro is the rate of the IMU samples pushed with it.
+  void feed(int index, float shift_x = 0.0F, float gyro = 0.0F) {
+    auto scan = timedRoomScan(index);
+    for (auto &point : scan.points) {
+      point.x += shift_x;
+    }
+    const std::uint64_t t_end = scan.header.timestamp + kScanPeriodNs;
+    while (next_imu <= t_end + 3 * kImuPeriodNs) {
+      auto sample = stationaryImu(next_imu);
+      sample.gx = gyro;
+      pipeline->pushImu(sample);
+      next_imu += kImuPeriodNs;
+    }
+    ASSERT_TRUE(pipeline->imuCovers(scan)) << index;
+    pipeline->processSyncedScan(scan);
+  }
+
+  mslam::LocalizationState state() const {
+    return pipeline->localizer()->state();
+  }
+
+  mslam::SlamConfiguration config;
+  std::shared_ptr<AlignerScript> script = std::make_shared<AlignerScript>();
+  RecordingOutput output;
+  std::shared_ptr<mslam::IMap> fine;
+  std::optional<std::uint64_t> version;
+  std::size_t chunk_count = 0;
+  std::unique_ptr<mslam::Slam> slam;
+  std::unique_ptr<mslam::SlamPipeline> pipeline;
+  std::uint64_t next_imu = kScanBaseNs - 50'000'000ULL + 2'000'000ULL;
+};
+
+TEST(SlamPipelineLocalization, ThePublishedMapIsTheLoadedOneOnceAndInOrder) {
+  LocalizationFixture f;
+  ASSERT_GT(f.chunk_count, 0U);
+  ASSERT_EQ(f.output.modes_.size(), 1U);
+  EXPECT_EQ(f.output.modes_.front(), mslam::SlamMode::Localization);
+  EXPECT_EQ(f.output.increments_, static_cast<int>(f.chunk_count));
+  EXPECT_EQ(f.output.shared_increments_, static_cast<int>(f.chunk_count));
+  EXPECT_EQ(f.output.scans_, 0);
+  EXPECT_EQ(f.pipeline->localizationMapPath(), "room.ply");
+  EXPECT_EQ(f.pipeline->localizationMapHash(), "0123456789abcdef");
+  EXPECT_NE(f.pipeline->localizer(), nullptr);
+  EXPECT_FALSE(f.pipeline->lastScanTracked());
+
+  // Initialization, an acceptance, tracking: nothing more is published.
+  f.script->results.push_back(accepted(smallPose()));
+  for (int i = 0; i < 9; ++i) {
+    f.feed(i);
+  }
+  EXPECT_EQ(f.state(), mslam::LocalizationState::Tracking);
+  EXPECT_EQ(f.output.increments_, static_cast<int>(f.chunk_count));
+  EXPECT_EQ(f.output.clear_maps_, 0);
+  EXPECT_EQ(f.output.resets_, 0);
+  EXPECT_EQ(f.output.graph_status_updates_, 0);
+  EXPECT_TRUE(f.output.keyframe_ids_.empty());
+  // The map is the frozen one: unchanged, and a write would throw.
+  EXPECT_EQ(f.fine->contentVersion(), f.version);
+  mslam::PointCloud one{mslam::Point(0.0F, 0.0F, 0.0F, 1.0F)};
+  EXPECT_THROW(f.fine->addScan(one), std::logic_error);
+}
+
+TEST(SlamPipelineLocalization, OneTransformedScanPerScanInEveryState) {
+  LocalizationFixture f;
+  // Window 1 is rejected, window 2 accepted (scans 3 to 5); scan 6 confirms.
+  f.script->results.push_back(rejected());
+  f.script->results.push_back(accepted(smallPose()));
+  int fed = 0;
+  const auto feed = [&](float shift = 0.0F, float gyro = 0.0F) {
+    f.feed(fed, shift, gyro);
+    ++fed;
+    EXPECT_EQ(f.output.scans_, fed);
+  };
+
+  // Initializing: the prior, once per scan, no IMU poses.
+  for (int i = 0; i < 3; ++i) {
+    const int before = f.output.pose_updates_;
+    feed();
+    EXPECT_EQ(f.state(), mslam::LocalizationState::Initializing);
+    EXPECT_EQ(f.output.pose_updates_, before + 1) << i;
+    EXPECT_FALSE(f.pipeline->lastScanTracked());
+  }
+  for (int i = 0; i < 3; ++i) {
+    feed();
+  }
+  EXPECT_EQ(f.pipeline->localizer()->counters().accepted, 1U);
+  EXPECT_EQ(f.state(), mslam::LocalizationState::Tracking);
+  EXPECT_FALSE(f.pipeline->lastScanTracked()); // the accepting scan
+  feed();                                      // confirms and tracks
+  EXPECT_TRUE(f.pipeline->lastScanTracked());
+  feed();
+  EXPECT_TRUE(f.pipeline->lastScanTracked());
+  EXPECT_EQ(f.state(), mslam::LocalizationState::Tracking);
+  EXPECT_GT(f.output.pose_updates_, 10); // per IMU sample while tracking
+
+  // Off the map: Lost after lost_scans bad scans, still tracked rows.
+  feed(5.0F);
+  feed(5.0F);
+  EXPECT_EQ(f.state(), mslam::LocalizationState::Lost);
+  EXPECT_TRUE(f.pipeline->lastScanTracked());
+  // Lost for more than lost_timeout_s (0.5 s = 5 scans): waiting for a pose.
+  while (f.state() == mslam::LocalizationState::Lost && fed < 40) {
+    feed(5.0F);
+  }
+  ASSERT_EQ(f.state(), mslam::LocalizationState::WaitingForPose);
+  EXPECT_FALSE(f.pipeline->lastScanTracked());
+
+  // Waiting: nothing is predicted or registered, the pose is frozen and
+  // published once per scan, the scan is still drawn.
+  const auto frozen = f.output.last_pose_;
+  const int rows = static_cast<int>(f.pipeline->scanRecords().size());
+  for (int i = 0; i < 3; ++i) {
+    const int before = f.output.pose_updates_;
+    feed();
+    EXPECT_EQ(f.output.pose_updates_, before + 1);
+    EXPECT_EQ(f.output.last_pose_, frozen);
+  }
+  EXPECT_EQ(static_cast<int>(f.pipeline->scanRecords().size()), rows);
+  EXPECT_EQ(f.script->calls, 2U); // the aligner was not asked again
+  EXPECT_EQ(f.output.increments_, static_cast<int>(f.chunk_count));
+  EXPECT_EQ(f.fine->contentVersion(), f.version);
+}
+
+TEST(SlamPipelineLocalization, TheEstimatorIsUntouchedWhileInitializing) {
+  LocalizationFixture f;
+  const mslam::SlamState before = f.slam->state();
+  const Eigen::Affine3d pose_before = f.slam->getTransform();
+  for (int i = 0; i < 2; ++i) {
+    f.feed(i);
+  }
+  EXPECT_EQ(f.slam->state().position, before.position);
+  EXPECT_EQ(f.slam->state().rotation, before.rotation);
+  EXPECT_EQ(f.slam->state().velocity, before.velocity);
+  EXPECT_EQ(f.slam->state().gyro_bias, before.gyro_bias);
+  EXPECT_EQ(f.slam->state().accel_bias, before.accel_bias);
+  EXPECT_TRUE(f.slam->getTransform().isApprox(pose_before, 0.0));
+  const auto &stats = f.slam->registrationStats();
+  EXPECT_EQ(stats.imu_scans + stats.lidar_only_scans +
+                stats.dead_reckoning_scans,
+            0U);
+  EXPECT_EQ(stats.preintegrated_seconds, 0.0);
+  EXPECT_FALSE(f.slam->lastFirstRound().valid);
+}
+
+TEST(SlamPipelineLocalization,
+     AnAcceptanceResetsTheEstimatorAtItsPoseAndStamp) {
+  LocalizationFixture f;
+  f.script->results.push_back(accepted(smallPose()));
+  f.feed(0);
+  f.feed(1);
+  f.feed(2); // the window is complete: accepted
+  ASSERT_EQ(f.state(), mslam::LocalizationState::Tracking);
+  EXPECT_EQ(f.pipeline->localizationAcceptedScan(), 3U);
+  EXPECT_FALSE(f.pipeline->localizationConfirmedScan());
+  const Eigen::Affine3d at_accept = f.slam->getTransform();
+  EXPECT_TRUE(at_accept.isApprox(smallPose(), 1e-12));
+  EXPECT_EQ(f.slam->state().velocity, Eigen::Vector3d::Zero());
+  EXPECT_EQ(f.slam->registrationStats().preintegrated_seconds, 0.0);
+
+  f.feed(3); // confirmed, then registered from the reset stamp
+  EXPECT_EQ(f.pipeline->localizationConfirmedScan(), 4U);
+  // The reset put the IMU clock at the accepting scan's end, so the first
+  // registered scan integrated exactly one scan period of IMU time.
+  EXPECT_NEAR(f.slam->registrationStats().preintegrated_seconds, 0.1, 1e-6);
+  EXPECT_EQ(f.slam->registrationStats().imu_scans, 1U);
+  // Registered against the map the scan is made of: back to the identity.
+  EXPECT_LT((f.slam->getTransform().translation()).norm(), 0.02);
+}
+
+TEST(SlamPipelineLocalization, TheWindowGetsRowsWhenTheAcceptanceIsConfirmed) {
+  LocalizationFixture f;
+  f.script->results.push_back(accepted(smallPose()));
+  for (int i = 0; i < 3; ++i) {
+    f.feed(i);
+  }
+  EXPECT_TRUE(f.pipeline->scanRecords().empty()); // provisional until now
+  f.feed(3);
+  const auto &records = f.pipeline->scanRecords();
+  ASSERT_EQ(records.size(), 4U); // the window's 3 scans and the tracked one
+  const auto stamp_of = [](int index) {
+    return static_cast<std::int64_t>(
+        kScanBaseNs + static_cast<std::uint64_t>(index) * kScanPeriodNs +
+        kScanPeriodNs);
+  };
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(records[i].stamp_ns, stamp_of(i));
+    EXPECT_TRUE(records[i].T_odom_scan.isApprox(smallPose(), 1e-12));
+    EXPECT_EQ(records[i].keyframe_id, -1);
+    EXPECT_FALSE(records[i].seed);
+  }
+  EXPECT_EQ(records[3].stamp_ns, stamp_of(3));
+  EXPECT_EQ(records[3].keyframe_id, -1);
+  EXPECT_FALSE(records[3].seed);
+  EXPECT_TRUE(records[3].T_odom_scan.isApprox(f.slam->getTransform(), 1e-12));
+  f.feed(4);
+  EXPECT_EQ(f.pipeline->scanRecords().size(), 5U);
+}
+
+TEST(SlamPipelineLocalization, ADiscardedAcceptanceWritesNothing) {
+  LocalizationFixture f;
+  f.script->results.push_back(accepted(smallPose()));
+  for (int i = 0; i < 3; ++i) {
+    f.feed(i);
+  }
+  ASSERT_EQ(f.state(), mslam::LocalizationState::Tracking);
+  // The sensor moves while the alignment ran: the next scan's samples say so.
+  f.feed(3, 0.0F, /*gyro=*/2.0F);
+  EXPECT_EQ(f.state(), mslam::LocalizationState::Initializing);
+  EXPECT_EQ(f.pipeline->localizer()->counters().discarded_acceptances, 1U);
+  EXPECT_TRUE(f.pipeline->scanRecords().empty());
+  EXPECT_FALSE(f.pipeline->lastScanTracked());
+  EXPECT_FALSE(f.pipeline->localizationConfirmedScan());
+  EXPECT_EQ(f.output.scans_, 4);
+}
+
+TEST(SlamPipelineLocalization, NoRowsWhileWaitingForAPose) {
+  auto config = localizationConfig();
+  config.localization.init_attempts = 1;
+  LocalizationFixture f(config);
+  for (int i = 0; i < 6; ++i) {
+    f.feed(i);
+  }
+  EXPECT_EQ(f.state(), mslam::LocalizationState::WaitingForPose);
+  EXPECT_TRUE(f.pipeline->scanRecords().empty());
+  EXPECT_EQ(f.output.scans_, 6);
+  EXPECT_EQ(f.script->calls, 1U);
+  EXPECT_FALSE(f.pipeline->localizationAcceptedScan());
+}
+
+TEST(SlamPipelineLocalization, AResetKeepsTheMapAndDoesNotResetTheOutput) {
+  LocalizationFixture f;
+  f.script->results.push_back(accepted(smallPose()));
+  for (int i = 0; i < 6; ++i) {
+    f.feed(i);
+  }
+  ASSERT_EQ(f.state(), mslam::LocalizationState::Tracking);
+  ASSERT_FALSE(f.pipeline->scanRecords().empty());
+  const int increments = f.output.increments_;
+  const int poses = f.output.pose_updates_;
+
+  f.pipeline->reset();
+  EXPECT_EQ(f.output.resets_, 0);
+  EXPECT_EQ(f.output.clear_maps_, 0);
+  EXPECT_EQ(f.output.increments_, increments);
+  EXPECT_EQ(f.output.pose_updates_, poses + 1); // the new pose, once
+  EXPECT_EQ(f.state(), mslam::LocalizationState::Initializing);
+  EXPECT_TRUE(f.pipeline->scanRecords().empty());
+  EXPECT_FALSE(f.pipeline->lastScanTracked());
+  EXPECT_FALSE(f.pipeline->localizationAcceptedScan());
+  EXPECT_EQ(f.fine->contentVersion(), f.version);
+  EXPECT_EQ(f.slam->state().velocity, Eigen::Vector3d::Zero());
+  EXPECT_TRUE(
+      f.slam->getTransform().isApprox(Eigen::Affine3d::Identity(), 0.0));
+  // The pipeline keeps going: a new initialization starts.
+  f.script->results.push_back(accepted(smallPose()));
+  const int fed_before = f.output.scans_;
+  for (int i = 6; i < 10; ++i) {
+    f.feed(i);
+  }
+  EXPECT_EQ(f.output.scans_, fed_before + 4);
+  EXPECT_EQ(f.state(), mslam::LocalizationState::Tracking);
+}
+
+TEST(SlamPipelineLocalization,
+     ThePipelineRefusesWhatItCannotRunBeforePublishing) {
+  const auto expect_refused = [](auto make) {
+    RecordingOutput output;
+    EXPECT_THROW(make(output), std::invalid_argument);
+    EXPECT_TRUE(output.modes_.empty());
+    EXPECT_EQ(output.increments_, 0);
+    EXPECT_EQ(output.pose_updates_, 0);
+  };
+  const auto config = localizationConfig();
+
+  // Localization without a map.
+  expect_refused([&](RecordingOutput &output) {
+    const auto map = makeMap(config.map_parameters);
+    mslam::Slam slam(silentLogger(), config, map);
+    mslam::SlamPipeline pipeline(slam, config, silentLogger(), output);
+  });
+  // A Slam on some other map than the LocalizationMap's fine map.
+  expect_refused([&](RecordingOutput &output) {
+    mslam::LocalizationStart start{.map = roomMap(config)};
+    const auto other = makeMap(config.map_parameters);
+    mslam::Slam slam(silentLogger(), config, other);
+    mslam::SlamPipeline pipeline(slam, config, silentLogger(), output,
+                                 std::move(start));
+  });
+  // A map with the mapping mode.
+  expect_refused([&](RecordingOutput &output) {
+    auto mapping = config;
+    mapping.mode = mslam::SlamMode::Mapping;
+    mslam::LocalizationStart start{.map = roomMap(mapping)};
+    const auto fine = start.map.registrationMap();
+    mslam::Slam slam(silentLogger(), mapping, fine);
+    mslam::SlamPipeline pipeline(slam, mapping, silentLogger(), output,
+                                 std::move(start));
+  });
+  // No IMU: stillness and the alignment need it.
+  expect_refused([&](RecordingOutput &output) {
+    auto no_imu = config;
+    no_imu.with_imu = false;
+    mslam::LocalizationStart start{.map = roomMap(no_imu)};
+    const auto fine = start.map.registrationMap();
+    mslam::Slam slam(silentLogger(), no_imu, fine);
+    mslam::SlamPipeline pipeline(slam, no_imu, silentLogger(), output,
+                                 std::move(start));
+  });
+}
+
+TEST(SlamPipelineLocalization, TheLowLevelEntryPointsAreRefused) {
+  LocalizationFixture f;
+  EXPECT_THROW(f.pipeline->processImu(stationaryImu(kScanBaseNs)),
+               std::logic_error);
+  EXPECT_THROW(f.pipeline->processScan(timedRoomScan(0), {}), std::logic_error);
+  EXPECT_EQ(f.output.scans_, 0);
+}
+
+TEST(SlamPipelineLocalization, TheDefaultAlignerIsBuiltFromTheConfig) {
+  // No aligner given: the pipeline builds an InitialAligner from the init_*
+  // keys; it constructs, and starts Initializing with the config's one hint.
+  auto config = localizationConfig();
+  config.localization.init_coarse_resolution = 0.5;
+  mslam::LocalizationStart start{.map = roomMap(config)};
+  const auto fine = start.map.registrationMap();
+  mslam::Slam slam(silentLogger(), config, fine);
+  RecordingOutput output;
+  mslam::SlamPipeline pipeline(slam, config, silentLogger(), output,
+                               std::move(start));
+  ASSERT_NE(pipeline.localizer(), nullptr);
+  EXPECT_EQ(pipeline.localizer()->hints().size(), 1U);
+  EXPECT_EQ(pipeline.localizer()->state(),
+            mslam::LocalizationState::Initializing);
+}
+
+TEST(SlamPipeline, InMappingTheLastScanHasARowExceptTheSeedScans) {
+  Fixture f;
+  EXPECT_EQ(f.pipeline.localizer(), nullptr);
+  EXPECT_FALSE(f.pipeline.lastScanTracked());
+  const auto scan = roomScan();
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans; ++i) {
+    f.pipeline.processScan(scan, {});
+    EXPECT_FALSE(f.pipeline.lastScanTracked()) << i;
+  }
+  f.pipeline.processScan(scan, {});
+  EXPECT_TRUE(f.pipeline.lastScanTracked());
 }
 
 } // namespace

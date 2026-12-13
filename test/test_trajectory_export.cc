@@ -346,6 +346,28 @@ TEST(TumTrajectory, ALocalizationHeaderNamesTheLocalizationMap) {
   }
 }
 
+TEST(TumTrajectory, ALocalizationHeaderNamesTheMapHashWhenKnown) {
+  mslam::TumExportInfo info;
+  info.mode = mslam::SlamMode::Localization;
+  info.localization_map = "maps/house.ply";
+  const auto without = mslam::tumHeaderLines(info);
+  info.localization_map_hash = "0123456789abcdef";
+  const auto with = mslam::tumHeaderLines(info);
+  ASSERT_EQ(with.size(), without.size() + 1);
+  std::size_t found = 0;
+  for (const auto &line : with) {
+    if (line.find("fnv1a64:0123456789abcdef") != std::string::npos) {
+      EXPECT_EQ(line.rfind("# ", 0), 0U);
+      EXPECT_NE(line.find("not cryptographic"), std::string::npos);
+      ++found;
+    }
+  }
+  EXPECT_EQ(found, 1U);
+  // A mapping header never carries it.
+  info.mode = mslam::SlamMode::Mapping;
+  EXPECT_EQ(mslam::tumHeaderLines(info).size(), without.size());
+}
+
 TEST(TumTrajectory, TheHeaderNamesTheDeskewModeFirst) {
   mslam::TumExportInfo info;
   info.deskew = true;

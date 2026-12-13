@@ -108,6 +108,7 @@ TumExportInfo describeTumExport(const SlamConfiguration &config,
   info.strategy = config.strategy;
   info.mode = config.mode;
   info.localization_map = config.localization.map;
+  info.localization_map_hash = pipeline.localizationMapHash();
   info.points_per_second = config.preprocessor.points_per_second;
   info.config_path = std::move(config_path);
   info.deskew = config.preprocessor.deskew;
@@ -141,6 +142,11 @@ std::vector<std::string> tumHeaderLines(const TumExportInfo &info) {
   if (info.mode == SlamMode::Localization) {
     lines.push_back(fmt::format("# frame = map (localized against {}, frozen)",
                                 info.localization_map));
+    if (!info.localization_map_hash.empty()) {
+      lines.push_back(fmt::format("# localization map hash = fnv1a64:{} (of "
+                                  "the file's bytes; not cryptographic)",
+                                  info.localization_map_hash));
+    }
   } else {
     lines.emplace_back(
         corrected ? "# frame = map (loop-corrected: each scan carries the "

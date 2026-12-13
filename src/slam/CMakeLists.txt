@@ -54,3 +54,12 @@ DenseCloudExport.cc)
 target_link_libraries(slam_dense
   PUBLIC slam slam_io)
 target_include_directories(slam_dense PUBLIC ${CMAKE_SOURCE_DIR}/include)
+
+# The localization start's map loader: the PLY reader (slam_io) feeding the
+# aligner's parameters and the provenance rules (slam). A sibling of slam_dense,
+# since slam_io must not link moptim.
+add_library(slam_loader
+LocalizationMapLoader.cc)
+target_link_libraries(slam_loader
+  PUBLIC slam slam_io)
+target_include_directories(slam_loader PUBLIC ${CMAKE_SOURCE_DIR}/include)

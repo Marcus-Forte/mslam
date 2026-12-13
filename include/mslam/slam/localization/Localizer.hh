@@ -20,6 +20,12 @@
 
 namespace mslam {
 
+/// The hints a localization start tries, in order: the config's
+/// `localization.initial_pose` with `initial_position_sigma` and
+/// `initial_heading_sigma`. v1 has this one hint (the command line's
+/// `--initial-pose` already replaced the config's value). Pure.
+std::vector<AlignmentHint> startHints(const LocalizationParameters &parameters);
+
 /// Where a localization run is (todo.md, "Localization-only mode", Behaviour).
 enum class LocalizationState {
   Initializing,   ///< collecting a still window, aligning it against the map

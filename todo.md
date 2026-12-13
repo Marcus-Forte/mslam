@@ -1334,7 +1334,63 @@ Each step is one engineer task with its tests, reviewed before the next.
     hand-over; `bench_slam --switch <scan>=<mode>[,...]`; the TUM header's
     mode segments. Design review first on keyframe ids and the keyframe-stream
     epoch across pose-graph segments.
+  - **Part 1 result (2026-12-13, not ticked: part 2, the runtime switch, is
+    not built).** A localization start works end to end in `bench_slam` and
+    `mslam`:
+    - `SlamPipeline(slam, config, logger, output, std::optional<LocalizationStart>)`
+      (`LocalizationStart`: map, path, hash, hints, optional aligner); the
+      pipeline refuses a missing start, a start with the mapping mode, no IMU
+      or LiDAR, and a `Slam` not built on `map.registrationMap()` (new,
+      additive accessor of `LocalizationMap`); the loader is
+      `loadLocalizationMap()` (library `slam_loader`, `LocalizationMapLoader.hh`:
+      PLY with comments, provenance warnings, the floor-normal check, FNV-1a
+      64 of the file); `startHints()` is the pure hint list.
+    - Early dispatch in `processSyncedScan` and `reset`; `processImu` and
+      `processScan` throw `std::logic_error` in localization (they bypass the
+      synchronizer, so cannot say when to predict); `localizer()`,
+      `lastScanTracked()`, `localizationMapPath/Hash()`,
+      `localizationAcceptedScan/ConfirmedScan()`.
+    - Design in `docs/arch.md`, "Localization" (with the MSLAM-REQ-005
+      exemption); `requirements.md` untouched.
+    - Measured (dev container aarch64, GCC 16, `living_room_garden`, map =
+      `build/localization_probe/lrg_pg.ply`, `mslam_pose_graph.jsonc`):
+      accepted at scan 10, confirmed at 11, 1119 tracked, 0 Lost; 1 and 4
+      threads bit-identical (TUM and CSV byte for byte); final pose `0.043895746
+      -0.000513901 0.001767714` against the mapping run's map pose `0.044370475
+      -0.000735907 0.002387255`; per-row deviation from the mapping run's TUM:
+      median 4.0 mm / 1.2 mrad, p99 28.6 mm / 8.4 mrad, max 61.6 mm / 11.8 mrad
+      (the odometry TUM: 3.6 / 1.2, 29.7 / 10.9, 42.7 mm / 13.9 mrad), so the
+      mapping trajectory's own seams (max 9.9 mm) are not the scale of the
+      difference; the first 10 rows, the window, are 0.8 mm from the identity
+      the mapping run seeds them at. Mapping outputs and `register_scans`
+      are identical to `build/baseline/` (TUM and CSV byte for byte).
+    - Cross-session in the `full-house` map (default hint, real preprocessed
+      window, 4 threads): `living-room-v2` accepted at scan 10 (matched 100 %,
+      RMS 8.1 mm, information 0.142 / 1.219), 1465 tracked, 0 Lost, ends
+      Tracking; `full-house-fast` accepted at scan 10 (RMS 8.5 mm, information
+      0.154 / 1.263), 1200 tracked, then Lost at scan ~1205 (5 bad scans), never
+      recovered (209 Lost scans), `WaitingForPose` after the 10 s timeout, 1209
+      TUM rows; the matched fraction was below 50 % from CSV row 986 on, the
+      pose diverged from the same recording's mapping run (2.9 m at row 1100);
+      with `map.search_radius` 3 the outcome is identical, so it is not the
+      0.1 m reach. `living_room_garden` in the `full-house` map ends
+      `WaitingForPose` with no acceptance (3 windows, last `low_matched_fraction`
+      71.5 %, RMS 65.8 mm, information 0.217 / 0.859); with the preprocessed
+      window the information thresholds still pass for both accepted pairs
+      (0.14 and 1.2 against 0.03 and 0.1).
 - [ ] **Step 4e, test harness and integration suite.**
+  - Open items from the Step 4d part 1 result (2026-12-13):
+    - **Self-localization deviation.** `living_room_garden` in its own
+      pose-graph map deviates from the mapping run's rows by up to 61.6 mm /
+      11.8 mrad (pose-graph rows) and 42.7 mm / 13.9 mrad (odometry rows),
+      median 4.0 mm, p99 28.6 mm: far above the 9.9 mm seam bound planned
+      below. The cause is not known: where in the recording it happens (the
+      largest rows are about 729 and 742), at what speed, and with what fit.
+      Look before asserting a bound.
+    - **`full-house-fast` in the `full-house` map** (default hint, real
+      window): accepted at scan 10, matched fraction below 50 % from CSV row
+      986, Lost from about scan 1205, never recovers, `WaitingForPose` after
+      the timeout. `map.search_radius` 3 gives the same result.
   - `CountingOutput` counts transformed scans: one per processed scan in every
     strategy, so odometry and the pose graph keep working.
   - Suite `SlamLocalization` (one CTest entry): map `living_room_garden` with

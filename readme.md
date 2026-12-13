@@ -115,12 +115,20 @@ frame). An unknown value is rejected with an error naming both. The strategy is
 the mapping strategy and stays a separate key; the mode is meant to be
 switchable at runtime later (todo.md, "Localization-only mode").
 
-**In progress: a localization start is refused.** The configuration, the
-command-line options, the status field and the TUM header exist (Step 1 of the
-plan), but the pipeline throws `slam.mode localization is not implemented yet
-(todo.md, Step 4d)` at construction, so no binary silently maps when it was
-asked to localize. Everything the block below says about behaviour is the
-design, not what runs today.
+**A localization start runs (Step 4d, part 1).** `mslam` and `bench_slam` load
+the map (a PLY, with the provenance warnings of its header and a warning when
+its dominant horizontal surface is not facing +z), publish it once, wait for the
+sensor to be still for `init_scans` scans, align them to the map (the initial
+alignment below), and then register every scan against the frozen map: the
+pose is in the map's frame, and nothing is added to the map or to the pose
+graph (whatever `slam.strategy` says). Not there yet: switching mode at
+runtime, and the Lost and recovery values are provisional (Step 4e). The
+trajectory file of a localization run (`-t`, `--tum`) says `frame = map
+(localized against <file>, frozen)` with a hash of the map file's bytes
+(FNV-1a 64, not cryptographic) and has a row for every scan once the
+acceptance is confirmed, the scans of the initial window included, at the
+accepted pose. A localization start without a map, or with `imu` or `lidar`
+off, is an error before anything starts.
 
 The optional top-level `localization` block is parsed and validated in every
 mode (unknown keys are rejected, so a typo is found before a switch needs the
@@ -137,7 +145,7 @@ gates > 0, the counts >= 1, `init_max_refinements` >= `init_refine_candidates`,
 information thresholds >= 0; the errors name `localization.<key>`.
 
 The initial alignment itself (`InitialAligner`, `include/mslam/slam/localization/`,
-Step 4b) exists and is tested but is not wired into the pipeline yet (Step 4d);
+Step 4b) runs as the first stage of a localization start (Step 4d);
 `bench_align` (below) runs it offline. From a hint it scores a grid of
 candidates (headings from `initial_heading_sigma`, positions from
 `initial_position_sigma`) on the coarse map, refines the best distinct ones
@@ -273,9 +281,11 @@ mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
 - `-h, --help` the usage text.
 
 The options override the config file whatever their order, and the localization
-block is validated after them. Until the pipeline implements localization (Step
-4d) a localization start prints `error: slam.mode localization is not
-implemented yet (todo.md, Step 4d)` and exits with 1.
+block is validated after them. A localization start reads the map before the
+sensors and the server start: an unreadable or empty map is `error: ...` and
+exit code 1. In localization `--save-map` writes what the server published,
+i.e. the loaded map (nothing is added), and `-t` writes the trajectory of
+localization described under "Mode".
 
 ## Recording
 
@@ -807,9 +817,20 @@ the map to localize in (it overrides `localization.map`, a relative path is
 relative to the working directory, and it implies `--mode localization`; an error
 with `--mode mapping`) and `--initial-pose <x,y,z,heading>` (m, rad, map frame)
 overrides `localization.initial_pose` and needs a localization start. The
-localization block is validated after the overrides. Until Step 4d of the plan a
-localization run ends with `error: slam.mode localization is not implemented
-yet (todo.md, Step 4d)` and exit code 1.
+localization block is validated after the overrides. A localization run loads
+the map, replays the recording through the same pipeline and prints, after the
+usual lines, `localization:` (the final state, the map file, the windows
+aligned, restarted, accepted, discarded and given up, the scans at which the
+acceptance was made and confirmed (1-based), the tracked and Lost scans, the Lost
+runs and the longest one, the map's points and voxels and its hash, and the last
+pose) and `localization alignment:` (the last alignment: reason, matched
+fraction, RMS, uniqueness, the translation and rotation information, and its
+time). `--trajectory` has a row only for a scan that was registered and ended in
+Tracking or Lost; the scans of the initial window are in the `--tum` file only
+(written when the acceptance is confirmed). `--map` is read before the timer
+starts, once per run. Example: with the map a pose-graph run of `living_room_garden` saved,
+the same recording is accepted at scan 10, confirmed at 11 and tracks the 1119
+later scans with no Lost scan.
 
 `--strategy <odometry|pose_graph>` overrides `slam.strategy`. With
 `pose_graph` each run ends with `SlamPipeline::finish()` (the open keyframe

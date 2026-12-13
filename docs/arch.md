@@ -552,6 +552,68 @@ the published map; a keyframe not in the result yet gets `T_map_odom`), and
 `TumTrajectory.hh` writes and reads the TUM file. Nothing in the estimator reads
 the records, so no pose changes. Readme, "Trajectory export (TUM)".
 
+## Localization
+
+`slam.mode` localization (Step 4d part 1; the design is in todo.md,
+"Localization-only mode") runs the same `SlamPipeline` with a
+`LocalizationStart` (the loaded `LocalizationMap`, its path and file hash, the
+hints, an optional aligner) and a `Localizer` (the state machine, no I/O). The
+loader (`loadLocalizationMap()`, library `slam_loader`, shared by `mslam`,
+`bench_slam` and the tests) reads the PLY, logs the provenance and floor-normal
+warnings and builds the map; the core never reads a file.
+
+**Frames.** The map frame is the odom frame: `Slam` registers in the frozen
+fine map of the `LocalizationMap` (the pipeline refuses a `Slam` built on any
+other `IMap` object, and the map throws on `addScan`/`prune`/`clear`), so the
+estimator's pose is the map pose, no `T_map_odom` and no back end (the
+strategy key is ignored). The pose graph, the keyframe stream and the
+`StreamMap` re-send do not exist in this mode. The map is published once, at
+construction, as the chunks of `LocalizationMap::chunks()` in order, after
+`updateMode(Localization)`.
+
+**Dispatch.** `processSyncedScan` and `reset` start with `if (localizer_)` and
+call `processLocalizedScan` and `resetLocalization`; the mapping and pose-graph
+code below them is unchanged. `processImu` and `processScan` are low-level entry
+points that bypass the synchronizer and cannot say when the estimator may be
+predicted, so in localization they throw `std::logic_error`; scans come in
+through `processSyncedScan` (the live loop and `bench_slam` do).
+
+**Per scan** (the table is todo.md, "Behaviour"). The synchronizer's window is
+always taken. Initializing: `Slam` is not touched (no `Predict`); the scan is
+preprocessed as `processScan` does (rotation-only deskew, since no scan was
+registered since the reset) and given to `Localizer::onScan` with the window's
+samples; on `Accepted` the estimator is reset (`Slam::resetTo`) at the accepted
+pose and the end stamp of the accepting scan, which puts the IMU clock there so
+the next prediction integrates exactly the interval since. The acceptance is
+provisional: the next scan's samples must still be still (`Confirmed`), and only
+then are the rows of the window's scans written (at the accepted pose; a
+discarded acceptance writes nothing). Tracking and Lost: the samples and the
+split sample are predicted (the pose is published per sample), the scan is
+preprocessed (translation deskew when the previous scan used the IMU path),
+`Slam::Update` registers it, and `Localizer::onTracked` gets the fit and the
+estimate; the row of a scan that ended Tracking or Lost is the map pose,
+keyframe -1, not a seed. WaitingForPose: the scan is ignored, nothing is
+predicted. In every state exactly one transformed scan is published per scan,
+at the pose of the table (the prior while Initializing, the estimate while
+Tracking or Lost, the frozen last good pose or the prior while waiting), and
+outside Tracking and Lost the pose is published once per scan from
+`Localizer::output()`.
+
+**Reset.** `reset()` clears the synchronizer, the estimator (pose, velocity and
+biases), the `Localizer` (back to Initializing with the start hints) and the
+records. The map is not cleared and the output is not told to `reset()`, so the
+server's map epoch does not change and a viewer does not reload; the output
+gets the new pose.
+
+**Deadline (MSLAM-REQ-005).** The requirement is about the per-scan time in
+steady state. In Initializing the synchronous alignment of the window (tens of
+ms with 4 threads, `bench_slam`'s `alignment time`) runs inside one scan's
+processing, so live a scan can overrun the sampling interval and the next one be
+dropped by the input queue; this is accepted: the requirement is read for the
+Tracking state only, and the states Initializing, WaitingForPose and the Lost
+timeout are exempt. Part 2 of Step 4d (runtime switch) and Step 4e (the Lost
+policy) are not in this part.
+
 ## Notes
 
 - `SlamServer` is both a transport adapter (gRPC) and a live data publisher

@@ -176,6 +176,14 @@ std::shared_ptr<const VoxelHashMap> LocalizationMap::sharedMap() const {
   return map_;
 }
 
+std::shared_ptr<IMap> LocalizationMap::registrationMap() const {
+  if (!map_) {
+    throw std::logic_error(
+        "LocalizationMap::registrationMap: the map was released for mapping");
+  }
+  return map_;
+}
+
 std::shared_ptr<VoxelHashMap> LocalizationMap::releaseForMapping() {
   if (!map_) {
     throw std::logic_error(

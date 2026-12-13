@@ -32,19 +32,39 @@ std::size_t imuPathScans(const RegistrationStats &stats) {
   return stats.imu_scans + stats.dead_reckoning_scans;
 }
 
+// A pose as the output takes it: position and mslam's Euler angles.
+Pose3D poseToOutput(const Eigen::Affine3d &T) {
+  const Eigen::Matrix3d rotation = T.linear();
+  const Eigen::Vector3d translation = T.translation();
+  const Eigen::Vector3d euler = rotationToEuler(rotation);
+  Pose3D out;
+  out << translation.x(), translation.y(), translation.z(), euler.x(),
+      euler.y(), euler.z();
+  return out;
+}
+
 } // namespace
 
 SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
                            std::shared_ptr<spdlog::logger> logger,
-                           ISlamOutput &output)
+                           ISlamOutput &output,
+                           std::optional<LocalizationStart> localization)
     : slam_(slam), config_(config), logger_(std::move(logger)), output_(output),
       map_(slam.map()), preprocessor_(config.preprocessor, logger_),
       sync_(config.with_imu, config.preprocessor.points_per_second, logger_) {
   // Refused before anything is published, so no binary silently maps when it
-  // was asked to localize.
-  if (config_.mode == SlamMode::Localization) {
+  // was asked to localize (or the other way round).
+  if (config_.mode == SlamMode::Localization && !localization) {
     throw std::invalid_argument(
-        "slam.mode localization is not implemented yet (todo.md, Step 4d)");
+        "slam.mode localization needs a LocalizationStart (the map)");
+  }
+  if (config_.mode != SlamMode::Localization && localization) {
+    throw std::invalid_argument(
+        "a LocalizationStart needs slam.mode localization");
+  }
+  if (localization) {
+    startLocalization(*localization);
+    return;
   }
   output_.updateMode(SlamMode::Mapping);
   if (config_.strategy == SlamStrategy::PoseGraph) {
@@ -63,6 +83,50 @@ SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
                  toString(config_.preprocessor.downsample_filter));
 }
 
+void SlamPipeline::startLocalization(LocalizationStart &start) {
+  // Everything that can be refused is checked before the first publication.
+  if (!config_.with_imu || !config_.with_lidar) {
+    throw std::invalid_argument(
+        "a localization start needs the IMU and the LiDAR (stillness and the "
+        "initial alignment use both)");
+  }
+  if (!start.map.holdsMap()) {
+    throw std::invalid_argument("the LocalizationMap holds no map");
+  }
+  if (&start.map.map() != static_cast<const IMap *>(map_.get())) {
+    throw std::invalid_argument(
+        "the Slam must be constructed with the LocalizationMap's fine map "
+        "(LocalizationMap::registrationMap()): it tracks in the frozen map");
+  }
+  std::vector<AlignmentHint> hints = start.hints.empty()
+                                         ? startHints(config_.localization)
+                                         : std::move(start.hints);
+  std::unique_ptr<IInitialAligner> aligner = std::move(start.aligner);
+  if (aligner == nullptr) {
+    aligner = std::make_unique<InitialAligner>(
+        InitialAlignerParameters::fromLocalization(config_.localization),
+        logger_, config_.parameters.num_threads);
+  }
+  localization_map_path_ = std::move(start.map_path);
+  localization_map_hash_ = std::move(start.map_hash);
+  localizer_ = std::make_unique<Localizer>(
+      std::move(start.map), std::move(aligner), config_.localization,
+      std::move(hints), config_.imu_acceleration_scale, logger_);
+
+  // Published once, in order; nothing in localization adds to it.
+  output_.updateMode(SlamMode::Localization);
+  std::size_t points = 0;
+  for (const auto &chunk : localizer_->map().chunks()) {
+    if (chunk && !chunk->empty()) {
+      points += chunk->size();
+      output_.updateMapIncrement(chunk);
+    }
+  }
+  logger_->info("Localization start: map {} points ({} published), state {}",
+                localizer_->map().statistics().points_kept, points,
+                toString(localizer_->state()));
+}
+
 Pose3D SlamPipeline::outputPose() const {
   if (!corrected_) {
     return slam_.getPose();
@@ -77,11 +141,24 @@ Pose3D SlamPipeline::outputPose() const {
   return out;
 }
 
-void SlamPipeline::publishPose() { output_.updatePose(outputPose()); }
+void SlamPipeline::publishPose() {
+  if (localizer_) {
+    // Tracking and Lost publish the estimator's pose (per IMU sample); the
+    // other states the Localizer's: the prior, or the frozen last good pose.
+    const LocalizerOutput out = localizer_->output();
+    output_.updatePose(out.per_imu_sample ? outputPose()
+                                          : poseToOutput(out.pose));
+    return;
+  }
+  output_.updatePose(outputPose());
+}
 
 void SlamPipeline::pushImu(const msensor::IMUData &imu) { sync_.push(imu); }
 
 void SlamPipeline::processSyncedScan(const Scan &scan) {
+  if (localizer_) {
+    return processLocalizedScan(scan);
+  }
   sync_.take(scan, window_);
   for (const auto &imu : window_.samples) {
     processImu(imu);
@@ -93,6 +170,11 @@ void SlamPipeline::processSyncedScan(const Scan &scan) {
 }
 
 void SlamPipeline::processImu(const msensor::IMUData &imu) {
+  if (localizer_) {
+    throw std::logic_error(
+        "SlamPipeline::processImu: in localization the Localizer decides when "
+        "the estimator is predicted; use processSyncedScan()");
+  }
   logger_->debug("Processing IMU @ {}, delta {} ms, seq nr {}, "
                  "raw_acc=[{}, {}, {}], raw_gyro=[{}, {}, {}]",
                  imu.header.timestamp,
@@ -109,7 +191,13 @@ void SlamPipeline::processImu(const msensor::IMUData &imu) {
 
 void SlamPipeline::processScan(
     const Scan &scan, const std::vector<msensor::IMUData> &imu_samples) {
+  if (localizer_) {
+    throw std::logic_error(
+        "SlamPipeline::processScan: localization takes scans through "
+        "processSyncedScan() only");
+  }
   ++timings_.scans;
+  last_scan_tracked_ = init_scan_count_ >= kInitScans;
 
   if (init_scan_count_ < kInitScans) {
     initScan(scan);
@@ -345,6 +433,9 @@ void SlamPipeline::finish() {
 }
 
 void SlamPipeline::reset() {
+  if (localizer_) {
+    return resetLocalization();
+  }
   sync_.clear();
   previous_scan_used_imu_ = false;
   slam_.ResetPose();
@@ -368,6 +459,149 @@ void SlamPipeline::reset() {
   output_.reset();
   publishPose();
   logger_->info("SLAM reset: pose, map and scan records cleared");
+}
+
+// --- Localization ---------------------------------------------------------
+//
+// The methods below run only with a Localizer; the mapping code above never
+// reaches them and they never write the map (it is frozen: a stray write
+// throws).
+
+void SlamPipeline::predictLocalized(const msensor::IMUData &imu) {
+  logger_->debug("Processing IMU @ {}, delta {} ms, seq nr {}",
+                 imu.header.timestamp,
+                 (imu.header.timestamp - last_imu_time_ns_) * 1e-6,
+                 imu.header.sequence_number);
+  last_imu_time_ns_ = imu.header.timestamp;
+  const auto start = Clock::now();
+  slam_.Predict(imu);
+  timings_.predict += since(start);
+  publishPose();
+}
+
+void SlamPipeline::preprocessLocalized(const Scan &scan) {
+  const auto start = Clock::now();
+  if (config_.preprocessor.deskew_translation) {
+    deskew_motion_ = makeDeskewMotion();
+    // Initializing (and the scans ignored while waiting) deskew rotation-only,
+    // whatever previous_scan_used_imu_ says: no velocity is known there, the
+    // estimator was not predicted since its reset. Today the flag is false in
+    // those states (reset() and an acceptance clear it); a setPose after a
+    // Lost timeout (Step 5) would return to Initializing with it still true
+    // from the last tracked scan, and the window would be sheared by a stale
+    // velocity. There is no way to reach that state from the pipeline's API
+    // before Step 5, so no test covers it yet: Step 5 must add one (a window
+    // deskewed rotation-only after setPose from a tracked state).
+    if (localizer_->state() == LocalizationState::Initializing ||
+        localizer_->state() == LocalizationState::WaitingForPose) {
+      deskew_motion_.translate = false;
+    }
+    preprocessor_.process(scan, window_.samples, deskew_motion_,
+                          filtered_scan_);
+  } else {
+    preprocessor_.process(scan, window_.samples, filtered_scan_);
+  }
+  timings_.preprocess += since(start);
+}
+
+void SlamPipeline::publishLocalizedScan() {
+  // One pose (once per scan unless Tracking or Lost, which published per IMU
+  // sample) and exactly one transformed scan, at the Localizer's pose: the
+  // prior while Initializing, the estimate while tracking, the frozen last good
+  // pose while waiting.
+  publishPose();
+  transformCloud(localizer_->output().pose, filtered_scan_.points);
+  output_.updateTransformedScan(std::move(filtered_scan_.points));
+}
+
+void SlamPipeline::processLocalizedScan(const Scan &scan) {
+  ++timings_.scans;
+  last_scan_tracked_ = false;
+  // Always, or the synchronizer's queue overflows during a long initialization.
+  sync_.take(scan, window_);
+  const auto end_ns = static_cast<std::uint64_t>(
+      registrationTimeNs(scan, config_.preprocessor.points_per_second));
+
+  bool preprocessed = false;
+  if (localizer_->wantsScan()) {
+    // Initializing (the window takes the preprocessed scan; rotation-only
+    // deskew, since no scan was registered since the last reset), the first
+    // scan after an acceptance (its samples decide whether the sensor stayed
+    // still; the cloud is unused) or WaitingForPose (ignored). The estimator is
+    // not touched: no Predict.
+    static const PointCloud kNoPoints;
+    const bool initializing =
+        localizer_->state() == LocalizationState::Initializing;
+    if (initializing) {
+      preprocessLocalized(scan);
+      preprocessed = true;
+    }
+    const LocalizerDecision decision = localizer_->onScan(
+        window_.samples, initializing ? filtered_scan_.points : kNoPoints,
+        end_ns);
+    if (decision.outcome == LocalizerOutcome::Accepted) {
+      slam_.resetTo(decision.pose, decision.reset_stamp_ns);
+      previous_scan_used_imu_ = false;
+      accepted_scan_ = timings_.scans;
+    }
+    if (decision.outcome != LocalizerOutcome::Confirmed) {
+      if (!preprocessed) {
+        preprocessLocalized(scan);
+      }
+      publishLocalizedScan();
+      return;
+    }
+    // The sensor was still across the alignment: the window's scans have a pose
+    // each, written now, and this scan is registered like any other.
+    confirmed_scan_ = timings_.scans;
+    for (const std::uint64_t stamp : decision.window_stamps) {
+      ScanRecord record;
+      record.stamp_ns = static_cast<std::int64_t>(stamp);
+      record.T_odom_scan = decision.pose;
+      records_.push_back(record);
+    }
+  }
+
+  // Tracking and Lost: the normal path of a scan, without insertion, pruning,
+  // back end or map increment.
+  for (const auto &imu : window_.samples) {
+    predictLocalized(imu);
+  }
+  if (window_.split.has_value()) {
+    predictLocalized(*window_.split);
+  }
+  preprocessLocalized(scan);
+
+  auto start = Clock::now();
+  const auto imu_scans_before = imuPathScans(slam_.registrationStats());
+  slam_.Update(filtered_scan_);
+  previous_scan_used_imu_ =
+      imuPathScans(slam_.registrationStats()) > imu_scans_before;
+  timings_.update += since(start);
+
+  const Eigen::Affine3d estimate = slam_.getTransform();
+  localizer_->onTracked(slam_.lastFit(), estimate, end_ns);
+  last_scan_tracked_ = localizer_->lastScanTracked();
+  if (last_scan_tracked_) {
+    recordScan(scan, estimate, /*seed=*/false);
+  }
+  publishLocalizedScan();
+}
+
+void SlamPipeline::resetLocalization() {
+  sync_.clear();
+  previous_scan_used_imu_ = false;
+  slam_.ResetPose();
+  localizer_->reset();
+  records_.clear();
+  last_scan_tracked_ = false;
+  accepted_scan_.reset();
+  confirmed_scan_.reset();
+  // The map stays and the output is not reset: its map epoch is unchanged, so
+  // no viewer reloads the map.
+  publishPose();
+  logger_->info("SLAM reset (localization): estimator, synchronizer, records "
+                "and Localizer cleared; the map is kept");
 }
 
 } // namespace mslam

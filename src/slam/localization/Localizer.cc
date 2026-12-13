@@ -69,6 +69,15 @@ std::string_view toString(TrackTransition transition) {
   return "unknown";
 }
 
+std::vector<AlignmentHint>
+startHints(const LocalizationParameters &parameters) {
+  AlignmentHint hint;
+  hint.pose = parameters.initial_pose;
+  hint.position_sigma = parameters.initial_position_sigma;
+  hint.heading_sigma = parameters.initial_heading_sigma;
+  return {hint};
+}
+
 namespace {
 
 [[noreturn]] void refuse(const std::string &what) {

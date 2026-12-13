@@ -1022,6 +1022,14 @@ longest). `Pose3D` carries `localization_state` and `mode`, stamped from the las
 status (`UNKNOWN` and mapping outside localization); a pose goes out per IMU
 sample and the state changes per scan, so the stamp can lag by one scan.
 
+**Clients (Step 6, `client/`).** `client/tools/set_pose.py` and
+`client/tools/set_mode.py` send the two requests and poll `GetStatus` until the
+status shows the outcome of their id (accepted or rejected with the alignment
+reason, applied, no-op, refused with the reason, superseded, or a timeout; exit
+status 0, 1, 2); the viewer has a mode control, a mode and state row and a
+set-pose tool (click the position, set the heading, the scan drawn at the
+candidate pose, Send). Usage in `client/README.md`, "Localization controls".
+
 `SlamRunnerOptions::before_scan` is a seam for deterministic tests (null in the
 program): it is called on the loop thread right before the pending requests are
 applied for the scan about to be processed, so a request made there is applied

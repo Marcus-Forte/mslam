@@ -15,6 +15,8 @@ from geometry import euler_xyz_to_wxyz
 from keyframe_renderer import KeyframeRenderer
 from keyframe_store import KeyframeStore
 from keyframe_stream import stream_keyframes, uses_pose_graph
+from localization_panel import LocalizationPanel
+from localization_status import LocalizationView
 from map_renderer import MapRenderer
 from map_store import MapStore
 from map_stream import ServerTooOldError, StreamEnd, stream_map
@@ -128,7 +130,12 @@ class SlamViewerClient:
         # The SLAM server's own link to its sensor server (the LED above is the viewer's link to the SLAM server).
         self._sensor_led = self._viser_server.gui.add_html(sensor_led_html(SensorState.UNKNOWN, ""))
         self._graph_led = self._viser_server.gui.add_html("")
-        self._sensor_monitor = SensorStatusMonitor(self._control_stub, self._show_sensor, on_graph=self._show_graph)
+        self._sensor_monitor = SensorStatusMonitor(
+            self._control_stub,
+            self._show_sensor,
+            on_graph=self._show_graph,
+            on_localization=self._show_localization,
+        )
 
         self._follow_dropdown = self._viser_server.gui.add_dropdown(
             "Follow",
@@ -158,6 +165,15 @@ class SlamViewerClient:
         start_button = self._viser_server.gui.add_button("Start")
         stop_button = self._viser_server.gui.add_button("Stop")
         reset_button = self._viser_server.gui.add_button("Reset")
+        # Mode switch and set-pose tool, next to the buttons above; hidden until the server reports localization.
+        self._localization_panel = LocalizationPanel(
+            self._viser_server,
+            self._control_stub,
+            node_prefix=f"{WORLD_NODE}/slam",
+            get_prior=self._get_latest_pose,
+            get_root=self._get_world_root,
+            point_size=point_size * SCAN_POINT_SIZE_SCALE,
+        )
         reset_camera_button = self._viser_server.gui.add_button(
             RESET_CAMERA_LABEL, hint="Look at the origin from the default viewpoint (shortcut: R)."
         )
@@ -234,6 +250,18 @@ class SlamViewerClient:
     def _show_graph(self, info: GraphInfo) -> None:
         self._graph_led.content = graph_led_html(info)
 
+    def _show_localization(self, view: LocalizationView) -> None:
+        self._localization_panel.show_status(view)
+
+    def _get_latest_pose(self) -> Transform:
+        with self._pose_lock:
+            return self._latest_pose
+
+    def _get_world_root(self) -> Transform:
+        return np.asarray(self._world_frame.wxyz, dtype=np.float64), np.asarray(
+            self._world_frame.position, dtype=np.float64
+        )
+
     def _log_stream_exception(self, stream_name: str, exc: Exception) -> None:
         if isinstance(exc, ServerTooOldError):
             # One clear error; the retry loop keeps trying at the normal interval, quietly.
@@ -268,6 +296,7 @@ class SlamViewerClient:
         self._correspondence_cloud.points = empty_points
         self._correspondence_cloud.colors = empty_colors
 
+        self._localization_panel.on_scan(empty_points)
         self._set_latest_pose(IDENTITY)
 
     def _run_stream(
@@ -389,6 +418,7 @@ class SlamViewerClient:
         points = to_viser_points(scan_snapshot)
         self._scan_cloud.points = points
         self._scan_cloud.colors = np.tile(SCAN_COLOR, (len(points), 1))
+        self._localization_panel.on_scan(points)
         logger.debug("Rendered transformed scan with %d points", len(points))
 
     def _update_correspondence_cloud(self, correspondences: lidar_pb2.PointCloud3) -> None:

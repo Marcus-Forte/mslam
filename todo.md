@@ -1662,7 +1662,7 @@ Each step is one engineer task with its tests, reviewed before the next.
     the two slots and the superseded list, taken for a few instructions by the
     requesting threads and by the loop when it drains, never while calling the
     pipeline, plus an atomic flag to skip the lock).
-- [ ] **Step 6, clients (Python).**
+- [x] **Step 6, clients (Python).** (2026-12-14)
   - Regenerate only `slam_pb2*`.
   - `client/tools/set_pose.py`.
   - `client/tools/set_mode.py`, and a mode control (mapping / localization)
@@ -1673,6 +1673,42 @@ Each step is one engineer task with its tests, reviewed before the next.
     drawn at the prior as feedback.
   - Tests in `client/tests`. The viewer already treats an unknown strategy
     value as the `StreamMap` path (`keyframe_stream.py`, `sensor_status.py`).
+  - **Result (2026-12-14).**
+    - Stubs: `slam_pb2.py`, `.pyi` and `_grpc.py` only, from `../grpc/slam.proto`
+      with the environment's grpcio-tools 1.78.0 (protobuf gencode 6.31.1, the
+      header the files already had); `git diff --stat client/proto_gen` is
+      those three files.
+    - New: `localization_control.py` (send and poll, shared by the tools and
+      the viewer), `localization_status.py` (the mode and state rows),
+      `placement.py` (heading, candidate pose, the scan moved from the prior to
+      it, the click ray), `localization_panel.py` (the viser controls),
+      `tools/set_pose.py`, `tools/set_mode.py`. Changed: `viewer.py` (panel,
+      scan hook), `sensor_status.py` (`on_localization` callback).
+      Hidden until the status has a localization part, so an old server looks
+      as before.
+    - Tests: 133 `unittest` tests in `client/`, 85 before plus 48 new (22 in
+      `test_localization_control`, 9 in `test_localization_status`, 17 in
+      `test_placement`); ruff check and format clean.
+    - Live (the dev container `bold_lichterman`, port 50052 published,
+      `mslam_pose_graph.jsonc` with a `--map` made by `bench_slam
+      --strategy pose_graph --save-map` of `living_room_garden`, replayed by
+      `playback_publisher` at 0.25x): `set_pose` at the identity accepted
+      (matched 100 %, RMS 7.5 mm, exit 0); `set_pose` 6 m / 4 m / 150 deg with
+      0.3 m / 10 deg sigmas rejected, `low_matched_fraction` (28.9 %, 90.1 mm,
+      exit 1); `set_mode mapping` while tracking applied, `set_mode
+      localization` applied (back to Tracking at once), again a no-op;
+      `set_mode mapping` while Initializing refused ("the Localizer is
+      initializing: there is no trustworthy pose to map from", exit 1);
+      `set_pose` in the mapping mode `FAILED_PRECONDITION` (exit 1); a request
+      during motion times out (exit 2: the initialization needs a still
+      window, and the recording moves after its first seconds).
+    - The viewer's panel, driven through its handlers against that server (no
+      browser): hidden before the first status, then `Mode: localization,
+      Initializing`, `Tracking` with `Last alignment: accepted, 100.0 %
+      matched, RMS 7.6 mm`, `Mode: mapping` with the set-pose controls
+      disabled and the hint shown, back to `Mode: localization, Tracking`.
+      Not seen: Lost and Waiting for pose live (unit-tested), and nothing
+      was looked at in a browser.
 - [ ] **Step 7, normals across scans.**
   - `IcpWorkspace::begin` keeps the normal cache when the map pointer and
     `contentVersion()` are equal and not `nullopt`.

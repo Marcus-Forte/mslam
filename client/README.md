@@ -36,7 +36,15 @@ poses arrive in bursts (one per IMU sample, about 10 per scan). The old Follow P
 shook, because viser animates a camera position set by the server over 50 ms but applies its look-at at once. It
 also dragged behind the sensor, because the camera state the browser reports back lags behind what was set.
 
-Generate Python stubs when the SLAM or lidar proto files change:
+Generate Python stubs when the SLAM or lidar proto files change. When only `slam.proto` changed (a new RPC or
+message, as `SetPose` and `SetMode` were), regenerate only `slam_pb2*`, passing just `../grpc/slam.proto`, so the lidar
+and header stubs do not change:
+
+```bash
+uv run python -m grpc_tools.protoc -I../grpc -I../third_party/msensor/proto --python_out=proto_gen --grpc_python_out=proto_gen --pyi_out=proto_gen ../grpc/slam.proto
+```
+
+All three, when `lidar.proto` or `header.proto` changed:
 
 ```bash
 uv run python -m grpc_tools.protoc -I../grpc -I../third_party/msensor/proto --python_out=proto_gen --grpc_python_out=proto_gen --pyi_out=proto_gen ../third_party/msensor/proto/header.proto ../third_party/msensor/proto/lidar.proto ../grpc/slam.proto
@@ -49,6 +57,55 @@ Run the viewer:
 ```bash
 uv run slam_client.py --server-addr 127.0.0.1:50052
 ```
+
+## Localization controls
+
+Needs a SLAM server with localization (`SetPose`, `SetMode`, `SlamStatus.localization`; contract in the readme,
+"Control requests"). Against an older server none of this is shown or works: the viewer looks as before, and the tools
+report the `UNIMPLEMENTED` error.
+
+**Tools.** Both take `--server host:port` (default `127.0.0.1:50052`) and `--timeout` seconds (default 30), send the
+request, print its id, then poll `GetStatus` (2 Hz) until the status shows the outcome of that id. The shared logic is
+`localization_control.py` (`send_set_pose`, `send_set_mode`, `await_outcome`); `tests/test_localization_control.py`
+drives it with a fake stub.
+
+```bash
+uv run python tools/set_pose.py --server 127.0.0.1:50052 --x 1.2 --y -0.5 --heading 90 [--z 0.0] [--position-sigma 0.5] [--heading-sigma 14.9]
+uv run python tools/set_mode.py localization   # or mapping
+```
+
+- `set_pose.py`: the pose is in the map's frame, metres; `--heading` and `--heading-sigma` are in **degrees** on the
+  command line and go on the wire in radians. The sigmas default to the config's `initial_position_sigma` (0.5 m) and
+  `initial_heading_sigma` (0.26 rad, 14.9 deg). Without `--z` the server keeps its current z. The sensor must be still for
+  the window (`init_scans` still scans, `init_attempts` windows). The outcome is the state of the initialization that
+  request started: `Tracking` with an accepted alignment is accepted; `Waiting for pose` after the attempts is rejected,
+  with the alignment reason, matched fraction and RMS. A request that is refused (with the server's reason), superseded
+  by a newer one or overtaken by a reset or a mode switch says so.
+- `set_mode.py`: reports applied, no-op (already in that mode) or refused (with the reason: the map is still seeding,
+  nothing published yet, the localizer is not Tracking when leaving localization).
+- Exit status of both: 0 accepted, applied or no-op; 1 rejected, refused, superseded, or an error answer of the server
+  (`INVALID_ARGUMENT`, `FAILED_PRECONDITION` such as `SetPose` in the mapping mode, `UNAVAILABLE` while the server has
+  no SLAM loop yet), with its details printed; 2 timeout, or the server unreachable.
+
+**Viewer.** The controls appear when the server's status has a localization part, next to Start, Stop and Reset:
+
+- A row under the LEDs, `Mode: mapping`, or `Mode: localization, <state>` with the state Initializing, Tracking, Lost
+  or Waiting for pose (the last two in bold), and a second row with the last alignment (reason, matched fraction, RMS)
+  once a window has been aligned (`localization_status.py`).
+- **Mode** buttons (Mapping, Localization) send `SetMode` and show the request pending, then its outcome. A refusal's
+  reason stays until the next request.
+- **Set pose** folder (`localization_panel.py`, the geometry in `placement.py`). It is disabled with a hint in the
+  mapping mode. Tick **Place**: the position and heading start at the pose on screen. Click a point in the scene for the
+  position (the click is taken on the horizontal plane at the sensor's height, through the follow view's frame), set the
+  heading with the slider (degrees) or type x and y. The latest scan is drawn in orange moved to that pose, with an axis
+  triad: undo the pose the server drew the scan at (the pose stream's), apply the candidate (the prior's roll and pitch,
+  the asked heading, its z). The two sigma fields (metres, degrees) default as above. **Send** sends `SetPose` and shows
+  the outcome as the tool does; an accepted one unticks Place.
+- viser limits: a scene click gives a ray, not a point, so the position is the ray's hit on the horizontal plane at the
+  sensor's z (a wall or the floor under a different z is not picked); one click callback serves the whole scene, so it
+  does nothing unless Place is ticked. The heading is a slider, not a drag handle: viser's transform-control gizmo is
+  there but was not used, since it moves in 3D and the request has no roll, pitch or z. The tool needs a browser to
+  click, so the click and the preview were exercised through the viewer's handlers (see todo.md), not by hand.
 
 ## Map stream
 

@@ -27,6 +27,7 @@ from typing import Any
 import grpc
 
 from connection import led_row_html
+from localization_status import LocalizationView, view_from_status
 
 PROTO_GEN_DIR = Path(__file__).resolve().parent / "proto_gen"
 if str(PROTO_GEN_DIR) not in sys.path:
@@ -115,14 +116,20 @@ class SensorStatusMonitor:
         poll_interval: float = POLL_INTERVAL_SEC,
         rpc_timeout: float = RPC_TIMEOUT_SEC,
         on_graph: Callable[[GraphInfo], None] | None = None,
+        on_localization: Callable[[LocalizationView], None] | None = None,
     ) -> None:
         """`on_graph(info)` (optional) is called from the polling thread when the pose-graph part of the status
-        changes, and once at start with the default (odometry) info."""
+        changes, and once at start with the default (odometry) info. `on_localization(view)` (optional) likewise
+        for the localization part: the default (absent) view at start, and again whenever it changes, also back to
+        the default when the SLAM server cannot be reached."""
         self._stub = stub
         self._on_change = on_change
         self._on_graph = on_graph
         self._graph = GraphInfo()
         self._latest_graph: GraphInfo | None = None
+        self._on_localization = on_localization
+        self._localization = LocalizationView()
+        self._latest_localization = LocalizationView()
         self._poll_interval = poll_interval
         self._rpc_timeout = rpc_timeout
         self._state = SensorState.UNKNOWN
@@ -137,10 +144,12 @@ class SensorStatusMonitor:
         try:
             status = self._stub.GetStatus(slam_pb2.Empty(), timeout=self._rpc_timeout)
         except grpc.RpcError as exc:
+            self._latest_localization = LocalizationView()
             if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
                 return SensorState.SERVER_TOO_OLD, ""
             return SensorState.SERVER_UNREACHABLE, ""
         self._latest_graph = graph_info_from_status(status)
+        self._latest_localization = view_from_status(status)
         return state_from_status(status), status.sensor_address
 
     def start(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:
@@ -148,6 +157,8 @@ class SensorStatusMonitor:
         self._on_change(self._state, self._address)
         if self._on_graph is not None:
             self._on_graph(self._graph)
+        if self._on_localization is not None:
+            self._on_localization(self._localization)
         self._thread = threading.Thread(target=self._loop, args=(should_stop, wait), daemon=True)
         self._thread.start()
 
@@ -161,6 +172,9 @@ class SensorStatusMonitor:
             if self._on_graph is not None and self._latest_graph not in (None, self._graph):
                 self._graph = self._latest_graph
                 self._on_graph(self._graph)
+            if self._on_localization is not None and self._latest_localization != self._localization:
+                self._localization = self._latest_localization
+                self._on_localization(self._localization)
             if wait(self._poll_interval):
                 return
 

@@ -85,6 +85,16 @@ class SlamServiceStub(object):
                 request_serializer=slam__pb2.Empty.SerializeToString,
                 response_deserializer=slam__pb2.Empty.FromString,
                 _registered_method=True)
+        self.SetPose = channel.unary_unary(
+                '/sensors.SlamService/SetPose',
+                request_serializer=slam__pb2.SetPoseRequest.SerializeToString,
+                response_deserializer=slam__pb2.SetPoseReply.FromString,
+                _registered_method=True)
+        self.SetMode = channel.unary_unary(
+                '/sensors.SlamService/SetMode',
+                request_serializer=slam__pb2.SetModeRequest.SerializeToString,
+                response_deserializer=slam__pb2.SetModeReply.FromString,
+                _registered_method=True)
         self.GetStatus = channel.unary_unary(
                 '/sensors.SlamService/GetStatus',
                 request_serializer=slam__pb2.Empty.SerializeToString,
@@ -163,6 +173,42 @@ class SlamServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def SetPose(self, request, context):
+        """Localization: starts a new initialization at the given hint, from any
+        state (the way out of Lost and WaitingForPose). Returns at once with a
+        request id; the SLAM thread applies it between two scans and does not
+        stop. The latest request wins: a newer one replaces a pending one, which
+        ends SUPERSEDED. Hold the sensor still for the window.
+
+        Errors, returned by the call: INVALID_ARGUMENT for a non-finite value or a
+        negative sigma; FAILED_PRECONDITION when the server's current mode is not
+        localization; UNAVAILABLE when no control is attached (the server starts
+        before the SLAM loop does, retry). What depends on the state the SLAM
+        thread finds when it applies the request is NOT an error of the call: it
+        comes through GetStatus under the request id (a SetPose after a pending
+        SetMode that changed the mode to mapping is REFUSED there). The alignment
+        itself is judged later still: LocalizationStatus.episode_request_id is the
+        request id once its hint is the current one, with the alignment fields
+        holding the verdict (ACCEPTED, HIGH_RMS, ...).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SetMode(self, request, context):
+        """Switches the mode between two scans, without stopping processing; asking
+        for the current mode is a no-op that returns OK. Latest wins, as for
+        SetPose. Errors, returned by the call: UNAVAILABLE when no control is
+        attached; INVALID_ARGUMENT for a mode this server does not know;
+        FAILED_PRECONDITION when the configuration has the IMU or the LiDAR off
+        (a switch can never succeed then). The refusals that depend on the run
+        (the map is still seeding, nothing published yet, not Tracking when
+        leaving localization) come through GetStatus under the request id.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def GetStatus(self, request, context):
         """One-shot status, cheap enough to poll about once per second.
         """
@@ -222,6 +268,16 @@ def add_SlamServiceServicer_to_server(servicer, server):
                     servicer.Reset,
                     request_deserializer=slam__pb2.Empty.FromString,
                     response_serializer=slam__pb2.Empty.SerializeToString,
+            ),
+            'SetPose': grpc.unary_unary_rpc_method_handler(
+                    servicer.SetPose,
+                    request_deserializer=slam__pb2.SetPoseRequest.FromString,
+                    response_serializer=slam__pb2.SetPoseReply.SerializeToString,
+            ),
+            'SetMode': grpc.unary_unary_rpc_method_handler(
+                    servicer.SetMode,
+                    request_deserializer=slam__pb2.SetModeRequest.FromString,
+                    response_serializer=slam__pb2.SetModeReply.SerializeToString,
             ),
             'GetStatus': grpc.unary_unary_rpc_method_handler(
                     servicer.GetStatus,
@@ -499,6 +555,60 @@ class SlamService(object):
             '/sensors.SlamService/Reset',
             slam__pb2.Empty.SerializeToString,
             slam__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SetPose(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/sensors.SlamService/SetPose',
+            slam__pb2.SetPoseRequest.SerializeToString,
+            slam__pb2.SetPoseReply.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SetMode(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/sensors.SlamService/SetMode',
+            slam__pb2.SetModeRequest.SerializeToString,
+            slam__pb2.SetModeReply.FromString,
             options,
             channel_credentials,
             insecure,

@@ -14,6 +14,7 @@
 
 #include <Eigen/Dense>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -175,6 +176,37 @@ struct InitialAlignment {
   bool accepted() const { return reason == AlignmentReason::Accepted; }
 };
 
+/// Whether @p hint is usable: every field finite, both sigmas >= 0. The rule of
+/// InitialAligner::align(), shared with whoever holds a hint before it is
+/// aligned (Localizer), so a bad hint is refused where it is given.
+inline bool isValidHint(const AlignmentHint &hint) {
+  return std::isfinite(hint.pose.x) && std::isfinite(hint.pose.y) &&
+         std::isfinite(hint.pose.z) && std::isfinite(hint.pose.heading) &&
+         std::isfinite(hint.position_sigma) && hint.position_sigma >= 0.0 &&
+         std::isfinite(hint.heading_sigma) && hint.heading_sigma >= 0.0;
+}
+
+/**
+ * @brief The seam between the localization state machine and the alignment: a
+ * window of still scans, the gravity direction and a hint in, an
+ * InitialAlignment out.
+ *
+ * Contract (InitialAligner is the implementation; tests use scripted fakes):
+ * the call depends only on its arguments and the implementation's own
+ * parameters, writes nothing outside them, and throws std::invalid_argument for
+ * a hint that isValidHint() refuses. One object serves one caller at a time.
+ */
+class IInitialAligner {
+public:
+  virtual ~IInitialAligner() = default;
+
+  /// See InitialAligner::align() for the arguments.
+  virtual InitialAlignment align(const IMap &fine, const VoxelHashMap &coarse,
+                                 const PointCloud &window,
+                                 const Eigen::Vector3d &specific_force,
+                                 const AlignmentHint &hint) = 0;
+};
+
 /**
  * @brief The global part of a localization start: from a hint, a window of
  * still scans and the gravity direction to a pose in the frozen map, or a
@@ -198,7 +230,7 @@ struct InitialAlignment {
  * costs 4913 voxel probes per empty query). The coarse map is the caller's
  * too; it carries its own radius (coarseMapParameters()).
  */
-class InitialAligner {
+class InitialAligner : public IInitialAligner {
 public:
   /// @param num_threads as `slam.num_threads` (1 sequential, 0 every hardware
   /// thread). The result does not depend on it.
@@ -219,7 +251,7 @@ public:
   InitialAlignment align(const IMap &fine, const VoxelHashMap &coarse,
                          const PointCloud &window,
                          const Eigen::Vector3d &specific_force,
-                         const AlignmentHint &hint);
+                         const AlignmentHint &hint) override;
 
   const InitialAlignerParameters &parameters() const { return parameters_; }
 

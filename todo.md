@@ -980,8 +980,8 @@ Each step is one engineer task with its tests, reviewed before the next.
       - `bench_align` stops with an error when no IMU sample falls inside the
         window's time span (a recording whose IMU stream starts after the
         first scan).
-- [ ] **Step 4c, the `Localizer` state machine.** Pure, tested with a fake
-  aligner.
+- [x] **Step 4c, the `Localizer` state machine** (done 2026-12-13, result
+  below). Pure, tested with a fake aligner.
   - It covers:
     - the states and their transitions;
     - the hint candidates, the attempts and the stillness check;
@@ -991,6 +991,101 @@ Each step is one engineer task with its tests, reviewed before the next.
   - It adds `lastScanTracked()`, answered after the scan is processed.
     `seeding()` is queried before a scan is processed (`bench_slam.cc:540`), so
     it cannot say whether the last init scan got a pose.
+  - **Result.** New `include/mslam/slam/localization/Localizer.hh`,
+    `src/slam/localization/Localizer.cc` (in `slam`) and `test/test_localizer.cc`
+    (`test_localizer`); `InitialAligner.hh` gained the interface
+    `IInitialAligner` (`align()` with the aligner's signature) and the shared
+    `isValidHint()`, and `InitialAligner` is a subclass with `override` (no
+    behaviour change: `bench_align` prints the same pose). No change to
+    `SlamPipeline`, `Slam`, `main.cc`, `bench_slam` or the config: no new key,
+    and the one new constant, `kMaxStillImuGapNs` (100 ms), is not one.
+    - **The API** (4d is a dispatch on it). The `Localizer` owns the
+      `LocalizationMap` (`map()`), the aligner (`unique_ptr<IInitialAligner>`),
+      the `LocalizationParameters`, the hint list and the accelerometer scale;
+      the constructor refuses a map without a coarse map, an empty or invalid
+      hint list, a zero count and a bad scale (`std::invalid_argument`).
+      Per scan: `wantsScan()` (Initializing, WaitingForPose, or the first scan
+      after an acceptance) then `onScan(imu, cloud, end_ns)` returns a
+      `LocalizerDecision` (`Collecting`, `WindowRestarted` + `WindowRestart`
+      {Motion, ImuGap, NoImu} + `acceptance_discarded`, `Rejected` and `GaveUp`
+      with attempt n of N and the reason, `Accepted` with the map-frame pose
+      and `reset_stamp_ns` for `Slam::resetTo` (provisional: no row yet,
+      `lastScanTracked()` false, `window_stamps` empty), `Confirmed` with that
+      pose and the stamps of every window scan, the accepting one last (4d
+      writes their rows then), `Ignored`); after `Slam::Update`,
+      `onTracked(fit, estimate, end_ns)` returns a `TrackTransition` (none,
+      `EnteredLost`, `Recovered`, `TimedOut`). `setPose(hint)` and `reset()`;
+      `output()` = {state, pose, `lost`, `per_imu_sample`}; `state()`,
+      `attempts()`, `lastAlignment()`, `acceptedAtNs()`, `lastGoodPose()`,
+      `counters()` (windows aligned, restarts, accepted, discarded acceptances,
+      gave up, tracked scans, Lost runs, Lost scans, longest Lost run) and
+      `lastScanTracked()`. 4d: `if (wantsScan()) { d = onScan(...); if not
+      Confirmed: act on d, publish output(), done }`, then `Update`,
+      `onTracked`.
+    - **Decisions** (the brief's rules held; these are what it left open):
+      - A restart (motion, gap, no samples) drops the collected scans and the
+        scan that triggered it; the next scan starts the window, and the gap
+        reference is forgotten. A rejected window keeps the gap reference.
+        A moving run counts across scans; a NaN sample is moving; a
+        timestamp going backwards is a gap.
+      - The mean specific force is over the window's scaled samples, in order;
+        a scan's samples are committed only if the scan is still.
+      - `SearchTooLarge` gives up at once only when **every** hint of the
+        window gave it (with several hints another one may still run). The
+        reason of a rejected window is the last hint's.
+      - The prior uses the first hint and the window's samples so far; after a
+        restart the window is empty, so it is level again. A rejected or
+        accepted window's prior is computed before the window is dropped.
+      - The acceptance is provisional (review, 2026-12-13): rows wait for
+        `Confirmed`, so a discarded acceptance writes and retracts nothing,
+        and the confirmed scan is counted as tracked once, by `onTracked()`.
+      - A discarded acceptance drops the last good pose again and gives the
+        attempt back (`attempts()` is as before the window); it is not bounded,
+        so a sensor that keeps moving after each acceptance repeats the
+        alignment (a cost, not a loop: each needs `init_scans` still scans).
+        A first scan with no sample counts as a gap.
+      - Lost: the timeout runs from the stamp of the scan that entered Lost
+        and fires when it is exceeded (`>`); a recovering scan wins over the
+        timeout; the scan on which it fires ends in WaitingForPose, so it has
+        no row (`lastScanTracked()` false) and `output()` is already the
+        frozen last good pose. A Lost scan between the gates keeps Lost and
+        resets the recover count, and counts as "not bad" for the last good
+        pose. `lost_scans` counts scans that ended in Lost, the entering one
+        included.
+      - `lastScanTracked()` is true when `onTracked()` left the scan in
+        Tracking or Lost (every tracked scan, the confirmed one through its own
+        `onTracked()`); false for the accepting scan, and after `setPose()` /
+        `reset()`.
+      - `setPose()` and `reset()` keep the map and the counters and **clear the
+        last good pose** (the operator says the sensor is elsewhere; the
+        estimator starts afresh), so a WaitingForPose reached afterwards shows
+        the new prior. `reset()` brings back the start hints.
+      - `reset_stamp_ns` is the accepting scan's end stamp: the estimator's IMU
+        clock goes where the synchronizer's split sample puts it.
+      - `onScan()` in Tracking or Lost without a pending acceptance, and
+        `onTracked()` anywhere else (or before the first scan is confirmed),
+        throw `std::logic_error`: they are dispatch bugs.
+    - **Tests** (86, all in `test_localizer`, 0.12 s; `ctest --preset gcc` 689
+      tests, 30.9 s, up from 603): the window, the force and the hint passed to
+      the aligner (bit for bit), motion from the gyro and the accelerometer at
+      the limit and one below, runs across scans, gaps (at and over the limit,
+      inside a scan, between scans, backwards), a scan with no samples,
+      attempts and the give-up, `SearchTooLarge`, several hints (order, first
+      acceptance wins, one attempt), the provisional acceptance, the confirmed and
+      the discarded acceptance (motion, gap, no samples, no rows, no pose to fall back on),
+      the Lost and recovery boundaries at N and N - 1 and at the gates, the
+      timeout in stamps, `setPose` and `reset()` from each of six situations
+      (`TEST_P`), `lastScanTracked()`, the output per state (a prior tilted by
+      the force, level before a sample, frozen in WaitingForPose), and the real
+      `InitialAligner` behind the interface accepting two still scans of the
+      asymmetric room (0.12 s). Two mutations (`>` for `>=` in the motion run
+      and in the timeout) fail 8 tests.
+    - **Verified** against `build/baseline/`: `bench_slam` with
+      `mslam.jsonc` and `mslam_pose_graph.jsonc` on `living_room_garden` and
+      `register_scans` on `test/data/registration`: identical, timings aside;
+      `bench_align` a1: `-0.000421344 -0.000096776 0.000340721 0.000020044
+      0.000076582 -0.000011740`. Not run: the integration suites (nothing in
+      them uses the new code), sanitizers.
 - [ ] **Step 0b, the real basin and gates.**
   - Measured with the aligner on the cross-session pairs of Step 0a, and in
     the simulator on a second scripted `two_rooms` trajectory that starts
@@ -1008,7 +1103,9 @@ Each step is one engineer task with its tests, reviewed before the next.
   - The early dispatch, and the map published at construction.
   - The output contract above: one transformed scan per processed scan.
   - Records:
-    - the accepted window's rows are written at acceptance;
+    - the accepted window's rows are written at confirmation (the first scan
+      after the acceptance is still: `Localizer` returns `Confirmed` with the
+      pose and the window's stamps); a discarded acceptance writes none;
     - rejected and waiting scans get no rows;
     - Lost rows are kept.
   - The TUM header says "frame = map (localized against <file>, frozen)" and

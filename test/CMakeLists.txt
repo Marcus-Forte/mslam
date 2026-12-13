@@ -165,6 +165,12 @@ target_link_libraries(test_initial_aligner slam maps GTest::gtest_main)
 
 gtest_discover_tests(test_initial_aligner)
 
+add_executable(test_localizer
+test_localizer.cc)
+target_link_libraries(test_localizer slam maps GTest::gtest_main)
+
+gtest_discover_tests(test_localizer)
+
 add_executable(test_pose_graph_optimizer
 test_pose_graph_optimizer.cc)
 target_link_libraries(test_pose_graph_optimizer slam GTest::gtest_main)

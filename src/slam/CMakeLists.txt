@@ -4,6 +4,7 @@ registration/PointToPlaneRegistration.cc
 registration/ImuRegistration.cc
 registration/IcpWorkspace.cc
 localization/InitialAligner.cc
+localization/Localizer.cc
 CorrespondenceFinder.cc
 CorrespondenceFinderLogger.cc
 NormalEstimator.cc

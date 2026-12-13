@@ -299,10 +299,7 @@ InitialAlignment InitialAligner::align(const IMap &fine,
   const auto start = Clock::now();
   const InitialAlignerParameters &p = parameters_;
 
-  if (!std::isfinite(hint.pose.x) || !std::isfinite(hint.pose.y) ||
-      !std::isfinite(hint.pose.z) || !std::isfinite(hint.pose.heading) ||
-      !std::isfinite(hint.position_sigma) || hint.position_sigma < 0.0 ||
-      !std::isfinite(hint.heading_sigma) || hint.heading_sigma < 0.0) {
+  if (!isValidHint(hint)) {
     throw std::invalid_argument(
         "InitialAligner::align: the hint must be finite with sigmas >= 0");
   }

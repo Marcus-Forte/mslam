@@ -87,7 +87,11 @@ uv run python tools/set_mode.py localization   # or mapping
   (`INVALID_ARGUMENT`, `FAILED_PRECONDITION` such as `SetPose` in the mapping mode, `UNAVAILABLE` while the server has
   no SLAM loop yet), with its details printed; 2 timeout, or the server unreachable.
 
-**Viewer.** The controls appear when the server's status has a localization part, next to Start, Stop and Reset:
+**Viewer.** The controls appear when the server's status has a localization part, next to Start, Stop and Reset. Known
+limit: a localization start publishes that status at once, but a mapping start does not publish one until the first
+`SetMode` or `SetPose` request (or a mode switch), so in a mapping session the Mode buttons and the Set pose folder stay
+hidden until someone sends one request, for example `uv run python tools/set_mode.py mapping` (a no-op that makes the
+server publish its status). Not fixed yet (found 2026-12-14). The controls:
 
 - A row under the LEDs, `Mode: mapping`, or `Mode: localization, <state>` with the state Initializing, Tracking, Lost
   or Waiting for pose (the last two in bold), and a second row with the last alignment (reason, matched fraction, RMS)
@@ -106,6 +110,33 @@ uv run python tools/set_mode.py localization   # or mapping
   does nothing unless Place is ticked. The heading is a slider, not a drag handle: viser's transform-control gizmo is
   there but was not used, since it moves in 3D and the request has no roll, pitch or z. The tool needs a browser to
   click, so the click and the preview were exercised through the viewer's handlers (see todo.md), not by hand.
+
+**Walk-through (a map, a start, a switch, a pose).** The user guide is the readme's section "Localization" (making a
+map, the origin, the states, the limits); this is the client side of it. Checked 2026-12-14 against `mslam` in the dev
+container, with the server port 50052 published and `playback_publisher` replaying `living_room_garden`: the `mslam`,
+replay and `tools/` commands below ran as written. The viewer itself was not driven in a browser for this walk-through
+(see "Viewer" above and todo.md, Step 6), so steps 3 and 4 describe what its handlers do.
+
+1. Make a map (readme, "Localization", "Making a map"), for example `build/gcc/mslam -c config/mslam.jsonc --save-map
+   map.ply` while the replay runs, stopped with Ctrl-C.
+2. Start `mslam` in localization with a hint, then the replay (the recording stands still for its first 3 s, which is
+   the window the initialization needs; a slower replay, `-s 0.25`, gives you 12 s):
+   ```bash
+   build/gcc/mslam -c config/mslam.jsonc --map map.ply --initial-pose 0,0,0,0
+   build/gcc/playback_publisher -f test/data/living_room_garden.pbscan -s 0.25 --autoplay
+   ```
+3. Start the viewer, `uv run slam_client.py --server-addr 127.0.0.1:50052`, and open `http://localhost:8080`. The mode
+   row shows `Mode: localization, Initializing`, then `Tracking` and the last alignment; the loaded map arrives
+   through `StreamMap` like any map.
+4. Give the sensor a pose when it is lost or the hint was wrong: tick **Place** in the **Set pose** folder, click the
+   position, set the heading, check that the orange scan lies on the map's walls, **Send**. The tool does the same:
+   `uv run python tools/set_pose.py --x 0 --y 0 --heading 0`. With a far start hint (`--initial-pose 6,4,0,2.6`) the
+   first window is rejected (`low_matched_fraction`) and `set_pose.py` is accepted (matched 100.0 %, RMS 10.4 mm, exit
+   0). Keep the sensor still while the window fills: during motion the request times out (exit 2).
+5. Switch mode with the **Mode** buttons or `uv run python tools/set_mode.py mapping` (applied, then `localization`
+   applied; a second `mapping` says `no-op`). In a session that started in mapping the buttons are hidden until the
+   first request: run `tools/set_mode.py mapping` once (see "Viewer" above). Switching to mapping extends the loaded
+   map from the current pose; it is refused unless the state is Tracking.
 
 ## Map stream
 

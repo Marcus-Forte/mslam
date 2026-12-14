@@ -13,6 +13,7 @@
 
 - **MSLAM-REQ-008 — Configuration:** The system shall load sensor selection, source, logging level, preprocessing, map, and optimizer settings from the JSON configuration (`-c`), and Mid360 settings, including scan accumulation count, from the adjacent `publisher_config.json`. Invalid configuration shall be rejected at startup.
 - **MSLAM-REQ-009 — Map accuracy:** On reference recordings with a ground-truth map or surfaces, the published map (full-map query and accumulated increments) shall have an error no greater than 0.05 m for every point, including after Reset and re-mapping. That is, the total registration error of a ground-truth point cloud target from a source scanned map shall be smaller than 0.05m
+- **MSLAM-REQ-010 — Localization:** The system shall localize against a previously built map without modifying it. Given a map file and an approximate start pose, it shall align the first still window of scans to the map, refuse an ambiguous or under-constrained start rather than guess, and then report the sensor pose in the map's frame for every scan with a tracking state (Initializing, Tracking, Lost, WaitingForPose). The mode shall be switchable between mapping and localization at runtime through the gRPC interface, and a new start pose shall be accepted the same way.
 
 ## Known gaps (current code)
 
@@ -20,3 +21,4 @@
 - **MSLAM-REQ-004:** `GetCorrespondences` is declared but never published, and Start/Stop/Reset are unsynchronized with the SLAM loop.
 - **MSLAM-REQ-007:** No ground-truth data exists. The only check is a final-position loop-closure offset of 0.1 m, with no rotation check (heading ends about 0.49 rad off on `living_room_garden`).
 - **MSLAM-REQ-009:** No ground-truth map exists and map error is not measured. Map accuracy is also bounded by voxel resolution (`map.resolution` is 0.05 m in the shipped config but 0.5 m in the integration test config) and by map points inherited from pose error.
+- **MSLAM-REQ-010:** Accuracy is checked only against the noise-free simulator (`test/localization_truth.py --check`); on real recordings there is no ground truth, only self-localization and one cross-session pair (`test_slam_localization`). A Lost pose does not recover by itself: the way back is a new start pose (`SetPose`).

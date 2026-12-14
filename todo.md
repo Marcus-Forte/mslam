@@ -1961,14 +1961,65 @@ Each step is one engineer task with its tests, reviewed before the next.
     - Not done: the grid is on one scene with one start; no noise (`--range-noise`,
       `--imu-*`) was tried; (b) used only `mslam_sim.jsonc`; (e) is one
       trajectory.
-- [ ] **Step 9, docs.**
+- [x] **Step 9, docs.** (done 2026-12-14)
   - readme: the strategy table, and a Localization section (making a map, the
     origin, the command line, the states, the REQ-005 exemption, the `GetMap`
     limit, the limits).
   - `docs/arch.md`: the frames, and the rule that the frozen map is never
     written.
   - `AGENTS.md` references and `client/README.md`.
-  - A localization requirement in `requirements.md`, worded with the owner.
+  - A localization requirement in `requirements.md`, worded with the owner:
+    MSLAM-REQ-010 (2026-12-14, the owner chose the functional wording: a
+    frozen map, an aligned start that refuses an ambiguous or
+    under-constrained view, the pose in the map frame with a tracking state,
+    the runtime switch and a new start pose over gRPC; no accuracy or deadline
+    clause), and a "Known gaps" line (accuracy checked only against the
+    noise-free simulator; a Lost pose needs `SetPose`).
+  - **Result (2026-12-14).** Documentation only, no code changed.
+    - `readme.md`: "Mode (localization, in progress)" is now "Mode
+      (`slam.mode`)" with the mode x strategy table (map written, pose frame,
+      published, loop closure), the validation, the key table (Lost / recover
+      marked untuned, the one measured Lost case named) and the example; a new
+      top-level "Localization" section (making a map with a tested `bench_slam`
+      and a live `mslam` sequence, the origin and map frame, the command line and
+      the tools, the states and reason codes, switching at runtime, the
+      MSLAM-REQ-005 exemption, the `GetMap` limit, accuracy, limits); the stale
+      cross-references ("a later step", "will pass", "Step 4d part 1") fixed.
+      `docs/arch.md`: a "Frames" subsection (which frame `Slam`, the map and the
+      TUM rows are in per mode and strategy, what `resetTo`, `changeFrame` and a
+      switch do), "The frozen map is never written" (freeze, `contentVersion()`,
+      the normal cache, `releaseForMapping()`, the tests that enforce it), the
+      class model gained `Localizer`, `IInitialAligner`, `LocalizationMap` and the
+      new `Slam` / `SlamPipeline` methods, the stale "Step 4e is not in this part"
+      removed. `AGENTS.md`: a Localization bullet (files, tests, tools, rules to
+      keep, references) and the test counts. `client/README.md`: an end-to-end
+      walk-through and the known limit below.
+    - Re-measured 2026-12-14 (dev container aarch64, GCC 16, `--threads 1`,
+      minimum of 3 interleaved runs): `living_room_garden` in its own pose-graph
+      map: pose `0.043895746 -0.000513901 0.001767714`, accepted at scan 10,
+      confirmed at 11, 1119 tracked, 0 Lost, alignment 32 ms, normal cache 1118
+      of 1119 kept, total 1129.4 ms (odometry mapping 1683.8, pose-graph mapping
+      2310.6 in the same rounds); `--switch 800=localization,1000=mapping` with
+      the pose graph: frozen map 87772 points in 3.3 ms, pose step 2.697 mm /
+      3.068 mrad then 0, final pose `0.043819816 -0.001097408 0.000904783`; TUM
+      files byte-identical at 1, 4 and 0 threads (localization) and 1 and 4
+      (switch). `ctest --preset gcc` 762 of 762, 34.1 s; `ctest --preset
+      gcc-integration` 6 of 6, 73.3 s. `test/localization_truth.py --check`
+      reproduces Step 8 (inside the bound). The live path was driven in the
+      container: `mslam --save-map` (143749 points), `mslam --map`, then
+      `set_pose.py`, `set_mode.py` against it; 133 client tests pass.
+    - Doc/code mismatches found: (1) in a mapping start `SlamPipeline` publishes
+      no `SlamStatus.localization` until the first `SetMode` / `SetPose` request
+      or a switch (the constructor calls `publishStatus()` only for a
+      localization start, `SlamPipeline.cc:137`), so the viewer's Mode buttons
+      and Set pose folder stay hidden in a mapping session until
+      `tools/set_mode.py mapping` is run once; documented as a known limit, not
+      fixed (found by the coordinator's live demo). (2) The readme said the
+      client was a later step, the pipeline's own start "will pass" the
+      preprocessed window, and arch.md that Step 4e was not in its part: all
+      stale, rewritten to the code. (3) `GetMap`'s client-side failure is given as
+      about 300,000 points in the readme and about 250k in AGENTS.md (4 MiB over
+      13 to 17 bytes a point); the readme's figure is kept, not re-measured.
 
 ### Acceptance
 

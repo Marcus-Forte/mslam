@@ -40,8 +40,12 @@
 // plane RMS in mm and the mean matched fraction of the scans: the last round's
 // constraints at the final pose, Slam::lastFit()), `imu sync:`, `scan timing:`
 // (points per scan and the gap between scan stamps against the previous scan's
-// points / points_per_second: the packet-loss and clock audit) and `deskew:`
-// (the Preprocessor counters).
+// points / points_per_second: the packet-loss and clock audit), `deskew:`
+// (the Preprocessor counters) and `confidence:` (Slam::lastConfidence() over
+// the registered scans, ConfidenceMonitor: the median / p90 / max of the
+// largest sensor position and rotation sigma, the LiDAR share, c_L, sigma0,
+// the smallest LiDAR localizability and its scan, the scans with a LiDAR
+// share below 5, and the time the confidence took).
 //
 // --trajectory writes a CSV with one row per registered scan (last run only,
 // opened before the first run like --save-map; the first
@@ -50,7 +54,9 @@
 // accel bias after the scan, and the first registration round's correction in
 // mm and mrad (empty when that round found no correspondences) and, last, the
 // final point-to-plane RMS in mm and the matched fraction (empty when no round
-// found constraints). tools:
+// found constraints), then the confidence (empty when invalid): sigma_t_max_mm,
+// sigma_r_max_mrad, lidar_share, imu_share, lidar_consistency, sigma0_mm,
+// loc_t_min, loc_r_min. Readers take the columns by name. tools:
 // test/plot_imu_fusion.py, dense_cloud.
 //
 // --tum writes the trajectory in the TUM format (`t x y z qx qy qz qw`, t =
@@ -178,7 +184,9 @@ private:
 
 const char *const k_trajectory_header =
     "timestamp_ns,x,y,z,roll,pitch,yaw,vx,vy,vz,bgx,bgy,bgz,bax,bay,baz,"
-    "first_round_mm,first_round_mrad,final_rms_mm,matched_fraction\n";
+    "first_round_mm,first_round_mrad,final_rms_mm,matched_fraction,"
+    "sigma_t_max_mm,sigma_r_max_mrad,lidar_share,imu_share,lidar_consistency,"
+    "sigma0_mm,loc_t_min,loc_r_min\n";
 
 /// Appends the state after a scan and the first-round correction of that scan.
 void appendTrajectoryRow(std::string &out, std::uint64_t timestamp_ns,
@@ -199,9 +207,20 @@ void appendTrajectoryRow(std::string &out, std::uint64_t timestamp_ns,
   }
   if (const auto &fit = slam.lastFit(); fit.valid) {
     out +=
-        fmt::format("{:.6f},{:.6f}\n", 1e3 * fit.rms_m, fit.matchedFraction());
+        fmt::format("{:.6f},{:.6f},", 1e3 * fit.rms_m, fit.matchedFraction());
   } else {
-    out += ",\n";
+    out += ",,";
+  }
+  // Slam::lastConfidence(); empty when invalid, "inf" for a sigma along a
+  // null direction of a degenerate scan.
+  if (const auto &c = slam.lastConfidence(); c.valid) {
+    out += fmt::format(
+        "{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6g},{:.6g}\n",
+        1e3 * c.sigma_translation_max, 1e3 * c.sigma_rotation_max,
+        c.lidar.share, c.imuShare(), c.lidar.consistency, 1e3 * c.sigma0(),
+        c.translationLocalizability(), c.rotationLocalizability());
+  } else {
+    out += ",,,,,,,\n";
   }
 }
 
@@ -849,10 +868,11 @@ static int runBench(int argc, char **argv) {
                 prep.scans_deskew_without_imu, prep.velocity_clamps,
                 prep.points_selected, prep.points_deskewed);
     // The register stage split by registration part; other = what Update()
-    // spends outside them (IMU-factor setup, state bookkeeping).
+    // spends outside them (IMU-factor setup, state bookkeeping); the
+    // confidence's time is on the confidence line.
     const auto split = slam.registrationTimings();
     const auto split_other = timings.update - split.search - split.normals -
-                             split.assembly - split.solve;
+                             split.assembly - split.solve - split.confidence;
     std::printf("  preprocess split: deskew=%.1f filter=%.1f ms\n",
                 toMs(pipeline.preprocessTimings().deskew),
                 toMs(pipeline.preprocessTimings().filter));
@@ -860,6 +880,21 @@ static int runBench(int argc, char **argv) {
                 "solve=%.1f other=%.1f ms\n",
                 toMs(split.search), toMs(split.normals), toMs(split.assembly),
                 toMs(split.solve), toMs(split_other));
+    // Over the scans the pipeline registered (ConfidenceMonitor): mapping
+    // without the seeds, localization in Tracking only.
+    // The time is per Update() (every registration, Lost scans included).
+    {
+      const std::size_t updates =
+          stats.imu_scans + stats.dead_reckoning_scans + stats.lidar_only_scans;
+      std::printf(
+          "  confidence: %s | time %.1f ms (%.1f us per scan)\n",
+          mslam::formatConfidenceSummary(pipeline.confidenceMonitor().summary())
+              .c_str(),
+          toMs(split.confidence),
+          updates == 0
+              ? 0.0
+              : 1e3 * toMs(split.confidence) / static_cast<double>(updates));
+    }
 
     if (pipeline.localizer() != nullptr) {
       printLocalization(pipeline, config);

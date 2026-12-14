@@ -9,6 +9,8 @@ from typing import Any
 import grpc
 import numpy as np
 
+from confidence_panel import ConfidencePanel
+from confidence_status import ConfidenceView
 from connection import ConnectionMonitor, ConnectionState, led_html
 from follow import FOLLOW_MODES, IDENTITY, FollowMode, FollowView, Transform
 from geometry import euler_xyz_to_wxyz
@@ -135,6 +137,7 @@ class SlamViewerClient:
             self._show_sensor,
             on_graph=self._show_graph,
             on_localization=self._show_localization,
+            on_confidence=self._show_confidence,
         )
 
         self._follow_dropdown = self._viser_server.gui.add_dropdown(
@@ -174,6 +177,8 @@ class SlamViewerClient:
             get_root=self._get_world_root,
             point_size=point_size * SCAN_POINT_SIZE_SCALE,
         )
+        # Confidence folder and the covariance ellipsoid at the pose; hidden until the status carries a confidence.
+        self._confidence_panel = ConfidencePanel(self._viser_server, pose_node=f"{WORLD_NODE}/slam/pose")
         reset_camera_button = self._viser_server.gui.add_button(
             RESET_CAMERA_LABEL, hint="Look at the origin from the default viewpoint (shortcut: R)."
         )
@@ -252,6 +257,9 @@ class SlamViewerClient:
 
     def _show_localization(self, view: LocalizationView) -> None:
         self._localization_panel.show_status(view)
+
+    def _show_confidence(self, view: ConfidenceView) -> None:
+        self._confidence_panel.show_status(view)
 
     def _get_latest_pose(self) -> Transform:
         with self._pose_lock:

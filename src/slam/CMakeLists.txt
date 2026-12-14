@@ -3,6 +3,7 @@ registration/PointToPointRegistration.cc
 registration/PointToPlaneRegistration.cc
 registration/ImuRegistration.cc
 registration/IcpWorkspace.cc
+registration/RegistrationConfidence.cc
 localization/InitialAligner.cc
 localization/Localizer.cc
 CorrespondenceFinder.cc
@@ -19,6 +20,7 @@ ImuScanSync.cc
 ../utils/Timing.cc
 ../utils/Parallel.cc
 SlamPipeline.cc
+ConfidenceMonitor.cc
 DenseCloud.cc
 ScanTrajectory.cc
 TumTrajectory.cc

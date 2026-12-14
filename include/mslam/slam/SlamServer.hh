@@ -53,6 +53,10 @@ public:
   /// Thread-safe: GetStatus reports it, and the poses are stamped with its
   /// state. Not reset by reset() (the pipeline publishes a fresh one).
   void updateLocalizationStatus(const LocalizationStatus &status) override;
+  /// Thread-safe: GetStatus reports it (SlamStatus.confidence and
+  /// confidence_window). A fixed-size copy under the status lock. Cleared by
+  /// reset().
+  void updateConfidence(const ConfidenceStatus &status) override;
   void updateTransformedScan(PointCloud scan) override;
   /// Full reset: drops the map (see clearMap()) and the keyframes, and starts
   /// a new keyframe epoch (open StreamKeyframes streams announce it).
@@ -160,8 +164,10 @@ private:
   std::vector<StoredKeyframe> keyframes_; // index = keyframe id
   std::shared_ptr<const PoseTable> pose_table_;
 
+  // The status lock: the graph status and the confidence.
   mutable std::mutex graph_status_mutex_;
   GraphStatus graph_status_;
+  ConfidenceStatus confidence_status_;
   std::atomic<SlamMode> mode_{SlamMode::Mapping};
   // The last localization status; the state the poses are stamped with is
   // kept apart in an atomic so that GetPose never takes the status lock.

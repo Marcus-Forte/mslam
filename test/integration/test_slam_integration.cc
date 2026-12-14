@@ -104,7 +104,31 @@ struct ReplayResult {
   mslam::ImuSyncStats sync;
   std::size_t scans = 0; ///< scans the pipeline processed
   mslam::Preprocessor::Stats preprocess;
+  /// One per registered scan (SlamPipeline::confidenceMonitor()).
+  std::vector<mslam::ConfidenceSample> confidence;
 };
+
+/// Bit equality of two confidence sequences (field by field).
+bool sameConfidence(const std::vector<mslam::ConfidenceSample> &a,
+                    const std::vector<mslam::ConfidenceSample> &b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    const auto &x = a[i];
+    const auto &y = b[i];
+    if (x.scan != y.scan || x.stamp_ns != y.stamp_ns || x.valid != y.valid ||
+        x.degenerate != y.degenerate || x.sigma_t_mm != y.sigma_t_mm ||
+        x.sigma_r_mrad != y.sigma_r_mrad || x.lidar_share != y.lidar_share ||
+        x.imu_share != y.imu_share ||
+        x.lidar_consistency != y.lidar_consistency ||
+        x.sigma0_mm != y.sigma0_mm || x.loc_t != y.loc_t ||
+        x.loc_r != y.loc_r) {
+      return false;
+    }
+  }
+  return true;
+}
 
 std::shared_ptr<mslam::VoxelHashMap>
 makeMap(const mslam::SlamConfiguration &config) {
@@ -120,6 +144,8 @@ ReplayResult resultOf(const mslam::Slam &slam,
   ReplayResult result{slam.getPose(),           std::nullopt,
                       slam.registrationStats(), pipeline.syncStats(),
                       pipeline.timings().scans, pipeline.preprocessStats()};
+  const auto samples = pipeline.confidenceMonitor().samples();
+  result.confidence.assign(samples.begin(), samples.end());
   if (const auto graph = pipeline.backendResult()) {
     const Eigen::Affine3d map = pipeline.mapFromOdom() * slam.getTransform();
     const Eigen::Matrix3d rotation = map.linear();
@@ -377,6 +403,7 @@ TEST_F(SlamIntegration, LiveLoopMatchesTheSynchronousReplay) {
     EXPECT_EQ(live.pose[i], sync.pose[i])
         << "pose[" << i << "] differs by " << live.pose[i] - sync.pose[i];
   }
+  EXPECT_TRUE(sameConfidence(live.confidence, sync.confidence));
 }
 
 // The parallel correspondence search and normal estimation write each result
@@ -397,6 +424,37 @@ TEST_F(SlamIntegration, FourThreadsMatchTheSynchronousReplay) {
   for (int i = 0; i < 6; ++i) {
     EXPECT_EQ(parallel.pose[i], sync.pose[i])
         << "pose[" << i << "] differs by " << parallel.pose[i] - sync.pose[i];
+  }
+  EXPECT_TRUE(sameConfidence(parallel.confidence, sync.confidence));
+}
+
+// Every registered scan (all but the seeds) has a confidence, valid and
+// finite: the recording is a furnished house, never degenerate.
+TEST_F(SlamIntegration, EveryRegisteredScanHasAFiniteConfidence) {
+  const auto &sync = *synchronous_;
+  const std::size_t registered =
+      sync.scans - static_cast<std::size_t>(mslam::SlamPipeline::kInitScans);
+  ASSERT_EQ(sync.confidence.size(), registered);
+  std::size_t invalid = 0;
+  std::size_t not_finite = 0;
+  std::size_t degenerate = 0;
+  for (const auto &c : sync.confidence) {
+    invalid += c.valid ? 0U : 1U;
+    degenerate += c.degenerate ? 1U : 0U;
+    const bool finite =
+        std::isfinite(c.sigma_t_mm) && std::isfinite(c.sigma_r_mrad) &&
+        std::isfinite(c.lidar_share) && std::isfinite(c.imu_share) &&
+        std::isfinite(c.lidar_consistency) && std::isfinite(c.sigma0_mm) &&
+        std::isfinite(c.loc_t) && std::isfinite(c.loc_r);
+    not_finite += finite ? 0U : 1U;
+  }
+  EXPECT_EQ(invalid, 0U);
+  EXPECT_EQ(not_finite, 0U);
+  EXPECT_EQ(degenerate, 0U);
+  // IMU path: the shares of the 24 dimensions.
+  for (const auto &c : sync.confidence) {
+    EXPECT_NEAR(c.lidar_share + c.imu_share, 24.0, 1e-6) << "scan " << c.scan;
+    EXPECT_GT(c.sigma_t_mm, 0.0) << "scan " << c.scan;
   }
 }
 

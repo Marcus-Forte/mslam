@@ -63,6 +63,7 @@ SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
     throw std::invalid_argument(
         "a LocalizationStart needs slam.mode localization");
   }
+  confidence_monitor_.logIntroduction();
   if (localization) {
     startLocalization(*localization);
     return;
@@ -248,6 +249,9 @@ void SlamPipeline::processScan(
   previous_scan_used_imu_ =
       imuPathScans(slam_.registrationStats()) > imu_scans_before;
   timings_.update += since(start);
+  publishConfidence(
+      timings_.scans,
+      registrationTimeNs(scan, config_.preprocessor.points_per_second));
 
   publishPose();
 
@@ -330,6 +334,28 @@ void SlamPipeline::initScan(const Scan &scan) {
                   kInitScans, map_->getPointCloudRepresentation().size());
   }
   slam_.ResetImuPreintegration();
+}
+
+void SlamPipeline::publishConfidence(std::size_t scan, std::int64_t stamp_ns) {
+  const RegistrationConfidence &confidence = slam_.lastConfidence();
+  if (confidence_monitor_.add(scan, stamp_ns, confidence)) {
+    confidence_status_.window = confidence_monitor_.lastWindow();
+  }
+  ScanConfidenceStatus &out = confidence_status_.scan.emplace();
+  out.scan = scan;
+  out.stamp_ns = stamp_ns;
+  out.confidence = confidence;
+  // The pose covariance in the frame of the published pose (outputPose()).
+  out.published_pose_covariance =
+      corrected_
+          ? transformPoseCovariance(T_map_odom_, confidence.pose_covariance)
+          : confidence.pose_covariance;
+  output_.updateConfidence(confidence_status_);
+}
+
+void SlamPipeline::clearConfidence() {
+  confidence_status_ = {};
+  output_.updateConfidence(confidence_status_);
 }
 
 void SlamPipeline::recordScan(const Scan &scan,
@@ -505,6 +531,7 @@ void SlamPipeline::reset() {
   segment_points_ = 0;
   keyframe_offset_ = 0;
   mode_segments_.assign(1, ModeSegment{SlamMode::Mapping, std::nullopt});
+  clearConfidence();
   output_.reset();
   publishPose();
   logger_->info("SLAM reset: pose, map and scan records cleared");
@@ -632,6 +659,10 @@ void SlamPipeline::processLocalizedScan(const Scan &scan) {
   tracking_fit_ = slam_.lastFit();
   localizer_->onTracked(slam_.lastFit(), estimate, end_ns);
   last_scan_tracked_ = localizer_->lastScanTracked();
+  if (last_scan_tracked_ &&
+      localizer_->state() == LocalizationState::Tracking) {
+    publishConfidence(timings_.scans, static_cast<std::int64_t>(end_ns));
+  }
   if (last_scan_tracked_) {
     recordScan(scan, estimate, /*seed=*/false);
   }
@@ -650,6 +681,7 @@ void SlamPipeline::resetLocalization() {
   confirmed_scan_.reset();
   episode_request_id_ = 0; // the start hints again
   tracking_fit_ = {};
+  clearConfidence();
   // The map stays and the output is not reset: its map epoch is unchanged, so
   // no viewer reloads the map.
   publishPose();

@@ -268,7 +268,7 @@ class LocalizationStatus(_message.Message):
     def __init__(self, state: _Optional[_Union[LocalizationState, str]] = ..., episode_request_id: _Optional[int] = ..., last_request: _Optional[_Union[RequestOutcome, _Mapping]] = ..., recent_requests: _Optional[_Iterable[_Union[RequestOutcome, _Mapping]]] = ..., alignment_reason: _Optional[_Union[AlignmentReason, str]] = ..., alignment_matched_fraction: _Optional[float] = ..., alignment_rms_m: _Optional[float] = ..., alignment_uniqueness: _Optional[float] = ..., alignment_translation_information: _Optional[float] = ..., alignment_rotation_information: _Optional[float] = ..., has_tracking_fit: bool = ..., tracking_matched_fraction: _Optional[float] = ..., tracking_rms_m: _Optional[float] = ..., map_points: _Optional[int] = ..., map_voxels: _Optional[int] = ..., attempts: _Optional[int] = ..., lost_scans: _Optional[int] = ..., lost_runs: _Optional[int] = ..., longest_lost_run: _Optional[int] = ...) -> None: ...
 
 class SlamStatus(_message.Message):
-    __slots__ = ("sensor_link", "sensor_address", "scan_age_ms", "imu_age_ms", "strategy", "graph_version", "keyframes", "loop_closures", "mode", "localization")
+    __slots__ = ("sensor_link", "sensor_address", "scan_age_ms", "imu_age_ms", "strategy", "graph_version", "keyframes", "loop_closures", "mode", "localization", "confidence", "confidence_window")
     SENSOR_LINK_FIELD_NUMBER: _ClassVar[int]
     SENSOR_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     SCAN_AGE_MS_FIELD_NUMBER: _ClassVar[int]
@@ -279,6 +279,8 @@ class SlamStatus(_message.Message):
     LOOP_CLOSURES_FIELD_NUMBER: _ClassVar[int]
     MODE_FIELD_NUMBER: _ClassVar[int]
     LOCALIZATION_FIELD_NUMBER: _ClassVar[int]
+    CONFIDENCE_FIELD_NUMBER: _ClassVar[int]
+    CONFIDENCE_WINDOW_FIELD_NUMBER: _ClassVar[int]
     sensor_link: SensorLink
     sensor_address: str
     scan_age_ms: int
@@ -289,7 +291,93 @@ class SlamStatus(_message.Message):
     loop_closures: int
     mode: SlamMode
     localization: LocalizationStatus
-    def __init__(self, sensor_link: _Optional[_Union[SensorLink, str]] = ..., sensor_address: _Optional[str] = ..., scan_age_ms: _Optional[int] = ..., imu_age_ms: _Optional[int] = ..., strategy: _Optional[_Union[SlamStrategy, str]] = ..., graph_version: _Optional[int] = ..., keyframes: _Optional[int] = ..., loop_closures: _Optional[int] = ..., mode: _Optional[_Union[SlamMode, str]] = ..., localization: _Optional[_Union[LocalizationStatus, _Mapping]] = ...) -> None: ...
+    confidence: ScanConfidence
+    confidence_window: ConfidenceWindow
+    def __init__(self, sensor_link: _Optional[_Union[SensorLink, str]] = ..., sensor_address: _Optional[str] = ..., scan_age_ms: _Optional[int] = ..., imu_age_ms: _Optional[int] = ..., strategy: _Optional[_Union[SlamStrategy, str]] = ..., graph_version: _Optional[int] = ..., keyframes: _Optional[int] = ..., loop_closures: _Optional[int] = ..., mode: _Optional[_Union[SlamMode, str]] = ..., localization: _Optional[_Union[LocalizationStatus, _Mapping]] = ..., confidence: _Optional[_Union[ScanConfidence, _Mapping]] = ..., confidence_window: _Optional[_Union[ConfidenceWindow, _Mapping]] = ...) -> None: ...
+
+class ScanConfidence(_message.Message):
+    __slots__ = ("scan", "stamp_ns", "valid", "degenerate", "sigma_position_m", "sigma_position_axis", "sigma_rotation_rad", "sigma_rotation_axis", "lidar_share", "imu_share", "lidar_consistency", "sigma0_m", "translation_information", "translation_directions", "rotation_information", "rotation_directions", "sensor_covariance", "pose_covariance")
+    SCAN_FIELD_NUMBER: _ClassVar[int]
+    STAMP_NS_FIELD_NUMBER: _ClassVar[int]
+    VALID_FIELD_NUMBER: _ClassVar[int]
+    DEGENERATE_FIELD_NUMBER: _ClassVar[int]
+    SIGMA_POSITION_M_FIELD_NUMBER: _ClassVar[int]
+    SIGMA_POSITION_AXIS_FIELD_NUMBER: _ClassVar[int]
+    SIGMA_ROTATION_RAD_FIELD_NUMBER: _ClassVar[int]
+    SIGMA_ROTATION_AXIS_FIELD_NUMBER: _ClassVar[int]
+    LIDAR_SHARE_FIELD_NUMBER: _ClassVar[int]
+    IMU_SHARE_FIELD_NUMBER: _ClassVar[int]
+    LIDAR_CONSISTENCY_FIELD_NUMBER: _ClassVar[int]
+    SIGMA0_M_FIELD_NUMBER: _ClassVar[int]
+    TRANSLATION_INFORMATION_FIELD_NUMBER: _ClassVar[int]
+    TRANSLATION_DIRECTIONS_FIELD_NUMBER: _ClassVar[int]
+    ROTATION_INFORMATION_FIELD_NUMBER: _ClassVar[int]
+    ROTATION_DIRECTIONS_FIELD_NUMBER: _ClassVar[int]
+    SENSOR_COVARIANCE_FIELD_NUMBER: _ClassVar[int]
+    POSE_COVARIANCE_FIELD_NUMBER: _ClassVar[int]
+    scan: int
+    stamp_ns: int
+    valid: bool
+    degenerate: bool
+    sigma_position_m: float
+    sigma_position_axis: _containers.RepeatedScalarFieldContainer[float]
+    sigma_rotation_rad: float
+    sigma_rotation_axis: _containers.RepeatedScalarFieldContainer[float]
+    lidar_share: float
+    imu_share: float
+    lidar_consistency: float
+    sigma0_m: float
+    translation_information: _containers.RepeatedScalarFieldContainer[float]
+    translation_directions: _containers.RepeatedScalarFieldContainer[float]
+    rotation_information: _containers.RepeatedScalarFieldContainer[float]
+    rotation_directions: _containers.RepeatedScalarFieldContainer[float]
+    sensor_covariance: _containers.RepeatedScalarFieldContainer[float]
+    pose_covariance: _containers.RepeatedScalarFieldContainer[float]
+    def __init__(self, scan: _Optional[int] = ..., stamp_ns: _Optional[int] = ..., valid: bool = ..., degenerate: bool = ..., sigma_position_m: _Optional[float] = ..., sigma_position_axis: _Optional[_Iterable[float]] = ..., sigma_rotation_rad: _Optional[float] = ..., sigma_rotation_axis: _Optional[_Iterable[float]] = ..., lidar_share: _Optional[float] = ..., imu_share: _Optional[float] = ..., lidar_consistency: _Optional[float] = ..., sigma0_m: _Optional[float] = ..., translation_information: _Optional[_Iterable[float]] = ..., translation_directions: _Optional[_Iterable[float]] = ..., rotation_information: _Optional[_Iterable[float]] = ..., rotation_directions: _Optional[_Iterable[float]] = ..., sensor_covariance: _Optional[_Iterable[float]] = ..., pose_covariance: _Optional[_Iterable[float]] = ...) -> None: ...
+
+class ConfidenceWindow(_message.Message):
+    __slots__ = ("first_scan", "last_scan", "scans", "valid", "degenerate", "sigma_position_median_m", "sigma_position_p90_m", "sigma_position_max_m", "sigma_rotation_median_rad", "sigma_rotation_p90_rad", "sigma_rotation_max_rad", "lidar_share_median", "lidar_share_min", "lidar_consistency_median", "sigma0_median_m", "translation_localizability_min", "translation_localizability_min_scan", "rotation_localizability_min", "rotation_localizability_min_scan", "low_lidar_share_scans")
+    FIRST_SCAN_FIELD_NUMBER: _ClassVar[int]
+    LAST_SCAN_FIELD_NUMBER: _ClassVar[int]
+    SCANS_FIELD_NUMBER: _ClassVar[int]
+    VALID_FIELD_NUMBER: _ClassVar[int]
+    DEGENERATE_FIELD_NUMBER: _ClassVar[int]
+    SIGMA_POSITION_MEDIAN_M_FIELD_NUMBER: _ClassVar[int]
+    SIGMA_POSITION_P90_M_FIELD_NUMBER: _ClassVar[int]
+    SIGMA_POSITION_MAX_M_FIELD_NUMBER: _ClassVar[int]
+    SIGMA_ROTATION_MEDIAN_RAD_FIELD_NUMBER: _ClassVar[int]
+    SIGMA_ROTATION_P90_RAD_FIELD_NUMBER: _ClassVar[int]
+    SIGMA_ROTATION_MAX_RAD_FIELD_NUMBER: _ClassVar[int]
+    LIDAR_SHARE_MEDIAN_FIELD_NUMBER: _ClassVar[int]
+    LIDAR_SHARE_MIN_FIELD_NUMBER: _ClassVar[int]
+    LIDAR_CONSISTENCY_MEDIAN_FIELD_NUMBER: _ClassVar[int]
+    SIGMA0_MEDIAN_M_FIELD_NUMBER: _ClassVar[int]
+    TRANSLATION_LOCALIZABILITY_MIN_FIELD_NUMBER: _ClassVar[int]
+    TRANSLATION_LOCALIZABILITY_MIN_SCAN_FIELD_NUMBER: _ClassVar[int]
+    ROTATION_LOCALIZABILITY_MIN_FIELD_NUMBER: _ClassVar[int]
+    ROTATION_LOCALIZABILITY_MIN_SCAN_FIELD_NUMBER: _ClassVar[int]
+    LOW_LIDAR_SHARE_SCANS_FIELD_NUMBER: _ClassVar[int]
+    first_scan: int
+    last_scan: int
+    scans: int
+    valid: int
+    degenerate: int
+    sigma_position_median_m: float
+    sigma_position_p90_m: float
+    sigma_position_max_m: float
+    sigma_rotation_median_rad: float
+    sigma_rotation_p90_rad: float
+    sigma_rotation_max_rad: float
+    lidar_share_median: float
+    lidar_share_min: float
+    lidar_consistency_median: float
+    sigma0_median_m: float
+    translation_localizability_min: float
+    translation_localizability_min_scan: int
+    rotation_localizability_min: float
+    rotation_localizability_min_scan: int
+    low_lidar_share_scans: int
+    def __init__(self, first_scan: _Optional[int] = ..., last_scan: _Optional[int] = ..., scans: _Optional[int] = ..., valid: _Optional[int] = ..., degenerate: _Optional[int] = ..., sigma_position_median_m: _Optional[float] = ..., sigma_position_p90_m: _Optional[float] = ..., sigma_position_max_m: _Optional[float] = ..., sigma_rotation_median_rad: _Optional[float] = ..., sigma_rotation_p90_rad: _Optional[float] = ..., sigma_rotation_max_rad: _Optional[float] = ..., lidar_share_median: _Optional[float] = ..., lidar_share_min: _Optional[float] = ..., lidar_consistency_median: _Optional[float] = ..., sigma0_median_m: _Optional[float] = ..., translation_localizability_min: _Optional[float] = ..., translation_localizability_min_scan: _Optional[int] = ..., rotation_localizability_min: _Optional[float] = ..., rotation_localizability_min_scan: _Optional[int] = ..., low_lidar_share_scans: _Optional[int] = ...) -> None: ...
 
 class SetPoseRequest(_message.Message):
     __slots__ = ("x", "y", "z", "heading", "position_sigma_m", "heading_sigma_rad")

@@ -137,6 +137,11 @@ void SlamServer::updateGraphStatus(const GraphStatus &status) {
 
 void SlamServer::updateMode(SlamMode mode) { mode_.store(mode); }
 
+void SlamServer::updateConfidence(const ConfidenceStatus &status) {
+  std::scoped_lock lock(graph_status_mutex_);
+  confidence_status_ = status;
+}
+
 namespace {
 
 sensors::LocalizationState toGRPC(LocalizationState state) {
@@ -213,6 +218,80 @@ void fill(sensors::RequestOutcome *out, const RequestOutcome &outcome) {
   out->set_result(outcome.id == 0 ? sensors::REQUEST_RESULT_NONE
                                   : toGRPC(outcome.result));
   out->set_reason(outcome.reason);
+}
+
+void addValues(google::protobuf::RepeatedField<double> *out,
+               const double *values, int count) {
+  out->Reserve(count);
+  for (int i = 0; i < count; ++i) {
+    out->Add(values[i]);
+  }
+}
+
+/// Row-major, as the proto says (Eigen stores column-major).
+void addRowMajor(google::protobuf::RepeatedField<double> *out,
+                 const Eigen::Matrix<double, 6, 6> &matrix) {
+  const Eigen::Matrix<double, 6, 6, Eigen::RowMajor> row_major = matrix;
+  addValues(out, row_major.data(), 36);
+}
+
+/// The columns of @p directions one after the other.
+void addColumns(google::protobuf::RepeatedField<double> *out,
+                const Eigen::Matrix3d &directions) {
+  addValues(out, directions.data(), 9); // column-major: column 0 first
+}
+
+void fill(sensors::ScanConfidence *out, const ScanConfidenceStatus &status) {
+  const RegistrationConfidence &c = status.confidence;
+  out->set_scan(status.scan);
+  out->set_stamp_ns(status.stamp_ns);
+  out->set_valid(c.valid);
+  if (!c.valid) {
+    return;
+  }
+  out->set_degenerate(c.degenerate);
+  out->set_sigma_position_m(c.sigma_translation_max);
+  addValues(out->mutable_sigma_position_axis(), c.sigma_translation_axis.data(),
+            3);
+  out->set_sigma_rotation_rad(c.sigma_rotation_max);
+  addValues(out->mutable_sigma_rotation_axis(), c.sigma_rotation_axis.data(),
+            3);
+  out->set_lidar_share(c.lidar.share);
+  out->set_imu_share(c.imuShare());
+  out->set_lidar_consistency(c.lidar.consistency);
+  out->set_sigma0_m(c.sigma0());
+  addValues(out->mutable_translation_information(),
+            c.translation_information.data(), 3);
+  addColumns(out->mutable_translation_directions(), c.translation_directions);
+  addValues(out->mutable_rotation_information(), c.rotation_information.data(),
+            3);
+  addColumns(out->mutable_rotation_directions(), c.rotation_directions);
+  addRowMajor(out->mutable_sensor_covariance(), c.sensor_covariance);
+  addRowMajor(out->mutable_pose_covariance(), status.published_pose_covariance);
+}
+
+void fill(sensors::ConfidenceWindow *out, const ConfidenceWindow &window) {
+  const ConfidenceSummary &s = window.summary;
+  out->set_first_scan(window.first_scan);
+  out->set_last_scan(window.last_scan);
+  out->set_scans(static_cast<uint32_t>(s.scans));
+  out->set_valid(static_cast<uint32_t>(s.valid));
+  out->set_degenerate(static_cast<uint32_t>(s.degenerate));
+  out->set_sigma_position_median_m(1e-3 * s.sigma_t_median_mm);
+  out->set_sigma_position_p90_m(1e-3 * s.sigma_t_p90_mm);
+  out->set_sigma_position_max_m(1e-3 * s.sigma_t_max_mm);
+  out->set_sigma_rotation_median_rad(1e-3 * s.sigma_r_median_mrad);
+  out->set_sigma_rotation_p90_rad(1e-3 * s.sigma_r_p90_mrad);
+  out->set_sigma_rotation_max_rad(1e-3 * s.sigma_r_max_mrad);
+  out->set_lidar_share_median(s.lidar_share_median);
+  out->set_lidar_share_min(s.lidar_share_min);
+  out->set_lidar_consistency_median(s.lidar_consistency_median);
+  out->set_sigma0_median_m(1e-3 * s.sigma0_median_mm);
+  out->set_translation_localizability_min(s.loc_t_min);
+  out->set_translation_localizability_min_scan(s.loc_t_min_scan);
+  out->set_rotation_localizability_min(s.loc_r_min);
+  out->set_rotation_localizability_min_scan(s.loc_r_min_scan);
+  out->set_low_lidar_share_scans(static_cast<uint32_t>(s.low_lidar_share));
 }
 
 void fill(sensors::LocalizationStatus *out, const LocalizationStatus &status) {
@@ -337,6 +416,10 @@ void SlamServer::resetKeyframes() {
 }
 
 void SlamServer::reset() {
+  {
+    std::scoped_lock lock(graph_status_mutex_);
+    confidence_status_ = {};
+  }
   resetKeyframes();
   clearMap();
 }
@@ -865,9 +948,18 @@ grpc::Status SlamServer::GetStatus(grpc::ServerContext *,
   response->set_scan_age_ms(ageMs(status.scan_age));
   response->set_imu_age_ms(ageMs(status.imu_age));
   GraphStatus graph;
+  ConfidenceStatus confidence;
   {
     std::lock_guard lock(graph_status_mutex_);
     graph = graph_status_;
+    confidence = confidence_status_;
+  }
+  // Converted outside the lock.
+  if (confidence.scan) {
+    fill(response->mutable_confidence(), *confidence.scan);
+  }
+  if (confidence.window) {
+    fill(response->mutable_confidence_window(), *confidence.window);
   }
   response->set_mode(mode_.load() == SlamMode::Localization
                          ? sensors::SLAM_MODE_LOCALIZATION

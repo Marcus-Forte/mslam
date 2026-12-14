@@ -722,6 +722,75 @@ with the analytical jacobian with respect to a left se(3) increment, through
 `SE3Manifold` (a moptim manifold). Point-to-point still uses numerical
 differentiation.
 
+## Confidence
+
+Each registered scan gets a confidence: how well the registration determined the
+pose (design and formulas: `docs/arch.md`, "Confidence"). It is computed after
+the solve and changes no pose. Read it as a **scan-to-map** covariance: relative
+to the map, which is taken as exact (in mapping, the map built so far; in
+localization, the frozen map), and to the previous pose. It is **not
+calibrated** yet and optimistic (correlated point residuals); use it to compare
+scans and places, not as an absolute error.
+
+The figures, all about the sensor itself (sensor-centred, sensor frame):
+
+- `sigma_t` / `sigma_r`: the largest standard deviation of the sensor position
+  (mm) and rotation (mrad) in `sigma0^2 [H^-1]_pose`.
+- LiDAR share and IMU share: how many of the state's dimensions each sensor
+  determines (`tr(H^-1 H_s)`; the shares sum to 24 on the IMU path, 6 on a
+  LiDAR-only scan; the LiDAR's is at most 6). Below 5 the LiDAR constrains the
+  pose weakly and the IMU carries the rest.
+- `c_L`: the LiDAR residuals' consistency with the whole fit (about 1 when the
+  weights agree with the data).
+- `sigma0`: the variance factor's square root, about the final point-to-plane
+  RMS (mm).
+- `loc_t` / `loc_r`: LiDAR localizability, the smallest eigenvalue of the
+  translation / rotation information per point (the definition of the
+  localization start's `translation_information` / `rotation_information`; 0
+  means a direction the scene does not constrain: a corridor's axis, a bare
+  floor's x, y and yaw).
+
+In the `mslam` log:
+
+- at startup, one info line saying what the number is;
+- at debug, one line per registered scan: `Confidence scan <n> @ <stamp>:
+  sigma_t .. mm sigma_r .. mrad | share lidar .. imu .. | c_L .. | sigma0 .. mm
+  | loc_t .. loc_r .. m^2` (and `| degenerate` when the LiDAR alone leaves a
+  direction free);
+- at info, every 20 registered scans (counted in scans, so a replay logs the
+  same lines): `Confidence scans <a>-<b>: n=.. valid=.. degenerate=.. | sigma_t
+  median/p90/max .. mm | sigma_r median/p90/max .. mrad | lidar share
+  median/min .. | c_L median .. | sigma0 median .. mm | loc_t min .. (scan ..)
+  | loc_r min .. m^2 (scan ..) | lidar share < 5: <count>`;
+- a warning when the LiDAR share drops below 5, once per episode, naming the
+  weakest LiDAR translation direction and rotation axis in the sensor frame,
+  and an info line when it is back above 5.25;
+- at exit, the same summary over the whole run (`Confidence, whole run: ...`).
+
+The seed scans have no confidence, nor have the localization's Initializing
+window and Lost scans.
+
+Over gRPC, `GetStatus` carries the latest registered scan's confidence
+(`SlamStatus.confidence`, a `ScanConfidence`) and the last completed window of
+20 scans (`confidence_window`, the one the info line logs); both are absent
+until the first registered scan and again after a reset (`grpc/slam.proto`
+documents every field with its units and frame). `ScanConfidence` has the
+figures above in SI units, the localizability eigenvalues with their
+directions, `sensor_covariance` (36 values, row-major, `[position, rotation]`,
+sensor-centred, sensor frame) and `pose_covariance` (row-major, `[rho, omega]`
+of the left increment of the published pose, in that pose's frame: with the
+pose graph the map frame, `Ad(T_map_odom) P Ad^T`). The Python viewer shows it
+in a **Confidence** folder with a covariance ellipsoid at the pose
+(`client/README.md`, "Confidence").
+
+`bench_slam` prints the run summary as a `confidence:` line after
+`register split:`, with the time the confidence took (in total and per
+registered scan), and `--trajectory` appends its per-scan figures as the last
+columns: `sigma_t_max_mm, sigma_r_max_mrad, lidar_share, imu_share,
+lidar_consistency, sigma0_mm, loc_t_min, loc_r_min` (empty when the scan has
+no valid confidence, `inf` for a sigma along a direction the LiDAR leaves free
+on a LiDAR-only scan).
+
 ## Timing
 
 The runtime now logs timings for several parts of the SLAM pipeline, including:
@@ -1104,7 +1173,9 @@ the header gap between scans minus the previous scan's
 `points / points_per_second`, min / max and how many are more than 0.1 ms off)
 and the deskew counters (`deskew:`: translation on or off, scans translated /
 rotation-only because the velocity was not valid / without an IMU sample,
-velocity clamps, points selected and deskewed). The pose is identical from run to run, so a change
+velocity clamps, points selected and deskewed), the register split by part
+(`register split:`) and the confidence over the registered scans
+(`confidence:`, see "Confidence"). The pose is identical from run to run, so a change
 that must not alter the result can be checked by comparing it; the machine is
 noisy, so compare the minimum over several runs, alternating old and new
 binaries. It is not part of CTest.
@@ -1138,9 +1209,11 @@ gives the old rotation-only path); `on` is refused when the config has
 run only; opened before the first run like `--save-map`): the scan timestamp
 (ns), the pose after it (`x y z roll pitch yaw`), the velocity, the gyro and
 accel biases, the first registration round's correction in mm and mrad
-(empty when that round found no correspondences) and, last, the final
-point-to-plane RMS in mm and the matched fraction (`final_rms_mm`,
-`matched_fraction`; empty when no round found constraints). The first 10 scans only seed
+(empty when that round found no correspondences), the final point-to-plane
+RMS in mm and the matched fraction (`final_rms_mm`, `matched_fraction`; empty
+when no round found constraints) and, last, the confidence columns (see
+"Confidence"; the readers, `dense_cloud`, `test/plot_imu_fusion.py` and
+`msim compare`, take the columns by name). The first 10 scans only seed
 the map (they are put in at the identity pose and not registered), so they have
 no row. `dense_cloud` reads this file.
 

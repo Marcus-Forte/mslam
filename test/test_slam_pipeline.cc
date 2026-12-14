@@ -108,6 +108,10 @@ public:
     std::lock_guard lock(mutex_);
     statuses_.push_back(status);
   }
+  void updateConfidence(const mslam::ConfidenceStatus &status) override {
+    std::lock_guard lock(mutex_);
+    confidences_.push_back(status);
+  }
   void reset() override {
     std::lock_guard lock(mutex_);
     ++resets_;
@@ -203,6 +207,8 @@ public:
   std::vector<mslam::SlamMode> modes_; ///< every updateMode() call, in order
   /// every updateLocalizationStatus() call, in order
   std::vector<mslam::LocalizationStatus> statuses_;
+  /// every updateConfidence() call, in order
+  std::vector<mslam::ConfidenceStatus> confidences_;
 };
 
 std::shared_ptr<mslam::VoxelHashMap>
@@ -297,6 +303,46 @@ TEST(SlamPipeline, ScanAfterInitIsRegisteredAndStaysAtTheOrigin) {
   EXPECT_NEAR(f.output.last_pose_.head<3>().norm(), 0.0, 5e-3);
   EXPECT_NEAR(f.output.last_pose_.tail<3>().norm(), 0.0, 5e-3);
   EXPECT_GT(f.output.last_scan_size_, 100U);
+}
+
+// One updateConfidence() per registered scan, none for the seed scans; the
+// window appears with the 20th registered scan; a reset clears both parts.
+TEST(SlamPipeline, PublishesTheConfidenceOfEveryRegisteredScan) {
+  Fixture f;
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans; ++i) {
+    f.pipeline.processScan(roomScan(static_cast<std::uint64_t>(i)), {});
+  }
+  EXPECT_TRUE(f.output.confidences_.empty());
+  constexpr int kRegistered = 20;
+  for (int i = 0; i < kRegistered; ++i) {
+    f.pipeline.processScan(roomScan(static_cast<std::uint64_t>(
+                               mslam::SlamPipeline::kInitScans + i)),
+                           {});
+  }
+  ASSERT_EQ(f.output.confidences_.size(),
+            static_cast<std::size_t>(kRegistered));
+  for (std::size_t i = 0; i < f.output.confidences_.size(); ++i) {
+    const auto &status = f.output.confidences_[i];
+    ASSERT_TRUE(status.scan.has_value()) << i;
+    EXPECT_EQ(status.scan->scan,
+              static_cast<std::size_t>(mslam::SlamPipeline::kInitScans) + 1 +
+                  i);
+    EXPECT_TRUE(status.scan->confidence.valid) << i;
+    // Odometry: the published frame is the odom frame.
+    EXPECT_TRUE(status.scan->published_pose_covariance ==
+                status.scan->confidence.pose_covariance);
+    EXPECT_EQ(status.window.has_value(), i + 1 == kRegistered) << i;
+  }
+  const auto &window = *f.output.confidences_.back().window;
+  EXPECT_EQ(window.first_scan, 11U);
+  EXPECT_EQ(window.last_scan, 30U);
+  EXPECT_EQ(window.summary.scans, 20U);
+
+  f.pipeline.reset();
+  ASSERT_EQ(f.output.confidences_.size(),
+            static_cast<std::size_t>(kRegistered) + 1);
+  EXPECT_FALSE(f.output.confidences_.back().scan.has_value());
+  EXPECT_FALSE(f.output.confidences_.back().window.has_value());
 }
 
 TEST(SlamPipeline, ImuSamplesArePredictedAndPublishThePose) {
@@ -428,6 +474,19 @@ TEST(SlamPipeline, PoseGraphStrategyPublishesInTheMapFrame) {
   EXPECT_NEAR(graph.output.last_scan_first_.x, expected_point.x(), 1e-4);
   EXPECT_NEAR(graph.output.last_scan_first_.y, expected_point.y(), 1e-4);
   EXPECT_NEAR(graph.output.last_scan_first_.z, expected_point.z(), 1e-4);
+
+  // The published pose covariance is the odom-frame one moved by the adjoint
+  // of T_map_odom; the sensor-centred one is the odometry pipeline's.
+  ASSERT_FALSE(graph.output.confidences_.empty());
+  const auto &graph_scan = *graph.output.confidences_.back().scan;
+  const auto &odometry_scan = *odometry.output.confidences_.back().scan;
+  EXPECT_TRUE(graph_scan.published_pose_covariance ==
+              mslam::transformPoseCovariance(
+                  correction, graph_scan.confidence.pose_covariance));
+  EXPECT_FALSE(graph_scan.published_pose_covariance ==
+               graph_scan.confidence.pose_covariance);
+  EXPECT_TRUE(graph_scan.confidence.sensor_covariance ==
+              odometry_scan.confidence.sensor_covariance);
 
   EXPECT_EQ(graph.output.last_graph_status_.strategy,
             mslam::SlamStrategy::PoseGraph);
@@ -1809,6 +1868,42 @@ TEST(SlamPipelineLocalization, OneTransformedScanPerScanInEveryState) {
   EXPECT_EQ(f.script->calls, 2U); // the aligner was not asked again
   EXPECT_EQ(f.output.increments_, static_cast<int>(f.chunk_count));
   EXPECT_EQ(f.fine->contentVersion(), f.version);
+}
+
+// Localization: a confidence per scan that ends in Tracking; none while
+// Initializing, for the accepting scan, or for Lost scans; a reset clears it.
+TEST(SlamPipelineLocalization, PublishesTheConfidenceOfTrackingScansOnly) {
+  LocalizationFixture f;
+  f.script->results.push_back(rejected());
+  f.script->results.push_back(accepted(smallPose()));
+  int fed = 0;
+  for (; fed < 6; ++fed) { // two windows of three: rejected, accepted
+    f.feed(fed);
+  }
+  ASSERT_EQ(f.state(), mslam::LocalizationState::Tracking);
+  EXPECT_TRUE(f.output.confidences_.empty());
+  f.feed(fed++); // confirms and tracks
+  f.feed(fed++);
+  ASSERT_EQ(f.output.confidences_.size(), 2U);
+  EXPECT_TRUE(f.output.confidences_.back().scan->confidence.valid);
+  EXPECT_EQ(f.output.confidences_.back().scan->scan,
+            static_cast<std::size_t>(fed));
+
+  // Off the map: the first bad scan is still Tracking (it has one), the
+  // second is Lost (none).
+  f.feed(fed++, 5.0F);
+  ASSERT_EQ(f.state(), mslam::LocalizationState::Tracking);
+  ASSERT_EQ(f.output.confidences_.size(), 3U);
+  EXPECT_EQ(f.output.confidences_.back().scan->scan,
+            static_cast<std::size_t>(fed));
+  f.feed(fed++, 5.0F);
+  ASSERT_EQ(f.state(), mslam::LocalizationState::Lost);
+  f.feed(fed++, 5.0F);
+  EXPECT_EQ(f.output.confidences_.size(), 3U);
+
+  f.pipeline->reset();
+  ASSERT_EQ(f.output.confidences_.size(), 4U);
+  EXPECT_FALSE(f.output.confidences_.back().scan.has_value());
 }
 
 TEST(SlamPipelineLocalization, TheEstimatorIsUntouchedWhileInitializing) {

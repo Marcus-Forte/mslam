@@ -47,6 +47,12 @@ public:
   /// The fit of the last Align()'s final pose to its last round's constraints.
   const RegistrationFit &lastFit() const { return fit_; }
 
+  /// The confidence of the last Align()'s final pose (6 dimensions, the LiDAR
+  /// group only), from the constraints lastFit() evaluates; invalid when it is.
+  /// It describes the plain least squares: a robust loss's weights are not in
+  /// it.
+  const RegistrationConfidence &lastConfidence() const { return confidence_; }
+
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
   NormalCacheStatistics normalCacheStatistics() const {
@@ -70,6 +76,7 @@ private:
       std::make_shared<SE3Manifold>();
   FirstRoundIncrement first_round_;
   RegistrationFit fit_;
+  RegistrationConfidence confidence_;
   std::shared_ptr<moptim::LossFunction<double>> loss_; ///< null: none
 };
 

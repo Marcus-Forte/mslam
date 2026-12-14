@@ -6,6 +6,9 @@
   `bench_slam --tum`, `mslam -t`; see "Trajectory export" below)
 - [ ] Per-sensor confidence and pose covariance (REQ-007.1 / 007.2): plan in
   "Per-sensor confidence and pose covariance" below, not started.
+- [ ] LiDAR–IMU extrinsics of the Mid360: model the transform between the IMU
+  and the LiDAR, and give the system a way to hold and carry it. See
+  "LiDAR–IMU extrinsics (Mid360)" below; not started.
 
 ## Open issues (not fixed)
 
@@ -71,8 +74,11 @@
 
 ## Per-sensor confidence and pose covariance (plan, 2026-12-11)
 
-**Status: not started.** It covers MSLAM-REQ-007.1 (compute a confidence) and
-007.2 (expose it). Tags as in "Deskew": **[code]** read in the source,
+**Status: Step 0 and Step 1 done (2026-12-14): the log and `bench_slam`, then
+the `ISlamOutput` / gRPC part, the pose-graph adjoint and the viewer. Steps 2 to
+5 are open.** Measurements in "Measured 2026-12-14" below; design in
+`docs/arch.md`, "Confidence"; user guide in the readme, "Confidence". It covers
+MSLAM-REQ-007.1 (compute a confidence) and 007.2 (expose it). Tags as in "Deskew": **[code]** read in the source,
 **[computed]** derived, **[judgment]** opinion. Nothing here is measured yet.
 
 ### Where mslam is today [code]
@@ -160,31 +166,50 @@ Facts the design rests on [computed]:
 
 ### Step 0: compute, report only (no pose may change)
 
-- [ ] A `RegistrationConfidence` struct:
+- [x] A `RegistrationConfidence` struct
+  (`include/mslam/slam/registration/RegistrationConfidence.hh`, math in
+  `src/slam/registration/RegistrationConfidence.cc`):
   - a valid flag;
   - per group: residual count, χ², share, ν, ĉ;
   - σ̂₀² and `P_pose`;
   - the LiDAR translation and rotation information eigenvalues and
     eigenvectors, and the sensor-only σ per direction.
-- [ ] L group: `IcpWorkspace::informationAfter(delta)`, next to `fitAfter()`.
+  - Done with sensor-centred reporting: the left increment turns about the map
+    origin, so the printed σ and localizability are of the sensor itself
+    (`P_s = B A P_pose Aᵀ Bᵀ`, `A = [[I, −[t]×], [0, I]]`, `B = diag(Rᵀ, Rᵀ)`);
+    `pose_covariance` stays in `[rho, omega]`. H is built directly in the
+    sensor-centred step, so it stays well conditioned 200 m from the origin.
+    A degenerate H (LiDAR-only paths) is handled by an eigen decomposition:
+    null directions (≤ 1e-12 of the largest eigenvalue) give `degenerate` and
+    an infinite σ; the IMU path uses Cholesky (eigen fallback).
+- [x] L group: `IcpWorkspace::informationAfter(delta)`, next to `fitAfter()`.
   It uses the same last-round constraints, moved by the same delta, so it
   describes exactly the fit `lastFit()` reports.
-- [ ] I and P groups: in `ImuRegistration::Align`, after the loop, build an
+- [x] I and P groups: in `ImuRegistration::Align`, after the loop, build an
   `ImuPreintegrationFactor(preintegrator, kImuWeight)` and call its
   `residual()` and `jacobian()` at the final state.
   - The jacobian is written transposed (tangent-major).
   - The factor held in `Solver` is private; building a new one costs one copy
     of `PreintegratedImu`.
-- [ ] `Slam::lastConfidence()`, filled on all three paths. It is invalid when
+- [x] `Slam::lastConfidence()`, filled on all three paths. It is invalid when
   the last round found no constraints, as `lastFit()` is.
-- [ ] **Read-only:** nothing in the solve changes. The `bench_slam` poses must
+- [x] **Read-only:** nothing in the solve changes. The `bench_slam` poses must
   equal the current references to the last digit (`living_room_garden` with
   `mslam.jsonc` and with `mslam_pose_graph.jsonc`, odom and map), and the
-  integration suites keep their bit-identity checks.
+  integration suites keep their bit-identity checks. Checked 2026-12-14
+  against a baseline binary of the same toolchain: `bench_slam` poses (odom
+  and map) at `--threads` 1 and 4, the self-localization pose and TUM file,
+  the pose-graph TUM file and `--save-map` PLY byte for byte, and
+  `register_scans` on `test/data/registration`.
 
 ### Step 1: expose
 
-- [ ] `bench_slam`:
+- [x] `mslam` log (`ConfidenceMonitor`, `include/mslam/slam/ConfidenceMonitor.hh`,
+  owned by `SlamPipeline`): a startup info line saying what the number is,
+  one debug line per registered scan, an info summary every 20 registered
+  scans, an edge-triggered warning when the LiDAR share drops below 5 (cleared
+  above 5.25) and the run summary at exit (`src/main.cc`).
+- [x] `bench_slam`:
   - a `confidence:` line: median and p90 of the `P_pose` σ along the worst
     translation and rotation axes (mm / mrad), the LiDAR share, ĉ_L, the
     smallest LiDAR translation eigenvalue, and how many scans have a LiDAR
@@ -193,10 +218,15 @@ Facts the design rests on [computed]:
     `sigma_r_max_mrad`, `lidar_share`, `imu_share`, `lidar_consistency`,
     `variance_factor`, `loc_t_min`). `dense_cloud`, `plot_imu_fusion.py` and
     `msim compare` all read the columns by name [code].
-- [ ] `ISlamOutput::updateConfidence(const ScanConfidence &)`, with a default
+  - Done with `sigma0_mm` in place of `variance_factor` and `loc_r_min`
+    added; the three readers were run on a new CSV.
+- [x] `ISlamOutput::updateConfidence(const ScanConfidence &)`, with a default
   no-op like `updateGraphStatus`. It is called from `SlamPipeline` on the SLAM
   thread after `Update`.
-- [ ] gRPC message `ScanConfidence`:
+  - Done as `updateConfidence(const ConfidenceStatus &)`: the latest scan and
+    the last completed window (`ConfidenceStatus.hh`), and an empty status at
+    a reset.
+- [x] gRPC message `ScanConfidence`:
   - the stamp;
   - per sensor: share, consistency, localizability;
   - the 6×6 pose covariance, row-major, in `[rho, omega]` order of a left
@@ -205,11 +235,24 @@ Facts the design rests on [computed]:
   It goes either in `SlamStatus` (the latest one, polled at 1 Hz, which shows
   one scan in 20) or in a new `StreamConfidence` stream (every scan); the owner
   decides. Regenerate only `slam_pb2*` in `client/`.
-- [ ] Pose-graph mode: the covariance is computed in the odom frame. Publish it
+  - Decided 2026-12-14: `SlamStatus.confidence` (field 11) plus
+    `SlamStatus.confidence_window` (12, the last window of 20 scans, so the
+    1 Hz poll still sees the worst scans), absent until the first registered
+    scan and after a reset. `ScanConfidence` also carries the localizability
+    directions and the sensor-centred covariance.
+- [x] Pose-graph mode: the covariance is computed in the odom frame. Publish it
   in the map frame, transformed by the adjoint of `T_map_odom`.
-- [ ] Optional: the Python viewer shows per-sensor bars and a covariance
-  ellipsoid at the pose.
-- [ ] Tests, on synthetic scenes (`test/SyntheticScene.hh`):
+  (`leftIncrementAdjoint` / `transformPoseCovariance`, checked against a
+  numerical perturbation.)
+- [x] Optional: the Python viewer shows per-sensor bars and a covariance
+  ellipsoid at the pose. (`client/confidence_status.py`,
+  `client/confidence_panel.py`: the Confidence folder with an LED, the numbers,
+  a "pose determined by" bar, the localizability, the last window and a 2 min
+  plot, and a 3-sigma ellipsoid at the pose, x100 by default.)
+- [x] Tests, on synthetic scenes (`test_registration_confidence`, 12 tests,
+  0.25 s; and `SlamIntegration.EveryRegisteredScanHasAFiniteConfidence`, with
+  the live loop and the 4-thread replay equal to the synchronous one bit for
+  bit):
   - floor only: zero information in x, y and yaw. Corridor along x: zero in x
     only. Room: full rank.
   - `H_L` equals `JᵀJ` from central differences of the residuals, to 1e-6.
@@ -219,8 +262,68 @@ Facts the design rests on [computed]:
     scene: ĉ_L ≈ 1, and the sample covariance of the registered pose ≈
     `P_pose`. The noise is independent here, so no correlation inflation is
     expected.
+  - Done with the noise along the surface normal: the sample variance is 0.82
+    to 1.19 times the reported one per axis (150 trials), σ̂₀ 10.02 mm for
+    10 mm. With range noise (along the ray) the floor's z came out at 0.44:
+    a residual's variance is σ² cos² of the incidence, which differs per
+    point, while σ̂₀² H⁻¹ assumes one variance. Real Mid360 data has that
+    heteroscedasticity, so Step 3 has to cover it.
   - IMU path: `H_I` equals the numerical `JᵀJ` of `NumericalCostCentral`,
     which is already the factor's test reference.
+
+### Measured 2026-12-14 (Step 0 and Step 1, log and bench_slam)
+
+Dev container, aarch64, GCC 16, `bench_slam ... 1`, integration configs
+unless noted; `confidence:` figures: σ_t / σ_r median / p90 / max (mm / mrad),
+LiDAR share median / min, ĉ_L median, σ̂₀ median (mm), scans with a LiDAR share
+below 5.
+
+| recording (config) | σ_t mm | σ_r mrad | LiDAR share | ĉ_L | σ̂₀ mm | < 5 |
+|---|---|---|---|---|---|---|
+| `living_room_garden` (`mslam.jsonc`, also `mslam_pose_graph.jsonc`) | 1.129 / 2.215 / 6.116 | 0.415 / 0.911 / 1.720 | 5.532 / 3.398 | 1.002 | 11.17 | 89 of 1119 |
+| `full-house-fast` | 1.254 / 2.630 / 15.927 | 0.565 / 0.922 / 1.888 | 5.217 / 0.592 | 0.991 | 12.08 | 735 of 1871 |
+| `outside` | 1.818 / 3.419 / 7.826 | 0.601 / 1.058 / 2.006 | 5.394 / 2.967 | 1.005 | 17.94 | 447 of 2394 |
+| `neighboorhood` (`mslam_neighborhood.jsonc`) | 0.733 / 1.087 / 5.403 | 0.256 / 0.396 / 0.905 | 5.938 / 5.295 | 1.001 | 19.23 | 0 of 5944 |
+| `living_room_garden` self-localization (`--map`, Tracking scans) | 1.265 / 2.387 / 6.284 | 0.461 / 0.936 / 1.783 | 5.527 / 3.336 | 1.002 | 11.90 | 86 of 1119 |
+| `living_room_garden` (`config/mslam.jsonc` of the day, 0.05 m voxel) | 0.412 / 0.613 / 1.448 | 0.161 / 0.250 / 0.734 | 5.935 / 5.661 | 1.000 | 11.35 | 0 of 1119 |
+
+- Smallest localizability: `living_room_garden` translation 0.0165 (scan 307),
+  rotation 0.1852 m² (scan 804); `full-house-fast` both 0 at scan 1653, where
+  every point matched but the LiDAR determines only 0.59 of the 24 dimensions
+  (its constraints leave a translation and a rotation direction free; what
+  the sensor saw there was not looked at), and 1 scan with no constraints
+  (invalid).
+- Cost: 18 to 23 µs per scan with the integration config, 46 µs on
+  `neighboorhood` (0.05 m voxel), 76 µs with the owner's config (a fixed-size
+  outer product per constraint; a `rankUpdate` of the lower triangle took
+  110 µs, 3 interleaved runs each); `Update` there takes about 4 ms per scan.
+- **The LiDAR-share threshold of 5 sits inside the normal distribution** with
+  the integration config (10th percentile 5.09 on `living_room_garden`, 3.96
+  on `full-house-fast`, 4.81 on `outside`). Warning episodes it gives (edge
+  with the 5.25 recovery, counted offline from the `--trajectory` columns):
+  71 / 48 / 126 on those three, most one scan long; at 4 (recovery 4.5):
+  10 / 32 / 26; at 3: 0 / 16 / 1; 5 held for 10 scans: 0 / 8 / 2. With the
+  owner's denser config the share never went below 5.66. Left at 5 as
+  planned; **the owner decides** whether to lower it or require persistence.
+- Live run (`mslam -c` a copy of `config/mslam.jsonc`, `playback_publisher`
+  at speed 1, `mslam` first, SIGINT after the replay): the startup line, a
+  window line every 20 scans, no warning, and at exit `Confidence, whole run:
+  n=1097 valid=1097 degenerate=0 | sigma_t median/p90/max 0.414/0.621/1.399
+  mm | sigma_r median/p90/max 0.162/0.250/0.714 mrad | lidar share median/min
+  5.935/5.661 | c_L median 1.000 | sigma0 median 11.40 mm | ...` (1097 of the
+  1119 scans: the real-time replay is not lossless).
+- `GetStatus` and the viewer, live (2026-12-14, a second container with the
+  SLAM port published on the host as 50062, `mslam` with the owner's config,
+  the replay at speed 1): polled every 8 s, `SlamStatus.confidence` followed
+  the scans (e.g. scan 175: σ position 0.372 mm, σ rotation 0.138 mrad, LiDAR
+  share 5.942, c_L 1.001, σ̂₀ 10.28 mm, 36 + 36 covariance values) and
+  `confidence_window` the last window (e.g. scans 651-670: max σ 1.167 mm, min
+  share 5.738, 0 below 5); the viewer on the host (`slam_client.py
+  --server-addr 127.0.0.1:50062`) filled the Confidence folder within a second
+  (green LED, LiDAR 96 to 99 % of the pose, the ellipsoid at 3σ x100, a plot
+  point per poll). The browser rendering was left to the owner.
+- Open: the number is optimistic and uncalibrated until Step 3; in mapping
+  it is relative to the map built so far, so it says nothing about drift.
 
 ### Step 2: user-assigned confidence (opt-in; changes poses only when set)
 
@@ -319,3 +422,87 @@ Facts the design rests on [computed]:
 - Should the confidence be a status field or a stream?
 - Config key names. Is σ_L a configured value, or always estimated (σ̂₀)?
 - Should the covariance also be published for the Euler parametrisation?
+
+## LiDAR–IMU extrinsics (Mid360) (noted 2026-12-14)
+
+**Status: not started.** Model the transform `T_lidar_imu` between the Mid360's
+IMU and its LiDAR frame, and capture it in the system: config, recordings,
+outputs and simulator. Tags as in "Per-sensor confidence".
+
+### Where mslam is today [code]
+
+- The IMU frame is taken to be the LiDAR frame: identity rotation, no lever
+  arm and no time offset (`docs/arch.md` "Frames" and "Deskew",
+  `docs/study_manual.md` 3.1). The following assume it:
+  - the preintegration factor and dead reckoning;
+  - the gravity alignment at start (roll and pitch from one accel sample);
+  - the online deskew (rotation and translation);
+  - `dense_cloud`'s offline deskew.
+- Nothing holds an extrinsic:
+  - msensor's `Header` has only `timestamp` and `sequence_number`;
+  - a `.pbscan` holds only scans and IMU samples (`RecordingEntry`);
+  - the mslam config has no key for it;
+  - msensor never calls the Livox install attitude
+    (`SetLivoxLidarInstallAttitude`);
+  - msim emulates the same identity (`simulator/readme.md`).
+- The unmodelled lever arm is one of the errors `kImuWeight` (0.003) absorbs
+  (the comment above it in `ImuRegistration.cc`; AGENTS.md "Preintegration
+  covariance").
+
+### Model
+
+- Choose the frame of the state [judgment]:
+  - Keep the LiDAR as the body frame and move the IMU measurements into it.
+    Every output, map and TUM file stays in the frame it is in today.
+  - Or estimate in the IMU frame, as FAST-LIO does, and move the points.
+- With a lever arm `r` (the IMU's position in the LiDAR frame), the specific
+  force at the LiDAR origin is the measured one plus `ω̇ × r + ω × (ω × r)`.
+  - `ω̇` has to come from differentiating the gyro, which is noisy.
+  - The rotation part only rotates the gyro and the accel.
+- Deskew:
+  - the rotation part conjugates the gyro increment by `R_lidar_imu`;
+  - the translation part needs the LiDAR origin's velocity. That is the state
+    velocity if the state is in the LiDAR frame, else `v + ω × r`.
+- Optional: a LiDAR–IMU time offset, which also shifts the scan/IMU pairing
+  (`ImuScanSynchronizer`).
+- Absent or identity must give bit-identical poses: check `bench_slam` against
+  the current references and the integration suites.
+
+### Capture it in the system
+
+- **Config:** an optional extrinsic block in the mslam config (rotation and
+  translation, perhaps a time offset). Absent means identity. Reject bad
+  values at startup (REQ-008).
+- **Recordings and protocol:** carry the extrinsic with the data, so a
+  `.pbscan` replays with the values it was recorded with. For example, a
+  sensor-description message in msensor:
+  - the sensor server serves it;
+  - `remote_recorder` writes it at the head of the recording;
+  - `playback_publisher` and msim serve it back.
+  - Old recordings have none, so they mean identity.
+- **Precedence:** decide whether the config or the recording wins, and warn on
+  a mismatch.
+- **Outputs:**
+  - a line in the TUM header (`TumExportInfo`, `tumHeaderLines()`);
+  - a `dense_cloud` warning on a mismatch, as it does for the deskew mode.
+- **Simulator:** a non-identity extrinsic option in msim. That gives a known
+  truth to test against.
+
+### Values and calibration
+
+- Livox gives the IMU's position in the point-cloud frame in the Mid-360 user
+  manual: a few centimetres, rotation identity [from memory, not checked;
+  read the manual before using it].
+- Size of the effect at `|r|` = 5 cm [computed]: the centripetal term is
+  0.05 m/s² at 1 rad/s and 0.2 m/s² at 2 rad/s. That is large against the
+  2 mm/s² accel bias the estimator finds on `living_room_garden`.
+- Optional: estimate or check it from a recording, by an offline calibration
+  or by refining it online. Validate it in the simulator first.
+
+### Measure
+
+- First-round correction and the loop gate on `living_room_garden`, and
+  `full-house` (which returns to its origin).
+- Simulator against truth with a non-identity extrinsic, modelled and
+  unmodelled.
+- Whether `kImuWeight` can be raised once the lever arm is modelled.

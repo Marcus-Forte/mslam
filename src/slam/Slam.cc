@@ -284,6 +284,7 @@ void Slam::Update(const Scan &lidarData) {
     state_ = registration_->Align(predicted, *map_, lidarData.points);
     last_first_round_ = registration_->lastFirstRound();
     recordFit(registration_->lastFit());
+    last_confidence_ = registration_->lastConfidence();
 
     // toSlamState returns zero velocity and biases. One pose does not observe
     // velocity, so take it from consecutive registered poses; without a
@@ -337,6 +338,7 @@ void Slam::Update(const Scan &lidarData) {
     ++stats_.imu_scans;
     last_first_round_ = imu_registration_->lastFirstRound();
     recordFit(imu_registration_->lastFit());
+    last_confidence_ = imu_registration_->lastConfidence();
     if (const auto &first = last_first_round_; first.valid) {
       ++stats_.first_round_scans;
       stats_.first_round_translation_sum_m += first.translation_m;
@@ -357,6 +359,7 @@ void Slam::Update(const Scan &lidarData) {
   state_ = registration_->Align(state_, *map_, lidarData.points);
   last_first_round_ = registration_->lastFirstRound();
   recordFit(registration_->lastFit());
+  last_confidence_ = registration_->lastConfidence();
   ++stats_.lidar_only_scans;
   ResetImuPreintegration();
   logger_->debug("Update");

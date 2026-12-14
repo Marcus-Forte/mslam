@@ -126,6 +126,15 @@ public:
   /// constraints.
   const RegistrationFit &lastFit() const { return last_fit_; }
 
+  /// The confidence of the last Update()'s registration
+  /// (RegistrationConfidence: 24 dimensions on the IMU path, 6 for
+  /// dead_reckoning and LiDAR-only scans), from the constraints lastFit()
+  /// evaluates. Invalid before the first Update and whenever lastFit() is.
+  /// Computing it changes nothing in the estimate.
+  const RegistrationConfidence &lastConfidence() const {
+    return last_confidence_;
+  }
+
   /// Drops the IMU measurements accumulated since the last scan and the
   /// velocity estimate; the next prediction starts from the current pose.
   void ResetImuPreintegration();
@@ -224,6 +233,7 @@ private:
   RegistrationStats stats_;
   FirstRoundIncrement last_first_round_;
   RegistrationFit last_fit_;
+  RegistrationConfidence last_confidence_;
   void recordFit(const RegistrationFit &fit);
 };
 } // namespace mslam

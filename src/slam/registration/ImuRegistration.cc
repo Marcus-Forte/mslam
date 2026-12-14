@@ -87,6 +87,7 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
 
   first_round_ = {};
   fit_ = {};
+  confidence_ = {};
   auto total_T = toAffine(current);
   icp_.begin(map, scan, total_T);
 
@@ -178,7 +179,19 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
   }
 
   if (constraints_pose.has_value()) {
-    fit_ = icp_.fitAfter(total_T * constraints_pose->inverse());
+    const Eigen::Affine3d delta = total_T * constraints_pose->inverse();
+    fit_ = icp_.fitAfter(delta);
+    // Read only, after the solve: a fresh factor (the solver's is private and
+    // stays untouched) linearized at the final state.
+    const auto confidence_start = std::chrono::steady_clock::now();
+    const ImuPreintegrationFactor factor(preintegrator, kImuWeight);
+    const Eigen::Vector3d sensor = total_T.translation();
+    confidence_ = imuConfidence(
+        icp_.informationAfter(delta, sensor),
+        linearizeImuFactor(factor, state.data(), prev_state_vec.data()),
+        total_T);
+    icp_.timings().confidence +=
+        std::chrono::steady_clock::now() - confidence_start;
   }
 
   SlamState result;

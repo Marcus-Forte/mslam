@@ -3,6 +3,7 @@
 #include "mslam/config/IConfig.hh"
 #include "mslam/map/IMap.hh"
 #include "mslam/map/LocalizationMap.hh"
+#include "mslam/slam/ConfidenceMonitor.hh"
 #include "mslam/slam/ImuScanSync.hh"
 #include "mslam/slam/Preprocessor.hh"
 #include "mslam/slam/ScanTrajectory.hh"
@@ -322,6 +323,15 @@ public:
   /// Scans dropped before that step (LiDAR off) have none.
   const std::vector<ScanRecord> &scanRecords() const { return records_; }
 
+  /// The confidence of every registered scan so far (Slam::lastConfidence()
+  /// after each Update; mapping: every scan but the seeds; localization: the
+  /// scans that end in Tracking, not the Initializing window or Lost scans),
+  /// which also logs it (ConfidenceMonitor). Never cleared, not even by
+  /// reset(): the run summary covers the whole run.
+  const ConfidenceMonitor &confidenceMonitor() const {
+    return confidence_monitor_;
+  }
+
 private:
   void initScan(const Scan &scan);
   /// Adds the points (already in the map frame) to the maps and publishes
@@ -353,6 +363,11 @@ private:
   RequestOutcome endRequest(RequestOutcome outcome);
   /// The pose the output gets: the odom pose, corrected by T_map_odom.
   Pose3D outputPose() const;
+  /// Hands the scan's confidence to the monitor and the status to the output
+  /// (@p scan: the pipeline's scan number; @p stamp_ns: its registration time).
+  void publishConfidence(std::size_t scan, std::int64_t stamp_ns);
+  /// Clears the published confidence (a reset).
+  void clearConfidence();
   /// Appends to records_. @p keyframe_id is the back end's sealed count right
   /// after it was given the scan (the scan went into that keyframe: the builder
   /// seals the old one before it adds the scan), -1 without a back end.
@@ -397,6 +412,9 @@ private:
   StageTimings timings_;
   std::vector<ScanRecord> records_;
   bool last_scan_tracked_ = false;
+  ConfidenceMonitor confidence_monitor_{logger_};
+  /// What updateConfidence() was last given (both parts empty after a reset).
+  ConfidenceStatus confidence_status_;
 
   // Localization.
   std::unique_ptr<Localizer> localizer_;

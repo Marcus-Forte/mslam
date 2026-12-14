@@ -136,6 +136,38 @@ replay and `tools/` commands below ran as written. The viewer itself was not dri
    applied; a second `mapping` says `no-op`). Switching to mapping extends the loaded map from the current pose; it is
    refused unless the state is Tracking.
 
+## Confidence
+
+Needs a SLAM server with the confidence (`SlamStatus.confidence` and `confidence_window`; meaning and formulas in the
+readme and `../docs/arch.md`, "Confidence"). The status poll (`sensor_status.py`, once a second) reads them; against an
+older server, before the first registered scan and after a reset they are absent and the viewer shows none of what
+follows. Everything shown is **scan-to-map and not calibrated**: relative to the map (taken as exact), optimistic.
+
+- `confidence_status.py` is the model (no viser): the status becomes a `ConfidenceView`; the LED, the HTML rows,
+  the "pose determined by" split, the plot history and the ellipsoid geometry are functions of it.
+  `tests/test_confidence_status.py` covers it, the absent case and the monitor's callback.
+- `confidence_panel.py` is the viser glue: a **Confidence** folder, hidden until the status carries a confidence.
+  - **LED**: red when the latest scan is invalid (no constraints) or degenerate (the LiDAR leaves a direction free);
+    amber when the last window's smallest translation localizability is below 0.03 or its smallest rotation
+    localizability below 0.1 m² (the localization start's default gates, `TRANSLATION_LOCALIZABILITY_GATE` and
+    `ROTATION_LOCALIZABILITY_GATE`); green otherwise. The row says why.
+  - **Numbers** of the latest scan: the largest sigma of the sensor position (mm) with its axis in the sensor frame,
+    of the rotation (mrad), sigma0 (mm) and c_L.
+  - **Pose determined by**: a bar, LiDAR `lidar_share / 6` against IMU `(6 - lidar_share) / 6`. The split is exact:
+    the LiDAR's information touches only the pose, so its whole share lies in the pose's 6 dimensions, and the IMU
+    determines the rest of them. On a LiDAR-only scan the IMU part is 0.
+  - **Localizability**: the smallest translation and rotation information per point with the weakest direction,
+    green or amber against the two gates.
+  - **Last window** (20 registered scans): max sigma, min LiDAR share, scans below 5.
+  - **Plot** (viser's `add_uplot`): per poll over the last 2 minutes, the window's max sigma of the position (mm)
+    and its min LiDAR share (0 to 6).
+  - **Covariance ellipsoid** (checkbox, default on): the 3-sigma ellipsoid of the position block of the sensor
+    covariance, drawn in the sensor frame as a child of the pose axes, so it follows the pose at the 30 Hz pose redraw
+    while its shape changes with the status (1 Hz). Semi-transparent orange. Sigma is about a millimetre, so the
+    radii are multiplied by **Ellipsoid scale (x)** (1 to 1000, default 100: a 1 mm sigma is drawn with a 0.3 m
+    radius). Hidden for a degenerate scan or an infinite position sigma (`ellipsoid_for()`): the covariance the
+    server sends is then the observable part only, flat along the free direction.
+
 ## Map stream
 
 The viewer builds its map from `StreamMap` (contract in `../grpc/slam.proto` and the "Map stream" section of
@@ -187,7 +219,7 @@ Resume and reset:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (standard library `unittest`, no server or browser needed), from this directory:
+Tests (standard library `unittest`, no server or browser needed; 150 on 2026-12-14), from this directory:
 
 ```bash
 uv run python -m unittest

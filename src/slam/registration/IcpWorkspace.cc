@@ -139,6 +139,39 @@ RegistrationFit IcpWorkspace::fitAfter(const Eigen::Affine3d &delta) const {
   return fit;
 }
 
+PlaneInformation
+IcpWorkspace::informationAfter(const Eigen::Affine3d &delta,
+                               const Eigen::Vector3d &centre) const {
+  PlaneInformation out;
+  out.count = plane_offsets_.size();
+  if (out.count == 0) {
+    return out;
+  }
+  const Eigen::Matrix3d rotation = delta.linear();
+  const Eigen::Vector3d translation = delta.translation();
+  // The full fixed-size outer product (36 multiply-adds per constraint, which
+  // the compiler vectorizes) measured faster than a rankUpdate of the lower
+  // triangle. The sign of J's row does not matter in J^T J.
+  Eigen::Matrix<double, 6, 6> information = Eigen::Matrix<double, 6, 6>::Zero();
+  double chi2 = 0.0;
+  Eigen::Matrix<double, 6, 1> row;
+  for (std::size_t i = 0; i < out.count; ++i) {
+    const auto &input = plane_inputs_[i]; // [source_xyz, normal_xyz]
+    // The moved point and residual of fitAfter().
+    const Eigen::Vector3d moved =
+        rotation * input.head<3>().eval() + translation;
+    const double residual = plane_offsets_[i] - input.tail<3>().dot(moved);
+    chi2 += residual * residual;
+    const Eigen::Vector3d normal = input.tail<3>();
+    row.head<3>() = normal;
+    row.tail<3>() = (moved - centre).cross(normal);
+    information.noalias() += row * row.transpose();
+  }
+  out.information = information;
+  out.chi2 = chi2;
+  return out;
+}
+
 void IcpWorkspace::attachObserver(
     moptim::LevenbergMarquardt<double> &optimizer) {
   optimizer.setSpeculativeLinearSystems(speculativeLinearSystems());

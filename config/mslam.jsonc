@@ -85,7 +85,7 @@
     // Every key is optional; the values shown are the defaults.
     , "localization": {
         // "map": "maps/house.ply",                 // PLY made with --save-map; relative to this file
-        "initial_pose": [0.2, 0, 0, 2.95],            // x, y, z (m), heading (rad), in the map frame
+        // "initial_pose": [0, 0, 0, 0],            // x, y, z (m), heading (rad), in the map frame
         "initial_position_sigma": 0.5,              // m, search window around the hint
         "initial_heading_sigma": 0.26,              // rad (15 deg); pi or more searches every heading
         // Start-up alignment of the first still window

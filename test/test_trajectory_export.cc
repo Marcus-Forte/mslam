@@ -296,6 +296,120 @@ TEST(TumTrajectory, TheHeaderDescribesTheRun) {
   EXPECT_EQ(all.find("rotation-only"), std::string::npos);
 }
 
+// The header of a mapping start is byte for byte what it was before the mode
+// existed: tools and the saved references read these lines.
+TEST(TumTrajectory, TheMappingHeaderIsUnchanged) {
+  mslam::TumExportInfo info;
+  info.points_per_second = 200000;
+  const std::vector<std::string> expected{
+      "# TUM trajectory written by mslam",
+      "# columns: timestamp x y z qx qy qz qw",
+      "# timestamp = time of the scan's last point (registration time), "
+      "seconds",
+      "# frame = odom (odometry strategy: no loop correction)",
+      "# pose = LiDAR sensor frame in that frame (position in m, unit "
+      "quaternion)",
+      "# points_per_second = 200000",
+      "# strategy = odometry",
+      "# deskew = off: each pose is an average over the scan",
+      "# seed rows = 0 (identity, not registered, not deskewed)",
+      "# scans whose deskew found no IMU sample = 0"};
+  EXPECT_EQ(mslam::tumHeaderLines(info), expected);
+
+  // A map path only matters to a localization start.
+  info.mode = mslam::SlamMode::Mapping;
+  info.localization_map = "maps/house.ply";
+  EXPECT_EQ(mslam::tumHeaderLines(info), expected);
+
+  info.strategy = mslam::SlamStrategy::PoseGraph;
+  const auto lines = mslam::tumHeaderLines(info);
+  EXPECT_EQ(lines[3], "# frame = map (loop-corrected: each scan carries the "
+                      "correction of its keyframe)");
+}
+
+TEST(TumTrajectory, ALocalizationHeaderNamesTheLocalizationMap) {
+  mslam::TumExportInfo mapping;
+  mapping.points_per_second = 200000;
+  auto info = mapping;
+  info.mode = mslam::SlamMode::Localization;
+  info.localization_map = "maps/house.ply";
+  const auto lines = mslam::tumHeaderLines(info);
+  const auto reference = mslam::tumHeaderLines(mapping);
+  ASSERT_EQ(lines.size(), reference.size());
+  for (std::size_t i = 0; i < lines.size(); ++i) {
+    if (lines[i].rfind("# frame =", 0) == 0) {
+      EXPECT_EQ(lines[i],
+                "# frame = map (localized against maps/house.ply, frozen)");
+    } else {
+      EXPECT_EQ(lines[i], reference[i]);
+    }
+  }
+}
+
+TEST(TumTrajectory, TheHeaderListsTheModeSegmentsOnlyAfterASwitch) {
+  mslam::TumExportInfo info;
+  info.points_per_second = 200000;
+  const auto plain = mslam::tumHeaderLines(info);
+
+  // One segment (the run's own mode): the header is the one it always was.
+  info.mode_segments = {{mslam::SlamMode::Mapping, 1'500'000'000LL}};
+  EXPECT_EQ(mslam::tumHeaderLines(info), plain);
+
+  info.mode_segments = {{mslam::SlamMode::Mapping, 1'500'000'000LL},
+                        {mslam::SlamMode::Localization, 2'250'000'001LL},
+                        {mslam::SlamMode::Mapping, std::nullopt}};
+  const auto lines = mslam::tumHeaderLines(info);
+  ASSERT_EQ(lines.size(), plain.size() + 1);
+  std::vector<std::string> modes;
+  for (const auto &line : lines) {
+    if (line.rfind("# modes =", 0) == 0) {
+      modes.push_back(line);
+    }
+  }
+  ASSERT_EQ(modes.size(), 1U);
+  EXPECT_NE(modes[0].find("mapping from 1.500000000, localization from "
+                          "2.250000001, mapping from (no scan)"),
+            std::string::npos)
+      << modes[0];
+
+  // A localization start that switched says so in its frame line.
+  info.mode = mslam::SlamMode::Localization;
+  info.localization_map = "maps/house.ply";
+  info.mode_segments = {{mslam::SlamMode::Localization, 1'000'000'000LL},
+                        {mslam::SlamMode::Mapping, 2'000'000'000LL}};
+  bool found = false;
+  for (const auto &line : mslam::tumHeaderLines(info)) {
+    if (line.rfind("# frame =", 0) == 0) {
+      EXPECT_NE(line.find("maps/house.ply"), std::string::npos);
+      EXPECT_NE(line.find("then switched"), std::string::npos) << line;
+      found = true;
+    }
+  }
+  EXPECT_TRUE(found);
+}
+
+TEST(TumTrajectory, ALocalizationHeaderNamesTheMapHashWhenKnown) {
+  mslam::TumExportInfo info;
+  info.mode = mslam::SlamMode::Localization;
+  info.localization_map = "maps/house.ply";
+  const auto without = mslam::tumHeaderLines(info);
+  info.localization_map_hash = "0123456789abcdef";
+  const auto with = mslam::tumHeaderLines(info);
+  ASSERT_EQ(with.size(), without.size() + 1);
+  std::size_t found = 0;
+  for (const auto &line : with) {
+    if (line.find("fnv1a64:0123456789abcdef") != std::string::npos) {
+      EXPECT_EQ(line.rfind("# ", 0), 0U);
+      EXPECT_NE(line.find("not cryptographic"), std::string::npos);
+      ++found;
+    }
+  }
+  EXPECT_EQ(found, 1U);
+  // A mapping header never carries it.
+  info.mode = mslam::SlamMode::Mapping;
+  EXPECT_EQ(mslam::tumHeaderLines(info).size(), without.size());
+}
+
 TEST(TumTrajectory, TheHeaderNamesTheDeskewModeFirst) {
   mslam::TumExportInfo info;
   info.deskew = true;

@@ -5,7 +5,9 @@
 #include "mslam/slam/Transform.hh"
 #include "mslam/slam/registration/PointDistance.hh"
 #include <Eigen/Dense>
+#include <cmath>
 #include <optional>
+#include <stdexcept>
 
 namespace mslam {
 
@@ -44,6 +46,30 @@ PointToPlaneRegistration::PointToPlaneRegistration(
            std::move(logger), std::move(correspondence_finder),
            std::move(executor), std::move(context)) {}
 
+void PointToPlaneRegistration::setRobustLoss(RobustLossKind kind,
+                                             double scale_m) {
+  switch (kind) {
+  case RobustLossKind::None:
+    loss_.reset();
+    break;
+  case RobustLossKind::Huber:
+  case RobustLossKind::Cauchy:
+    if (!std::isfinite(scale_m) || !(scale_m > 0.0)) {
+      throw std::invalid_argument(
+          "setRobustLoss: the scale must be finite and > 0");
+    }
+    if (kind == RobustLossKind::Huber) {
+      loss_ = std::make_shared<moptim::HuberLoss<double>>(scale_m);
+    } else {
+      loss_ = std::make_shared<moptim::CauchyLoss<double>>(scale_m);
+    }
+    break;
+  }
+  if (solver_) {
+    solver_->plane->setLossFunction(loss_);
+  }
+}
+
 SlamState PointToPlaneRegistration::Align(const SlamState &state,
                                           const IMap &map,
                                           const PointCloud &scan) {
@@ -77,6 +103,9 @@ SlamState PointToPlaneRegistration::Align(const SlamState &state,
     constraints_pose = pose_before;
     if (!solver_) {
       solver_ = std::make_unique<Solver>(manifold_, icp_, pose_before);
+      if (loss_) {
+        solver_->plane->setLossFunction(loss_);
+      }
     } else {
       solver_->plane->setData(icp_.planeInputs().front().data(),
                               icp_.planeOffsets().data(),

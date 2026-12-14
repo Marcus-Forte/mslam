@@ -21,6 +21,7 @@
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/slam/DenseCloud.hh"
 #include "mslam/slam/DenseCloudExport.hh"
+#include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PointCloudIO.hh"
 
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -40,6 +41,7 @@
 #include <string_view>
 #include <system_error>
 #include <type_traits>
+#include <vector>
 
 namespace {
 
@@ -239,6 +241,40 @@ void requireFile(const std::string &path, const char *what) {
   }
 }
 
+// What the PLY header says about this cloud (see MapProvenance.hh): the
+// settings that shaped its points, under the same keys a mapping run uses, and
+// the dense cloud's own.
+std::vector<std::string>
+denseCloudProvenance(const Arguments &arguments,
+                     const mslam::DenseCloudParameters &parameters) {
+  using mslam::provenanceFloat;
+  using mslam::provenanceInteger;
+  using mslam::provenanceLine;
+  const auto flag = [](bool value) { return value ? "true" : "false"; };
+  return {
+      provenanceLine("format_version",
+                     provenanceInteger(mslam::kMapProvenanceVersion)),
+      provenanceLine("source", "dense_cloud"),
+      provenanceLine("preprocessor.min_distance_to_center",
+                     provenanceFloat(parameters.min_distance)),
+      provenanceLine("preprocessor.min_intensity",
+                     provenanceFloat(parameters.min_intensity)),
+      provenanceLine("preprocessor.points_per_second",
+                     provenanceInteger(parameters.points_per_second)),
+      provenanceLine("preprocessor.deskew", flag(parameters.deskew)),
+      provenanceLine("preprocessor.deskew_translation",
+                     flag(parameters.deskew_translation)),
+      provenanceLine("dense.deskew_mode", parameters.deskewMode()),
+      provenanceLine("dense.voxel", provenanceFloat(parameters.voxel_size)),
+      provenanceLine("dense.max_distance",
+                     provenanceFloat(parameters.max_distance)),
+      provenanceLine("dense.every", provenanceInteger(parameters.every)),
+      provenanceLine("trajectory", arguments.trajectory_path),
+      provenanceLine("recording", arguments.recording_path),
+      provenanceLine("config", arguments.config_path),
+  };
+}
+
 int run(const Arguments &arguments) {
   // Everything that can fail cheaply fails before the recording is read.
   if (std::filesystem::path(arguments.recording_path).extension() !=
@@ -301,7 +337,8 @@ int run(const Arguments &arguments) {
 
   const auto start = std::chrono::steady_clock::now();
   // Opened first, so an unwritable path fails before the recording is read.
-  mslam::PlyPointCloudWriter writer(arguments.output_path);
+  mslam::PlyPointCloudWriter writer(
+      arguments.output_path, denseCloudProvenance(arguments, parameters));
   mslam::DenseCloudExportResult result;
   try {
     result = mslam::exportDenseCloud(arguments.recording_path, trajectory,

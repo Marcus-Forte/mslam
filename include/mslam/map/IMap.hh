@@ -2,6 +2,8 @@
 
 #include "mslam/common/Points.hh"
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -107,5 +109,29 @@ public:
    * @brief Remove all points from the map.
    */
   virtual void clear() = 0;
+
+  /**
+   * @brief Identifies the content a search answers from.
+   *
+   * Two calls that return the same value on the same map object (the same
+   * pointer, alive in between) saw the same content and search radius, so
+   * anything derived from them, such as a surface normal computed for a query
+   * point, is still valid. A value is never shared by two maps: take it with
+   * the map's address (a cache is keyed on map pointer + version). It changes
+   * whenever a search could answer differently: points were inserted, voxels
+   * were erased, the map was emptied, the search radius changed. A call that
+   * changes nothing, a rebuild of a cached copy (getPointCloudRepresentation())
+   * and freezing or unfreezing keep it. The value says nothing about order:
+   * compare for equality only.
+   *
+   * The default, std::nullopt, means "unknown": the content may change
+   * without notice, so nothing derived from the map may be reused. That is
+   * today's behaviour, and what the maps of the tests return.
+   *
+   * @return The version, or std::nullopt if the map does not keep one.
+   */
+  virtual std::optional<std::uint64_t> contentVersion() const {
+    return std::nullopt;
+  }
 };
 } // namespace mslam

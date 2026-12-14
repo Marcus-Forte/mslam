@@ -11,6 +11,7 @@
 #include "moptim/ExecutionContext.hh"
 
 #include <Eigen/Dense>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <spdlog/logger.h>
@@ -94,6 +95,18 @@ public:
     return total;
   }
 
+  /// What the normal caches of both registrations did (kept across scans while
+  /// the map's content version does not change, else rebuilt), summed.
+  NormalCacheStatistics normalCacheStatistics() const {
+    NormalCacheStatistics total = registration_->normalCacheStatistics();
+    total += imu_registration_->normalCacheStatistics();
+    return total;
+  }
+
+  /// The preintegrator of the scan in progress (what the next IMU-path
+  /// Update() hands to the IMU factor).
+  const ImuPreintegrator &preintegrator() const { return preintegrator_; }
+
   /// The current state (pose, velocity, biases), as of the last Predict or
   /// Update.
   const SlamState &state() const { return state_; }
@@ -116,6 +129,74 @@ public:
   /// Drops the IMU measurements accumulated since the last scan and the
   /// velocity estimate; the next prediction starts from the current pose.
   void ResetImuPreintegration();
+
+  /**
+   * @brief Puts the estimator at pose @p T (position and rotation) with zero
+   *        velocity, as a localizer does once it knows where the sensor is.
+   *
+   * Keeps: the biases of the current state (zero at start; whatever the last
+   * IMU-path scan estimated afterwards; a LiDAR-only scan leaves zeros, as
+   * Update() documents), the registration map, the statistics and the last
+   * fit. Resets: the preintegrator, restarted with those biases (not with
+   * previous_state_'s, which ResetPose() leaves stale); previous_state_, set
+   * to the reset state with has_previous_state_ on, so the first IMU factor
+   * after the reset is anchored at T and not at the predicted end state of the
+   * first scan (Update() anchors an unset previous state there); and the
+   * gravity alignment, marked done, so the next IMU sample does not overwrite
+   * the roll and pitch of @p T. The rotation is stored as mslam's Euler angles
+   * (rotationToEuler()); keep the sensor's x axis away from vertical.
+   *
+   * Time: @p T holds at @p timestamp_ns, which is where the IMU clock is put.
+   * The first Predict() afterwards integrates [timestamp_ns, its own stamp],
+   * so with the timestamp of the last IMU sample (or split sample) consumed
+   * before the call, the first scan's preintegration covers the interval from
+   * the reset to that scan exactly once. Without it the clock is cleared, as
+   * seeding and ResetImuPreintegration() do: the first sample only seeds the
+   * clock and the interval up to it is skipped (at most one IMU period).
+   * Either way the scan's registration does not integrate anything twice.
+   *
+   * Does not touch the registration map; the caller decides what map the next
+   * Update() registers against.
+   */
+  void resetTo(const Eigen::Affine3d &T,
+               std::optional<std::uint64_t> timestamp_ns = std::nullopt);
+
+  /**
+   * @brief Re-expresses the world-frame state in another frame, @p T_new_old
+   *        being the pose of the old frame in the new one (p_new = T p_old):
+   *        position T p, rotation R_T R, velocity R_T v, for both the state
+   *        and the previous state of the last scan (what the IMU factor and
+   *        dead reckoning's velocity difference are anchored on).
+   *
+   * Unchanged, because they are body-frame quantities or frame-independent:
+   * the gyro and accelerometer biases, the preintegrator (its deltas are
+   * relative to the body frame at the previous scan), the IMU clock, the
+   * statistics, the first-round increment and the last fit (norms). The
+   * registrations hold nothing in the world frame across Update() calls
+   * (their source cloud, constraints, normals and optimizer inputs are rebuilt
+   * from the state each Update()). The registration map is the caller's: if
+   * the next Update() registers against a map in the new frame, hand it that
+   * map; this method does not move it.
+   *
+   * Valid for z-up frames. The IMU factor and Predict() assume gravity along
+   * -z of the world frame, so a tilt in @p T_new_old tilts gravity by as
+   * much: a tilt above 1 degree is logged as a warning and applied anyway.
+   * @p T_new_old must be rigid.
+   */
+  void changeFrame(const Eigen::Affine3d &T_new_old);
+
+  /**
+   * @brief Registers against another map from the next Update() on (the
+   * mapping-to-localization switch hands it the frozen map).
+   *
+   * Drops what depends on the old map: nothing today (the surface normals are
+   * recomputed every scan; the day a cache of them exists, keyed on the map's
+   * pointer and contentVersion(), it is cleared here) and leaves the rest of
+   * the state alone: pose, velocity, biases, preintegration, the IMU clock.
+   * @p map must be in the frame the state is in (see changeFrame()).
+   * \throws std::invalid_argument for a null map.
+   */
+  void setMap(std::shared_ptr<IMap> map);
 
 private:
   bool TryInitializeGravityAlignment(const msensor::IMUData &imuData);

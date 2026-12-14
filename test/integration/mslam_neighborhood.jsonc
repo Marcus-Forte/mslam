@@ -61,4 +61,54 @@
         "optimizer_iterations": 20,
         "synchronous": true
     }
+
+    // Localization against a saved map (readme, "Localization"). Read in every
+    // mode; used when "slam.mode" is "localization" or after a switch to it.
+    // Start with `mslam --map <map.ply> --initial-pose x,y,z,heading`, or set
+    // "map" and "initial_pose" here and "mode": "localization" in "slam".
+    // Every key is optional; the values shown are the defaults.
+    // To use it, uncomment the block and keep only the keys you change.
+    // , "localization": {
+    //     // "map": "maps/house.ply",                 // PLY made with --save-map; relative to this file
+    //     // "initial_pose": [0, 0, 0, 0],            // x, y, z (m), heading (rad), in the map frame
+    //     "initial_position_sigma": 0.5,              // m, search window around the hint
+    //     "initial_heading_sigma": 0.26,              // rad (15 deg); pi or more searches every heading
+    //     // Start-up alignment of the first still window
+    //     "init_scans": 10,                           // scans in the window
+    //     "init_attempts": 3,                         // windows tried before waiting for a pose
+    //     "init_min_matches": 1000,                   // acceptance gates of the best result:
+    //     "init_min_matched_fraction": 0.95,          // fraction of the window matched
+    //     "init_max_rms": 0.02,                       // m
+    //     "init_uniqueness_ratio": 1.5,               // runner-up RMS / best RMS, at least
+    //     "init_min_translation_information": 0.03,   // refuses an under-constrained scene
+    //     "init_min_rotation_information": 0.1,       // m^2
+    //     // Alignment search
+    //     "init_coarse_resolution": 0.5,              // m, voxel of the coarse map
+    //     "init_coarse_max_points_per_voxel": 8,
+    //     "init_coarse_gate": 1.0,                    // m, coarse ICP gate
+    //     "init_coarse_voxel": 0.1,                   // m, window thinning for the coarse stage and scoring
+    //     "init_fine_gate": 0.3,                      // m, fine ICP gate and fit gate
+    //     "init_fine_voxel": 0.05,                    // m, window thinning for the fine stage
+    //     "init_reg_iterations": 30,                  // ICP rounds per stage
+    //     "init_optimizer_iterations": 5,             // per round
+    //     "init_heading_step": 0.5236,                // rad (30 deg), candidate grid
+    //     "init_position_step": 1.0,                  // m, candidate grid
+    //     "init_max_candidates": 100,                 // a larger search is refused
+    //     "init_refine_candidates": 3,                // distinct coarse results wanted
+    //     "init_max_refinements": 6,                  // coarse ICPs at most
+    //     "init_separation_distance": 0.25,           // m, results further apart are distinct
+    //     "init_separation_angle": 0.1745,            // rad (10 deg)
+    //     // Stillness of the init window
+    //     "still_max_gyro": 0.05,                     // rad/s
+    //     "still_max_accel_deviation": 0.5,           // m/s^2 from g
+    //     "still_motion_samples": 5,                  // samples above a threshold that count as motion
+    //     // Lost and recovery (untuned)
+    //     "lost_min_matched_fraction": 0.5,
+    //     "lost_max_rms": 0.08,                       // m
+    //     "lost_scans": 5,                            // consecutive scans failing a gate before Lost
+    //     "recover_min_matched_fraction": 0.7,
+    //     "recover_max_rms": 0.05,                    // m
+    //     "recover_scans": 5,                         // consecutive scans passing before Tracking again
+    //     "lost_timeout_s": 10.0                      // s Lost before WaitingForPose
+    // }
 }

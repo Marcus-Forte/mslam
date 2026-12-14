@@ -20,6 +20,47 @@ class SlamStrategy(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     SLAM_STRATEGY_ODOMETRY: _ClassVar[SlamStrategy]
     SLAM_STRATEGY_POSE_GRAPH: _ClassVar[SlamStrategy]
+
+class SlamMode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    SLAM_MODE_MAPPING: _ClassVar[SlamMode]
+    SLAM_MODE_LOCALIZATION: _ClassVar[SlamMode]
+
+class LocalizationState(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    LOCALIZATION_STATE_UNKNOWN: _ClassVar[LocalizationState]
+    LOCALIZATION_STATE_INITIALIZING: _ClassVar[LocalizationState]
+    LOCALIZATION_STATE_TRACKING: _ClassVar[LocalizationState]
+    LOCALIZATION_STATE_LOST: _ClassVar[LocalizationState]
+    LOCALIZATION_STATE_WAITING_FOR_POSE: _ClassVar[LocalizationState]
+
+class AlignmentReason(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    ALIGNMENT_REASON_NONE: _ClassVar[AlignmentReason]
+    ALIGNMENT_REASON_ACCEPTED: _ClassVar[AlignmentReason]
+    ALIGNMENT_REASON_TOO_FEW_POINTS: _ClassVar[AlignmentReason]
+    ALIGNMENT_REASON_NO_GRAVITY: _ClassVar[AlignmentReason]
+    ALIGNMENT_REASON_SEARCH_TOO_LARGE: _ClassVar[AlignmentReason]
+    ALIGNMENT_REASON_NO_CONVERGENCE: _ClassVar[AlignmentReason]
+    ALIGNMENT_REASON_TOO_FEW_MATCHES: _ClassVar[AlignmentReason]
+    ALIGNMENT_REASON_LOW_MATCHED_FRACTION: _ClassVar[AlignmentReason]
+    ALIGNMENT_REASON_HIGH_RMS: _ClassVar[AlignmentReason]
+    ALIGNMENT_REASON_AMBIGUOUS: _ClassVar[AlignmentReason]
+    ALIGNMENT_REASON_DEGENERATE: _ClassVar[AlignmentReason]
+
+class RequestKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    REQUEST_KIND_NONE: _ClassVar[RequestKind]
+    REQUEST_KIND_SET_POSE: _ClassVar[RequestKind]
+    REQUEST_KIND_SET_MODE: _ClassVar[RequestKind]
+
+class RequestResult(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    REQUEST_RESULT_NONE: _ClassVar[RequestResult]
+    REQUEST_RESULT_APPLIED: _ClassVar[RequestResult]
+    REQUEST_RESULT_NO_OP: _ClassVar[RequestResult]
+    REQUEST_RESULT_REFUSED: _ClassVar[RequestResult]
+    REQUEST_RESULT_SUPERSEDED: _ClassVar[RequestResult]
 SENSOR_LINK_UNKNOWN: SensorLink
 SENSOR_LINK_NOT_APPLICABLE: SensorLink
 SENSOR_LINK_DISCONNECTED: SensorLink
@@ -27,26 +68,56 @@ SENSOR_LINK_CONNECTED_IDLE: SensorLink
 SENSOR_LINK_STREAMING: SensorLink
 SLAM_STRATEGY_ODOMETRY: SlamStrategy
 SLAM_STRATEGY_POSE_GRAPH: SlamStrategy
+SLAM_MODE_MAPPING: SlamMode
+SLAM_MODE_LOCALIZATION: SlamMode
+LOCALIZATION_STATE_UNKNOWN: LocalizationState
+LOCALIZATION_STATE_INITIALIZING: LocalizationState
+LOCALIZATION_STATE_TRACKING: LocalizationState
+LOCALIZATION_STATE_LOST: LocalizationState
+LOCALIZATION_STATE_WAITING_FOR_POSE: LocalizationState
+ALIGNMENT_REASON_NONE: AlignmentReason
+ALIGNMENT_REASON_ACCEPTED: AlignmentReason
+ALIGNMENT_REASON_TOO_FEW_POINTS: AlignmentReason
+ALIGNMENT_REASON_NO_GRAVITY: AlignmentReason
+ALIGNMENT_REASON_SEARCH_TOO_LARGE: AlignmentReason
+ALIGNMENT_REASON_NO_CONVERGENCE: AlignmentReason
+ALIGNMENT_REASON_TOO_FEW_MATCHES: AlignmentReason
+ALIGNMENT_REASON_LOW_MATCHED_FRACTION: AlignmentReason
+ALIGNMENT_REASON_HIGH_RMS: AlignmentReason
+ALIGNMENT_REASON_AMBIGUOUS: AlignmentReason
+ALIGNMENT_REASON_DEGENERATE: AlignmentReason
+REQUEST_KIND_NONE: RequestKind
+REQUEST_KIND_SET_POSE: RequestKind
+REQUEST_KIND_SET_MODE: RequestKind
+REQUEST_RESULT_NONE: RequestResult
+REQUEST_RESULT_APPLIED: RequestResult
+REQUEST_RESULT_NO_OP: RequestResult
+REQUEST_RESULT_REFUSED: RequestResult
+REQUEST_RESULT_SUPERSEDED: RequestResult
 
 class Empty(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
 class Pose3D(_message.Message):
-    __slots__ = ("x", "y", "z", "phi", "omega", "theta")
+    __slots__ = ("x", "y", "z", "phi", "omega", "theta", "localization_state", "mode")
     X_FIELD_NUMBER: _ClassVar[int]
     Y_FIELD_NUMBER: _ClassVar[int]
     Z_FIELD_NUMBER: _ClassVar[int]
     PHI_FIELD_NUMBER: _ClassVar[int]
     OMEGA_FIELD_NUMBER: _ClassVar[int]
     THETA_FIELD_NUMBER: _ClassVar[int]
+    LOCALIZATION_STATE_FIELD_NUMBER: _ClassVar[int]
+    MODE_FIELD_NUMBER: _ClassVar[int]
     x: float
     y: float
     z: float
     phi: float
     omega: float
     theta: float
-    def __init__(self, x: _Optional[float] = ..., y: _Optional[float] = ..., z: _Optional[float] = ..., phi: _Optional[float] = ..., omega: _Optional[float] = ..., theta: _Optional[float] = ...) -> None: ...
+    localization_state: LocalizationState
+    mode: SlamMode
+    def __init__(self, x: _Optional[float] = ..., y: _Optional[float] = ..., z: _Optional[float] = ..., phi: _Optional[float] = ..., omega: _Optional[float] = ..., theta: _Optional[float] = ..., localization_state: _Optional[_Union[LocalizationState, str]] = ..., mode: _Optional[_Union[SlamMode, str]] = ...) -> None: ...
 
 class MapStreamRequest(_message.Message):
     __slots__ = ("epoch", "start_offset", "max_points_per_chunk")
@@ -142,8 +213,62 @@ class KeyframeStreamMessage(_message.Message):
     poses: KeyframePoses
     def __init__(self, epoch_reset: _Optional[_Union[KeyframeEpoch, _Mapping]] = ..., added: _Optional[_Union[KeyframeAdded, _Mapping]] = ..., poses: _Optional[_Union[KeyframePoses, _Mapping]] = ...) -> None: ...
 
+class RequestOutcome(_message.Message):
+    __slots__ = ("request_id", "kind", "result", "reason")
+    REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    RESULT_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    request_id: int
+    kind: RequestKind
+    result: RequestResult
+    reason: str
+    def __init__(self, request_id: _Optional[int] = ..., kind: _Optional[_Union[RequestKind, str]] = ..., result: _Optional[_Union[RequestResult, str]] = ..., reason: _Optional[str] = ...) -> None: ...
+
+class LocalizationStatus(_message.Message):
+    __slots__ = ("state", "episode_request_id", "last_request", "recent_requests", "alignment_reason", "alignment_matched_fraction", "alignment_rms_m", "alignment_uniqueness", "alignment_translation_information", "alignment_rotation_information", "has_tracking_fit", "tracking_matched_fraction", "tracking_rms_m", "map_points", "map_voxels", "attempts", "lost_scans", "lost_runs", "longest_lost_run")
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    EPISODE_REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
+    LAST_REQUEST_FIELD_NUMBER: _ClassVar[int]
+    RECENT_REQUESTS_FIELD_NUMBER: _ClassVar[int]
+    ALIGNMENT_REASON_FIELD_NUMBER: _ClassVar[int]
+    ALIGNMENT_MATCHED_FRACTION_FIELD_NUMBER: _ClassVar[int]
+    ALIGNMENT_RMS_M_FIELD_NUMBER: _ClassVar[int]
+    ALIGNMENT_UNIQUENESS_FIELD_NUMBER: _ClassVar[int]
+    ALIGNMENT_TRANSLATION_INFORMATION_FIELD_NUMBER: _ClassVar[int]
+    ALIGNMENT_ROTATION_INFORMATION_FIELD_NUMBER: _ClassVar[int]
+    HAS_TRACKING_FIT_FIELD_NUMBER: _ClassVar[int]
+    TRACKING_MATCHED_FRACTION_FIELD_NUMBER: _ClassVar[int]
+    TRACKING_RMS_M_FIELD_NUMBER: _ClassVar[int]
+    MAP_POINTS_FIELD_NUMBER: _ClassVar[int]
+    MAP_VOXELS_FIELD_NUMBER: _ClassVar[int]
+    ATTEMPTS_FIELD_NUMBER: _ClassVar[int]
+    LOST_SCANS_FIELD_NUMBER: _ClassVar[int]
+    LOST_RUNS_FIELD_NUMBER: _ClassVar[int]
+    LONGEST_LOST_RUN_FIELD_NUMBER: _ClassVar[int]
+    state: LocalizationState
+    episode_request_id: int
+    last_request: RequestOutcome
+    recent_requests: _containers.RepeatedCompositeFieldContainer[RequestOutcome]
+    alignment_reason: AlignmentReason
+    alignment_matched_fraction: float
+    alignment_rms_m: float
+    alignment_uniqueness: float
+    alignment_translation_information: float
+    alignment_rotation_information: float
+    has_tracking_fit: bool
+    tracking_matched_fraction: float
+    tracking_rms_m: float
+    map_points: int
+    map_voxels: int
+    attempts: int
+    lost_scans: int
+    lost_runs: int
+    longest_lost_run: int
+    def __init__(self, state: _Optional[_Union[LocalizationState, str]] = ..., episode_request_id: _Optional[int] = ..., last_request: _Optional[_Union[RequestOutcome, _Mapping]] = ..., recent_requests: _Optional[_Iterable[_Union[RequestOutcome, _Mapping]]] = ..., alignment_reason: _Optional[_Union[AlignmentReason, str]] = ..., alignment_matched_fraction: _Optional[float] = ..., alignment_rms_m: _Optional[float] = ..., alignment_uniqueness: _Optional[float] = ..., alignment_translation_information: _Optional[float] = ..., alignment_rotation_information: _Optional[float] = ..., has_tracking_fit: bool = ..., tracking_matched_fraction: _Optional[float] = ..., tracking_rms_m: _Optional[float] = ..., map_points: _Optional[int] = ..., map_voxels: _Optional[int] = ..., attempts: _Optional[int] = ..., lost_scans: _Optional[int] = ..., lost_runs: _Optional[int] = ..., longest_lost_run: _Optional[int] = ...) -> None: ...
+
 class SlamStatus(_message.Message):
-    __slots__ = ("sensor_link", "sensor_address", "scan_age_ms", "imu_age_ms", "strategy", "graph_version", "keyframes", "loop_closures")
+    __slots__ = ("sensor_link", "sensor_address", "scan_age_ms", "imu_age_ms", "strategy", "graph_version", "keyframes", "loop_closures", "mode", "localization")
     SENSOR_LINK_FIELD_NUMBER: _ClassVar[int]
     SENSOR_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     SCAN_AGE_MS_FIELD_NUMBER: _ClassVar[int]
@@ -152,6 +277,8 @@ class SlamStatus(_message.Message):
     GRAPH_VERSION_FIELD_NUMBER: _ClassVar[int]
     KEYFRAMES_FIELD_NUMBER: _ClassVar[int]
     LOOP_CLOSURES_FIELD_NUMBER: _ClassVar[int]
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    LOCALIZATION_FIELD_NUMBER: _ClassVar[int]
     sensor_link: SensorLink
     sensor_address: str
     scan_age_ms: int
@@ -160,4 +287,40 @@ class SlamStatus(_message.Message):
     graph_version: int
     keyframes: int
     loop_closures: int
-    def __init__(self, sensor_link: _Optional[_Union[SensorLink, str]] = ..., sensor_address: _Optional[str] = ..., scan_age_ms: _Optional[int] = ..., imu_age_ms: _Optional[int] = ..., strategy: _Optional[_Union[SlamStrategy, str]] = ..., graph_version: _Optional[int] = ..., keyframes: _Optional[int] = ..., loop_closures: _Optional[int] = ...) -> None: ...
+    mode: SlamMode
+    localization: LocalizationStatus
+    def __init__(self, sensor_link: _Optional[_Union[SensorLink, str]] = ..., sensor_address: _Optional[str] = ..., scan_age_ms: _Optional[int] = ..., imu_age_ms: _Optional[int] = ..., strategy: _Optional[_Union[SlamStrategy, str]] = ..., graph_version: _Optional[int] = ..., keyframes: _Optional[int] = ..., loop_closures: _Optional[int] = ..., mode: _Optional[_Union[SlamMode, str]] = ..., localization: _Optional[_Union[LocalizationStatus, _Mapping]] = ...) -> None: ...
+
+class SetPoseRequest(_message.Message):
+    __slots__ = ("x", "y", "z", "heading", "position_sigma_m", "heading_sigma_rad")
+    X_FIELD_NUMBER: _ClassVar[int]
+    Y_FIELD_NUMBER: _ClassVar[int]
+    Z_FIELD_NUMBER: _ClassVar[int]
+    HEADING_FIELD_NUMBER: _ClassVar[int]
+    POSITION_SIGMA_M_FIELD_NUMBER: _ClassVar[int]
+    HEADING_SIGMA_RAD_FIELD_NUMBER: _ClassVar[int]
+    x: float
+    y: float
+    z: float
+    heading: float
+    position_sigma_m: float
+    heading_sigma_rad: float
+    def __init__(self, x: _Optional[float] = ..., y: _Optional[float] = ..., z: _Optional[float] = ..., heading: _Optional[float] = ..., position_sigma_m: _Optional[float] = ..., heading_sigma_rad: _Optional[float] = ...) -> None: ...
+
+class SetPoseReply(_message.Message):
+    __slots__ = ("request_id",)
+    REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
+    request_id: int
+    def __init__(self, request_id: _Optional[int] = ...) -> None: ...
+
+class SetModeRequest(_message.Message):
+    __slots__ = ("mode",)
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    mode: SlamMode
+    def __init__(self, mode: _Optional[_Union[SlamMode, str]] = ...) -> None: ...
+
+class SetModeReply(_message.Message):
+    __slots__ = ("request_id",)
+    REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
+    request_id: int
+    def __init__(self, request_id: _Optional[int] = ...) -> None: ...

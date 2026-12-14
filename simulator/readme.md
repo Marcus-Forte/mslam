@@ -10,7 +10,7 @@ Python 3.13+, uv project. Everything runs on the host.
 
     cd simulator
     uv sync                 # mujoco, numpy, grpcio, protobuf, pyyaml (+ pytest, grpcio-tools in the dev group)
-    uv run pytest           # 87 tests, ~25 s, includes the end-to-end gRPC test
+    uv run pytest           # 100 tests, ~25 s, includes the end-to-end gRPC test
 
 The gRPC stubs are generated from `third_party/msensor/proto` on first use (`uv run msim gen-proto` to force); they are not checked in.
 
@@ -65,7 +65,7 @@ The interactive sensor has the full 3D attitude: no pitch limit, any orientation
 
 mslam side: copy a config, set `"remote_scanner": "host:50051"` (`host.docker.internal:50051` from a container) and keep `preprocessor.points_per_second` at 200000.
 
-Other commands: `gen-scene scene.yaml -o scene.xml --check`, `gen-trajectory rect --center 0,0 --size 3,2 --z 1 -o t.yaml`, `compare gt.csv bench_trajectory.csv`.
+Other commands: `gen-scene scene.yaml -o scene.xml --check`, `gen-trajectory rect --center 0,0 --size 3,2 --z 1 -o t.yaml`, `compare gt.csv estimate`, `gt-to-tum gt.csv -o gt.tum` (below).
 `serve --record x.pbscan` writes an msensor recording (same framing as `ScanRecorder`), replayable with `bench_slam` / `playback_publisher`.
 Noise (all off by default, seeded by `--seed`): `--range-noise`, `--intensity-noise` (relative, e.g. 0.1), `--imu-accel-noise`, `--imu-gyro-noise`, `--imu-accel-bias-walk`, `--imu-gyro-bias-walk`, `--imu-accel-bias`, `--imu-gyro-bias`.
 
@@ -102,11 +102,40 @@ The rosette (6 lasers, 60 rev/s, sinusoidal elevation) covers the whole field of
 
 * `scenes/*.yaml`: floor plans (format documented at the top of `src/msim/scene.py`). `single_room.yaml` is hand-checkable (inner faces at 1.9 m, floor 1 m below, ceiling 1.8 m above the start). `two_rooms.yaml` has two rooms, a doorway and six obstacles.
 * `trajectories/*.yaml`: quintic-spline waypoint paths that start and end at rest at the same pose (loops).
-* `src/msim/`: `scene`, `raycast` (numpy slab test = fast path; `mj_ray` caster = reference), `pattern`, `motion`, `history`, `sensors`, `engine`, `streams` (gRPC), `recorder`, `check`, `compare`, `viewer`, `app`, `cli`.
+* `src/msim/`: `scene`, `raycast` (numpy slab test = fast path; `mj_ray` caster = reference), `pattern`, `motion`, `history`, `sensors`, `engine`, `streams` (gRPC), `recorder`, `check`, `compare`, `tum`, `viewer`, `app`, `cli`.
 
 ## Ground truth
 
-`--gt-log` writes `timestamp_ns,seq,x,y,z,qw,qx,qy,qz,roll,pitch,yaw`: one row per scan at the scan's LAST point time (where mslam registers it), pose of the sensor in the scene frame (z up), quaternion (w,x,y,z), roll/pitch/yaw in rad with R = Rz Ry Rx. mslam's world frame starts at the first sensor pose with yaw 0 and uses R = Rx Ry Rz; `msim compare gt.csv est.csv` (est = `bench_slam --trajectory`) converts and matches on timestamp + 47.995 ms.
+`--gt-log` writes `timestamp_ns,seq,x,y,z,qw,qx,qy,qz,roll,pitch,yaw`: one row per scan at the scan's LAST point time (where mslam registers it), pose of the sensor in the scene frame (z up), quaternion (w,x,y,z), roll/pitch/yaw in rad with R = Rz Ry Rx. mslam's world frame starts at the first sensor pose with yaw 0 and uses R = Rx Ry Rz.
+
+### `msim gt-to-tum gt.csv -o gt.tum [--frame world|first]`
+
+Writes the log as a TUM trajectory (`t x y z qx qy qz qw`, `t` formatted from the integer nanoseconds, never a double: `1000.047995000`) that `dense_cloud -t`, `bench_slam`'s reader and `evo` take. The header says `# deskew = translation` (the pose is the sensor's at the scan's last point, so `dense_cloud` builds in the matching mode and does not warn), the frame and the source file.
+
+* `--frame world` (default): the simulator's frame (floor at z = 0, z up). A map built from it (`dense_cloud`) is a world-frame map for localization.
+* `--frame first`: re-anchored to the first pose (origin there, heading 0, z up), mslam's mapping frame, as `compare` does.
+
+### `msim compare gt.csv estimate [--frame first|world | --frame-of other_gt.csv] [--offset-ns N] [--after-init N]`
+
+`estimate` is a `bench_slam --trajectory` CSV or a TUM file (`bench_slam --tum`, `mslam -t`), told apart by content. The CSV is stamped with the scan's first point, so it is matched at `stamp + 47.995 ms`; TUM rows are stamped with the scan's last point (`ScanRecord::stamp_ns`), like the log, so the offset is 0 (`--offset-ns` overrides either).
+
+The frame the ground truth is expressed in:
+
+* `--frame first` (default): re-anchored to its own first pose, right for a mapping run.
+* `--frame world`: not re-anchored, for a localization run against a map in world coordinates.
+* `--frame-of other_gt.csv`: in the first-pose frame of ANOTHER log, for a localization run against a map that a mapping run of that trajectory built (its origin is that run's first pose, heading 0).
+
+It prints the matched rows and position error (mean, rms, max, final) and rotation error (mean, max, final), the ground-truth path length, and the number of estimate rows without a ground-truth match. When the estimate has rows before initialization it reports them apart: for a localization TUM the init-window rows (they all carry the accepted pose; found as the leading run of identical rows, or given with `--after-init N`, which `bench_slam` prints as `accepted_at_scan`), for a mapping TUM the seed scans (`# seed rows = N`); the errors of the rows after them follow.
+
+`msim` assumes the first ground-truth pose is level (it removes the initial yaw and position, like mslam's gravity alignment).
+
+### Localization against truth
+
+`test/localization_truth.py` (repo root; host, drives the dev container) builds the ground-truth map and measures the localization of Step 8 of `docs/localization_history.md`:
+
+    uv run --project simulator python test/localization_truth.py [--container bold_lichterman] [--check] [--perturbed] [--record]
+
+It converts `out/localization/loop_gt.csv` to TUM (`gt-to-tum`, world), builds the map from it with `dense_cloud` (0.05 m voxels) and a SLAM map of the loop (`bench_slam --save-map`, pose graph) if they are missing, runs `bench_slam --map ... --initial-pose ...` with the true start for the relocalize trajectory in each map (a, c), for the loop in the truth map (d) and the mapping runs against truth (e), compares them with `msim compare` and prints one table. `--perturbed` adds hints off by 0.1 to 0.5 m and 5 to 15 deg; `--check` exits 1 when run (a) is not accepted, loses a scan, or exceeds its bound (`BOUND` in the script); `--record` re-records `out/localization/*.pbscan` and the logs (headless, unpaced, `--no-wait-for-clients`, measured pattern, no noise, seed 0: byte-identical to the files of Step 0b). It needs the recordings in `out/localization/` (git-ignored) and uses `test/integration/mslam_sim.jsonc` and `mslam_sim_pose_graph.jsonc`: the integration configs with `min_intensity` 0 (with 50 the scene's start view is rejected as degenerate; see the note in them).
 
 ## Measured (Apple M3, Python 3.13, mujoco 4.0.1, numpy, two_rooms: 17 boxes)
 

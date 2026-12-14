@@ -13,9 +13,11 @@
 #include <bit>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 #include <random>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
+#include <vector>
 
 #include <sstream>
 
@@ -351,6 +353,253 @@ TEST(PointToPlaneRegistration, ParallelAlignMatchesSequentialBitForBit) {
         << actual.rotation.transpose() << " vs "
         << expected.rotation.transpose();
   }
+}
+
+// Bit equality of two constraint sets (source and normal, then offset).
+bool sameConstraints(const mslam::IcpWorkspace &a,
+                     const mslam::IcpWorkspace &b) {
+  const auto inputs_a = a.planeInputs();
+  const auto inputs_b = b.planeInputs();
+  const auto offsets_a = a.planeOffsets();
+  const auto offsets_b = b.planeOffsets();
+  if (inputs_a.size() != inputs_b.size() ||
+      offsets_a.size() != offsets_b.size() ||
+      inputs_a.size() != offsets_a.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < inputs_a.size(); ++i) {
+    for (int k = 0; k < 6; ++k) {
+      if (std::bit_cast<std::uint64_t>(inputs_a[i][k]) !=
+          std::bit_cast<std::uint64_t>(inputs_b[i][k])) {
+        return false;
+      }
+    }
+    if (std::bit_cast<std::uint64_t>(offsets_a[i]) !=
+        std::bit_cast<std::uint64_t>(offsets_b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+mslam::IcpWorkspace
+makeWorkspace(const std::shared_ptr<const mslam::ParallelExecutor> &executor) {
+  return mslam::IcpWorkspace(
+      mslam::IcpParameters{3, 3, 0.5F}, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>(executor), executor);
+}
+
+// The normal cache lives across begin() while the map's content version does:
+// the second registration of the same scan finds every normal already cached
+// and gives the same constraints; a change of the map drops it.
+TEST(IcpWorkspace, KeepsTheNormalCacheWhileTheMapIsUnchanged) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  map.addScan(test::sampleRoom(400.0F, 1));
+  mslam::PointCloud scan = test::sampleRoom(150.0F, 2, 2.5F);
+  mslam::transformCloud(mslam::toAffine(0.02, -0.01, 0.0, 0, 0, 0.01).inverse(),
+                        scan);
+
+  auto workspace = makeWorkspace(nullptr);
+  auto fresh = makeWorkspace(nullptr);
+  workspace.begin(map, scan, Eigen::Affine3d::Identity());
+  ASSERT_GT(workspace.findPlaneConstraints(map), 1000U);
+  const auto first = workspace.normalCacheStatistics();
+  EXPECT_EQ(first.begins, 1U);
+  EXPECT_EQ(first.kept, 0U);
+  EXPECT_EQ(first.resets, 1U);
+  EXPECT_GT(first.entries, 1000U);
+  EXPECT_GT(first.bytes, first.entries * 32U);
+
+  // Same map, same version: nothing is recomputed, nothing changes.
+  workspace.begin(map, scan, Eigen::Affine3d::Identity());
+  EXPECT_EQ(workspace.normalCacheStatistics().kept, 1U);
+  EXPECT_EQ(workspace.normalCacheStatistics().entries, first.entries);
+  ASSERT_GT(workspace.findPlaneConstraints(map), 1000U);
+  EXPECT_EQ(workspace.normalCacheStatistics().entries, first.entries);
+  fresh.begin(map, scan, Eigen::Affine3d::Identity());
+  fresh.findPlaneConstraints(map);
+  EXPECT_TRUE(sameConstraints(workspace, fresh));
+
+  // Inserting points drops it (the content changed).
+  mslam::PointCloud more;
+  more.emplace_back(2.05F, 2.05F, 2.05F, 1.0F);
+  ASSERT_EQ(map.addScan(more).size(), 1U);
+  workspace.begin(map, scan, Eigen::Affine3d::Identity());
+  const auto after_insert = workspace.normalCacheStatistics();
+  EXPECT_EQ(after_insert.kept, 1U);
+  EXPECT_EQ(after_insert.resets, 2U);
+  EXPECT_EQ(after_insert.entries, 0U);
+
+  // Another map (even with the same content) drops it.
+  workspace.findPlaneConstraints(map);
+  mslam::VoxelHashMap other(0.1F, 5);
+  other.addScan(test::sampleRoom(400.0F, 1));
+  other.addScan(more);
+  workspace.begin(other, scan, Eigen::Affine3d::Identity());
+  EXPECT_EQ(workspace.normalCacheStatistics().resets, 3U);
+  EXPECT_EQ(workspace.normalCacheStatistics().entries, 0U);
+
+  // The cap, checked at begin() only: with the cache above it, dropped.
+  workspace.findPlaneConstraints(other);
+  ASSERT_GT(workspace.normalCacheStatistics().entries, 1000U);
+  workspace.setMaxCachedNormals(1000);
+  EXPECT_EQ(workspace.maxCachedNormals(), 1000U);
+  workspace.begin(other, scan, Eigen::Affine3d::Identity());
+  const auto capped = workspace.normalCacheStatistics();
+  EXPECT_EQ(capped.over_cap, 1U);
+  EXPECT_EQ(capped.entries, 0U);
+  EXPECT_EQ(capped.begins, 5U);
+  EXPECT_EQ(capped.kept + capped.resets + capped.over_cap, capped.begins);
+}
+
+TEST(IcpWorkspace, TheDefaultCapIsKMaxCachedNormals) {
+  auto workspace = makeWorkspace(nullptr);
+  EXPECT_EQ(workspace.maxCachedNormals(),
+            mslam::IcpWorkspace::kMaxCachedNormals);
+}
+
+// The kept cache and the cap change no bit: scan after scan against a frozen
+// map, a workspace that keeps its cache gives the constraints of one that is
+// new each time, and so does a registration (same poses to the last bit), at
+// one and at four threads.
+class KeptNormalCache : public ::testing::TestWithParam<unsigned> {};
+
+TEST_P(KeptNormalCache, GivesTheResultsOfAFreshWorkspaceEveryScan) {
+  const unsigned threads = GetParam();
+  std::shared_ptr<const mslam::ParallelExecutor> executor;
+  if (threads > 1) {
+    if (!mslam::ParallelExecutor::available()) {
+      GTEST_SKIP() << "built without TBB";
+    }
+    executor = std::make_shared<const mslam::ParallelExecutor>(threads);
+  }
+  mslam::VoxelHashMap map(0.1F, 5);
+  map.addScan(test::sampleRoom(400.0F, 1));
+  map.freeze();
+
+  std::vector<mslam::PointCloud> scans;
+  for (unsigned i = 0; i < 4; ++i) {
+    const Eigen::Affine3d truth = mslam::toAffine(
+        0.03 * (i + 1), -0.02 * i, 0.01, 0.005 * i, 0.0, 0.01 * (i + 1));
+    scans.push_back(test::sampleRoom(150.0F, 2 + i, 2.5F));
+    mslam::transformCloud(truth.inverse(), scans.back());
+  }
+
+  // Constraints, over several rounds per scan (moveSource between them).
+  auto kept = makeWorkspace(executor);
+  for (const auto &scan : scans) {
+    auto fresh = makeWorkspace(executor);
+    kept.begin(map, scan, Eigen::Affine3d::Identity());
+    fresh.begin(map, scan, Eigen::Affine3d::Identity());
+    for (int round = 0; round < 3; ++round) {
+      ASSERT_EQ(kept.findPlaneConstraints(map),
+                fresh.findPlaneConstraints(map));
+      EXPECT_TRUE(sameConstraints(kept, fresh)) << "round " << round;
+      const auto step = mslam::toAffine(0.004, -0.002, 0.001, 0, 0, 0.002);
+      kept.moveSource(step);
+      fresh.moveSource(step);
+    }
+  }
+  EXPECT_EQ(kept.normalCacheStatistics().kept, scans.size() - 1);
+
+  // The registration itself, with the cap on as well.
+  mslam::PointToPlaneRegistration persistent(
+      10, 5, 0.5F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>(executor), executor);
+  for (const auto &scan : scans) {
+    mslam::PointToPlaneRegistration newly_built(
+        10, 5, 0.5F, silentLogger(),
+        std::make_shared<mslam::CorrespondenceFinder>(executor), executor);
+    const auto expected = newly_built.Align(mslam::SlamState{}, map, scan);
+    const auto actual = persistent.Align(mslam::SlamState{}, map, scan);
+    EXPECT_TRUE(sameBits(actual.position, expected.position))
+        << actual.position.transpose() << " vs "
+        << expected.position.transpose();
+    EXPECT_TRUE(sameBits(actual.rotation, expected.rotation));
+  }
+  const auto statistics = persistent.normalCacheStatistics();
+  EXPECT_EQ(statistics.kept, scans.size() - 1);
+  EXPECT_EQ(statistics.resets, 1U);
+}
+
+INSTANTIATE_TEST_SUITE_P(Threads, KeptNormalCache, ::testing::Values(1U, 4U));
+
+// A scan whose every fifth point sits 0.12 m off its surface (a changed
+// scene): the least-squares fit is pulled by them, a robust loss much less.
+mslam::PointCloud scanWithMovedPoints(const Eigen::Affine3d &truth) {
+  mslam::PointCloud scan = test::sampleRoom(150.0F, 2, 2.5F);
+  mslam::transformCloud(truth.inverse(), scan);
+  for (std::size_t i = 0; i < scan.size(); i += 5) {
+    scan[i].x += 0.12F;
+  }
+  return scan;
+}
+
+double positionError(const mslam::SlamState &state, const Eigen::Affine3d &t) {
+  return (state.position - t.translation()).norm();
+}
+
+TEST(PointToPlaneRegistration, NoRobustLossIsBitIdenticalToNeverSettingOne) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  map.addScan(test::sampleRoom(400.0F, 1));
+  const Eigen::Affine3d truth = mslam::toAffine(0.04, -0.02, 0.01, 0, 0, 0.02);
+  mslam::PointCloud scan = test::sampleRoom(150.0F, 2, 2.5F);
+  mslam::transformCloud(truth.inverse(), scan);
+
+  mslam::PointToPlaneRegistration plain(
+      10, 5, 0.5F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  mslam::PointToPlaneRegistration none(
+      10, 5, 0.5F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  none.setRobustLoss(mslam::RobustLossKind::None, 0.0);
+
+  for (int call = 0; call < 2; ++call) {
+    const auto expected = plain.Align(mslam::SlamState{}, map, scan);
+    const auto actual = none.Align(mslam::SlamState{}, map, scan);
+    EXPECT_TRUE(sameBits(actual.position, expected.position));
+    EXPECT_TRUE(sameBits(actual.rotation, expected.rotation));
+  }
+}
+
+TEST(PointToPlaneRegistration, ARobustLossLimitsThePullOfMovedPoints) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  map.addScan(test::sampleRoom(400.0F, 1));
+  const Eigen::Affine3d truth = mslam::toAffine(0.04, -0.02, 0.01, 0, 0, 0.02);
+  const mslam::PointCloud scan = scanWithMovedPoints(truth);
+
+  mslam::PointToPlaneRegistration plain(
+      10, 5, 0.5F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  const double plain_error =
+      positionError(plain.Align(mslam::SlamState{}, map, scan), truth);
+
+  for (const auto kind :
+       {mslam::RobustLossKind::Huber, mslam::RobustLossKind::Cauchy}) {
+    // The loss is also attached to a registration that already solved once.
+    mslam::PointToPlaneRegistration robust(
+        10, 5, 0.5F, silentLogger(),
+        std::make_shared<mslam::CorrespondenceFinder>());
+    robust.Align(mslam::SlamState{}, map, scan);
+    robust.setRobustLoss(kind, 0.02);
+    const double robust_error =
+        positionError(robust.Align(mslam::SlamState{}, map, scan), truth);
+    EXPECT_LT(robust_error, plain_error)
+        << "loss kind " << static_cast<int>(kind);
+  }
+}
+
+TEST(PointToPlaneRegistration, ARobustLossNeedsAPositiveFiniteScale) {
+  mslam::PointToPlaneRegistration registration(
+      10, 5, 0.5F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  for (const double scale : {0.0, -0.1, std::numeric_limits<double>::infinity(),
+                             std::numeric_limits<double>::quiet_NaN()}) {
+    EXPECT_THROW(
+        registration.setRobustLoss(mslam::RobustLossKind::Huber, scale),
+        std::invalid_argument);
+  }
+  EXPECT_NO_THROW(registration.setRobustLoss(mslam::RobustLossKind::None, 0.0));
 }
 
 } // namespace

@@ -14,6 +14,12 @@ message Pose3D {
 	double phi = 4;
 	double omega = 5;
 	double theta = 6;
+	// Localization state and mode at the time the server sent the pose, from
+	// the last status the SLAM thread published (poses go out per IMU sample,
+	// the state changes per scan, so the state can lag the pose by a scan).
+	// LOCALIZATION_STATE_UNKNOWN for a server or mode without a state (mapping).
+	LocalizationState localization_state = 7;
+	SlamMode mode = 8;
 }
 
 message MapStreamRequest {
@@ -119,6 +125,113 @@ enum SlamStrategy {
 	SLAM_STRATEGY_POSE_GRAPH = 1;
 }
 
+// What the run does with the map (config slam.mode, later switchable at
+// runtime). SLAM_MODE_MAPPING: the map is built from the scans, with the
+// strategy above. SLAM_MODE_LOCALIZATION: a given map is frozen and the scans
+// are only registered against it.
+enum SlamMode {
+	SLAM_MODE_MAPPING = 0;
+	SLAM_MODE_LOCALIZATION = 1;
+}
+
+// Where a localization run is. UNKNOWN: the server has no such state (a
+// server from before localization, or the mapping mode).
+enum LocalizationState {
+	LOCALIZATION_STATE_UNKNOWN = 0;
+	// Collecting a still window and aligning it against the map.
+	LOCALIZATION_STATE_INITIALIZING = 1;
+	// Registering against the frozen map.
+	LOCALIZATION_STATE_TRACKING = 2;
+	// Tracking goes on, but the fit is poor.
+	LOCALIZATION_STATE_LOST = 3;
+	// Gave up; only SetPose or Reset leave it.
+	LOCALIZATION_STATE_WAITING_FOR_POSE = 4;
+}
+
+// Why an alignment was or was not accepted. NONE: no window was aligned yet.
+enum AlignmentReason {
+	ALIGNMENT_REASON_NONE = 0;
+	ALIGNMENT_REASON_ACCEPTED = 1;
+	ALIGNMENT_REASON_TOO_FEW_POINTS = 2;
+	ALIGNMENT_REASON_NO_GRAVITY = 3;
+	ALIGNMENT_REASON_SEARCH_TOO_LARGE = 4;
+	ALIGNMENT_REASON_NO_CONVERGENCE = 5;
+	ALIGNMENT_REASON_TOO_FEW_MATCHES = 6;
+	ALIGNMENT_REASON_LOW_MATCHED_FRACTION = 7;
+	ALIGNMENT_REASON_HIGH_RMS = 8;
+	ALIGNMENT_REASON_AMBIGUOUS = 9;
+	ALIGNMENT_REASON_DEGENERATE = 10;
+}
+
+enum RequestKind {
+	REQUEST_KIND_NONE = 0;
+	REQUEST_KIND_SET_POSE = 1;
+	REQUEST_KIND_SET_MODE = 2;
+}
+
+// How a SetPose or SetMode request ended. NONE: no request has ended yet.
+enum RequestResult {
+	REQUEST_RESULT_NONE = 0;
+	// Done: the hint was taken, the mode switched.
+	REQUEST_RESULT_APPLIED = 1;
+	// SetMode to the mode the server is already in.
+	REQUEST_RESULT_NO_OP = 2;
+	// Nothing changed; `reason` says why (for example a switch while the map is
+	// still seeding, or a SetPose in the mapping mode).
+	REQUEST_RESULT_REFUSED = 3;
+	// A newer request of the same kind replaced it before it was applied.
+	REQUEST_RESULT_SUPERSEDED = 4;
+}
+
+// The end of one SetPose or SetMode request, by the id its reply returned.
+message RequestOutcome {
+	uint64 request_id = 1;
+	RequestKind kind = 2;
+	RequestResult result = 3;
+	string reason = 4;
+}
+
+// Localization status, from the SLAM thread: updated once per scan in
+// localization and whenever a request ends or the mode changes.
+message LocalizationStatus {
+	LocalizationState state = 1;
+	// The SetPose request whose hint the current initialization episode came
+	// from, so a client can match "accepted" or "rejected: high_rms" to its
+	// request; 0 for the start hints (config, command line or default) and for
+	// an episode that began with a reset or a switch from mapping.
+	uint64 episode_request_id = 2;
+	// The latest request to end (request_id 0: none yet), and the last few,
+	// oldest first, so that a poll does not miss a request a newer one
+	// overtook. A request with no entry in either that is older than
+	// last_request.request_id was overtaken and its entry has aged out.
+	RequestOutcome last_request = 3;
+	repeated RequestOutcome recent_requests = 4;
+	// The last alignment of the last aligned window: the accepted one or the
+	// last hint's rejection. NONE before the first window; the numbers below
+	// are 0 then. uniqueness is runner-up RMS / best RMS (infinity: no
+	// runner-up).
+	AlignmentReason alignment_reason = 5;
+	double alignment_matched_fraction = 6;
+	double alignment_rms_m = 7;
+	double alignment_uniqueness = 8;
+	double alignment_translation_information = 9;
+	double alignment_rotation_information = 10;
+	// The fit of the last scan registered while Tracking or Lost; false before
+	// the first one.
+	bool has_tracking_fit = 11;
+	double tracking_matched_fraction = 12;
+	double tracking_rms_m = 13;
+	// The frozen map.
+	uint64 map_points = 14;
+	uint64 map_voxels = 15;
+	// Windows aligned since the last hint; scans that ended in Lost, entries
+	// into Lost and the most scans in one Lost run, over the whole run.
+	uint32 attempts = 16;
+	uint64 lost_scans = 17;
+	uint64 lost_runs = 18;
+	uint64 longest_lost_run = 19;
+}
+
 message SlamStatus {
 	SensorLink sensor_link = 1;
 	// Sensor server the SLAM server connects to ("host:port"); empty when none.
@@ -134,6 +247,42 @@ message SlamStatus {
 	uint64 graph_version = 6;
 	uint32 keyframes = 7;
 	uint32 loop_closures = 8;
+	// Current mode (0 = mapping for a server that does not know it).
+	SlamMode mode = 9;
+	// Absent from a server from before localization and until the pipeline has
+	// published its first status; its state is then UNKNOWN.
+	LocalizationStatus localization = 10;
+}
+
+// Where the sensor is, as the config's hint is: position and heading in the
+// map's frame, and the search window around them.
+message SetPoseRequest {
+	double x = 1;  // m
+	double y = 2;  // m
+	// Absent: the pose's current z is used (the estimate, or the prior or the
+	// frozen pose while not tracking), taken when the request is applied.
+	optional double z = 3;  // m
+	// Direction of the sensor's x axis in the map's horizontal plane, rad
+	// (atan2(R(1,0), R(0,0))). Roll and pitch come from the accelerometer.
+	double heading = 4;
+	// The search window around the hint: how far the sensor may be from (x, y),
+	// and how far from the heading (pi or more is a full sweep). >= 0.
+	double position_sigma_m = 5;
+	double heading_sigma_rad = 6;
+}
+
+message SetPoseReply {
+	// Identifies the request in GetStatus (LocalizationStatus.recent_requests
+	// and episode_request_id). Ids increase; the SetMode ones share the counter.
+	uint64 request_id = 1;
+}
+
+message SetModeRequest {
+	SlamMode mode = 1;
+}
+
+message SetModeReply {
+	uint64 request_id = 1;
 }
 
 service SlamService {
@@ -155,6 +304,32 @@ service SlamService {
 	rpc Stop(Empty) returns (Empty);
 	rpc Start(Empty) returns (Empty);
 	rpc Reset(Empty) returns (Empty);
+	// Localization: starts a new initialization at the given hint, from any
+	// state (the way out of Lost and WaitingForPose). Returns at once with a
+	// request id; the SLAM thread applies it between two scans and does not
+	// stop. The latest request wins: a newer one replaces a pending one, which
+	// ends SUPERSEDED. Hold the sensor still for the window.
+	//
+	// Errors, returned by the call: INVALID_ARGUMENT for a non-finite value or a
+	// negative sigma; FAILED_PRECONDITION when the server's current mode is not
+	// localization; UNAVAILABLE when no control is attached (the server starts
+	// before the SLAM loop does, retry). What depends on the state the SLAM
+	// thread finds when it applies the request is NOT an error of the call: it
+	// comes through GetStatus under the request id (a SetPose after a pending
+	// SetMode that changed the mode to mapping is REFUSED there). The alignment
+	// itself is judged later still: LocalizationStatus.episode_request_id is the
+	// request id once its hint is the current one, with the alignment fields
+	// holding the verdict (ACCEPTED, HIGH_RMS, ...).
+	rpc SetPose(SetPoseRequest) returns (SetPoseReply);
+	// Switches the mode between two scans, without stopping processing; asking
+	// for the current mode is a no-op that returns OK. Latest wins, as for
+	// SetPose. Errors, returned by the call: UNAVAILABLE when no control is
+	// attached; INVALID_ARGUMENT for a mode this server does not know;
+	// FAILED_PRECONDITION when the configuration has the IMU or the LiDAR off
+	// (a switch can never succeed then). The refusals that depend on the run
+	// (the map is still seeding, nothing published yet, not Tracking when
+	// leaving localization) come through GetStatus under the request id.
+	rpc SetMode(SetModeRequest) returns (SetModeReply);
 	// One-shot status, cheap enough to poll about once per second.
 	rpc GetStatus(Empty) returns (SlamStatus);
 }

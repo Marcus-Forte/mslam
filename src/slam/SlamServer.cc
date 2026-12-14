@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -134,6 +135,124 @@ void SlamServer::updateGraphStatus(const GraphStatus &status) {
   graph_status_ = status;
 }
 
+void SlamServer::updateMode(SlamMode mode) { mode_.store(mode); }
+
+namespace {
+
+sensors::LocalizationState toGRPC(LocalizationState state) {
+  switch (state) {
+  case LocalizationState::Initializing:
+    return sensors::LOCALIZATION_STATE_INITIALIZING;
+  case LocalizationState::Tracking:
+    return sensors::LOCALIZATION_STATE_TRACKING;
+  case LocalizationState::Lost:
+    return sensors::LOCALIZATION_STATE_LOST;
+  case LocalizationState::WaitingForPose:
+    return sensors::LOCALIZATION_STATE_WAITING_FOR_POSE;
+  }
+  return sensors::LOCALIZATION_STATE_UNKNOWN;
+}
+
+sensors::AlignmentReason toGRPC(AlignmentReason reason) {
+  switch (reason) {
+  case AlignmentReason::Accepted:
+    return sensors::ALIGNMENT_REASON_ACCEPTED;
+  case AlignmentReason::TooFewPoints:
+    return sensors::ALIGNMENT_REASON_TOO_FEW_POINTS;
+  case AlignmentReason::NoGravity:
+    return sensors::ALIGNMENT_REASON_NO_GRAVITY;
+  case AlignmentReason::SearchTooLarge:
+    return sensors::ALIGNMENT_REASON_SEARCH_TOO_LARGE;
+  case AlignmentReason::NoConvergence:
+    return sensors::ALIGNMENT_REASON_NO_CONVERGENCE;
+  case AlignmentReason::TooFewMatches:
+    return sensors::ALIGNMENT_REASON_TOO_FEW_MATCHES;
+  case AlignmentReason::LowMatchedFraction:
+    return sensors::ALIGNMENT_REASON_LOW_MATCHED_FRACTION;
+  case AlignmentReason::HighRms:
+    return sensors::ALIGNMENT_REASON_HIGH_RMS;
+  case AlignmentReason::Ambiguous:
+    return sensors::ALIGNMENT_REASON_AMBIGUOUS;
+  case AlignmentReason::Degenerate:
+    return sensors::ALIGNMENT_REASON_DEGENERATE;
+  }
+  return sensors::ALIGNMENT_REASON_NONE;
+}
+
+sensors::RequestKind toGRPC(RequestKind kind) {
+  switch (kind) {
+  case RequestKind::SetPose:
+    return sensors::REQUEST_KIND_SET_POSE;
+  case RequestKind::SetMode:
+    return sensors::REQUEST_KIND_SET_MODE;
+  case RequestKind::None:
+    break;
+  }
+  return sensors::REQUEST_KIND_NONE;
+}
+
+sensors::RequestResult toGRPC(RequestResult result) {
+  switch (result) {
+  case RequestResult::Applied:
+    return sensors::REQUEST_RESULT_APPLIED;
+  case RequestResult::NoOp:
+    return sensors::REQUEST_RESULT_NO_OP;
+  case RequestResult::Refused:
+    return sensors::REQUEST_RESULT_REFUSED;
+  case RequestResult::Superseded:
+    return sensors::REQUEST_RESULT_SUPERSEDED;
+  }
+  return sensors::REQUEST_RESULT_NONE;
+}
+
+/// A request that has not ended yet (id 0) is "none", whatever its default
+/// result field says.
+void fill(sensors::RequestOutcome *out, const RequestOutcome &outcome) {
+  out->set_request_id(outcome.id);
+  out->set_kind(toGRPC(outcome.kind));
+  out->set_result(outcome.id == 0 ? sensors::REQUEST_RESULT_NONE
+                                  : toGRPC(outcome.result));
+  out->set_reason(outcome.reason);
+}
+
+void fill(sensors::LocalizationStatus *out, const LocalizationStatus &status) {
+  const bool localizing = status.mode == SlamMode::Localization;
+  out->set_state(localizing ? toGRPC(status.state)
+                            : sensors::LOCALIZATION_STATE_UNKNOWN);
+  out->set_episode_request_id(status.episode_request_id);
+  fill(out->mutable_last_request(), status.last_request);
+  for (const RequestOutcome &outcome : status.recent_requests) {
+    fill(out->add_recent_requests(), outcome);
+  }
+  if (status.has_alignment) {
+    out->set_alignment_reason(toGRPC(status.alignment_reason));
+    out->set_alignment_matched_fraction(status.alignment_matched_fraction);
+    out->set_alignment_rms_m(status.alignment_rms_m);
+    out->set_alignment_uniqueness(status.alignment_uniqueness);
+    out->set_alignment_translation_information(status.translation_information);
+    out->set_alignment_rotation_information(status.rotation_information);
+  }
+  out->set_has_tracking_fit(status.has_tracking_fit);
+  out->set_tracking_matched_fraction(status.tracking_matched_fraction);
+  out->set_tracking_rms_m(status.tracking_rms_m);
+  out->set_map_points(status.map_points);
+  out->set_map_voxels(status.map_voxels);
+  out->set_attempts(static_cast<uint32_t>(status.attempts));
+  out->set_lost_scans(status.lost_scans);
+  out->set_lost_runs(status.lost_runs);
+  out->set_longest_lost_run(status.longest_lost_run);
+}
+
+} // namespace
+
+void SlamServer::updateLocalizationStatus(const LocalizationStatus &status) {
+  pose_state_.store(status.mode == SlamMode::Localization
+                        ? toGRPC(status.state)
+                        : sensors::LOCALIZATION_STATE_UNKNOWN);
+  std::lock_guard lock(localization_mutex_);
+  localization_status_ = status;
+}
+
 void SlamServer::updateTransformedScan(PointCloud scan) {
   auto shared_scan = std::make_shared<const PointCloud>(std::move(scan));
   std::scoped_lock lock(transformed_scan_mutex_);
@@ -205,7 +324,7 @@ void SlamServer::updateKeyframePoses(std::uint64_t graph_version,
   keyframe_cv_.notify_all();
 }
 
-void SlamServer::reset() {
+void SlamServer::resetKeyframes() {
   {
     std::scoped_lock lock(keyframe_mutex_);
     keyframes_.clear();
@@ -215,6 +334,10 @@ void SlamServer::reset() {
     }
   }
   keyframe_cv_.notify_all();
+}
+
+void SlamServer::reset() {
+  resetKeyframes();
   clearMap();
 }
 
@@ -241,8 +364,8 @@ void SlamServer::updateCorrespondences(const PointCloud &correspondences) {
   correspondences_cv_.notify_all();
 }
 
-grpc::Status SlamServer::GetMap(grpc::ServerContext *, const sensors::Empty *,
-                                sensors::PointCloud3 *response) {
+std::vector<std::shared_ptr<const PointCloud>>
+SlamServer::copyMapHistory() const {
   // Copy the pointer list in bounded slices so the SLAM thread never waits
   // long on the mutex; start over if a reset intervenes.
   std::vector<std::shared_ptr<const PointCloud>> history;
@@ -267,7 +390,11 @@ grpc::Status SlamServer::GetMap(grpc::ServerContext *, const sensors::Empty *,
       break;
     }
   }
+  return history;
+}
 
+PointCloud SlamServer::accumulatedMap() const {
+  const auto history = copyMapHistory();
   size_t total_points = 0;
   for (const auto &chunk : history) {
     total_points += chunk->size();
@@ -278,8 +405,12 @@ grpc::Status SlamServer::GetMap(grpc::ServerContext *, const sensors::Empty *,
   for (const auto &chunk : history) {
     full_map.insert(full_map.end(), chunk->begin(), chunk->end());
   }
+  return full_map;
+}
 
-  *response = toGRPC(full_map);
+grpc::Status SlamServer::GetMap(grpc::ServerContext *, const sensors::Empty *,
+                                sensors::PointCloud3 *response) {
+  *response = toGRPC(accumulatedMap());
   return grpc::Status::OK;
 }
 
@@ -642,6 +773,13 @@ grpc::Status SlamServer::GetPose(grpc::ServerContext *context,
 
     last_version = snapshot.version;
     auto response = toGRPC(snapshot.pose);
+    const SlamMode mode = mode_.load();
+    response.set_mode(mode == SlamMode::Localization
+                          ? sensors::SLAM_MODE_LOCALIZATION
+                          : sensors::SLAM_MODE_MAPPING);
+    response.set_localization_state(mode == SlamMode::Localization
+                                        ? pose_state_.load()
+                                        : sensors::LOCALIZATION_STATE_UNKNOWN);
     if (!writer->Write(response)) {
       break;
     }
@@ -731,12 +869,91 @@ grpc::Status SlamServer::GetStatus(grpc::ServerContext *,
     std::lock_guard lock(graph_status_mutex_);
     graph = graph_status_;
   }
+  response->set_mode(mode_.load() == SlamMode::Localization
+                         ? sensors::SLAM_MODE_LOCALIZATION
+                         : sensors::SLAM_MODE_MAPPING);
   response->set_strategy(graph.strategy == SlamStrategy::PoseGraph
                              ? sensors::SLAM_STRATEGY_POSE_GRAPH
                              : sensors::SLAM_STRATEGY_ODOMETRY);
   response->set_graph_version(graph.graph_version);
   response->set_keyframes(static_cast<uint32_t>(graph.keyframes));
   response->set_loop_closures(static_cast<uint32_t>(graph.loop_closures));
+  {
+    std::lock_guard lock(localization_mutex_);
+    if (localization_status_) {
+      fill(response->mutable_localization(), *localization_status_);
+    }
+  }
+  return grpc::Status::OK;
+}
+
+namespace {
+
+grpc::Status noControl() {
+  return {grpc::StatusCode::UNAVAILABLE,
+          "no SLAM loop is attached to the server yet"};
+}
+
+bool finite(double value) { return std::isfinite(value); }
+
+} // namespace
+
+grpc::Status SlamServer::SetPose(grpc::ServerContext *,
+                                 const sensors::SetPoseRequest *request,
+                                 sensors::SetPoseReply *response) {
+  auto *control = control_.load();
+  if (control == nullptr) {
+    return noControl();
+  }
+  if (!finite(request->x()) || !finite(request->y()) ||
+      (request->has_z() && !finite(request->z())) ||
+      !finite(request->heading()) || !finite(request->position_sigma_m()) ||
+      !finite(request->heading_sigma_rad())) {
+    return {grpc::StatusCode::INVALID_ARGUMENT,
+            "SetPose: every value must be finite"};
+  }
+  if (request->position_sigma_m() < 0.0 || request->heading_sigma_rad() < 0.0) {
+    return {grpc::StatusCode::INVALID_ARGUMENT,
+            "SetPose: the sigmas must not be negative"};
+  }
+  if (mode_.load() != SlamMode::Localization) {
+    return {grpc::StatusCode::FAILED_PRECONDITION,
+            "SetPose needs the localization mode; the server is mapping "
+            "(SetMode first)"};
+  }
+  AlignmentHint hint;
+  hint.pose.x = request->x();
+  hint.pose.y = request->y();
+  hint.pose.z = request->has_z() ? request->z() : 0.0;
+  hint.pose.heading = request->heading();
+  hint.position_sigma = request->position_sigma_m();
+  hint.heading_sigma = request->heading_sigma_rad();
+  response->set_request_id(control->requestSetPose(hint, request->has_z()));
+  return grpc::Status::OK;
+}
+
+grpc::Status SlamServer::SetMode(grpc::ServerContext *,
+                                 const sensors::SetModeRequest *request,
+                                 sensors::SetModeReply *response) {
+  auto *control = control_.load();
+  if (control == nullptr) {
+    return noControl();
+  }
+  SlamMode mode;
+  switch (request->mode()) {
+  case sensors::SLAM_MODE_MAPPING:
+    mode = SlamMode::Mapping;
+    break;
+  case sensors::SLAM_MODE_LOCALIZATION:
+    mode = SlamMode::Localization;
+    break;
+  default:
+    return {grpc::StatusCode::INVALID_ARGUMENT, "SetMode: unknown mode"};
+  }
+  if (const auto reason = control->modeSwitchUnavailable()) {
+    return {grpc::StatusCode::FAILED_PRECONDITION, "SetMode: " + *reason};
+  }
+  response->set_request_id(control->requestSetMode(mode));
   return grpc::Status::OK;
 }
 

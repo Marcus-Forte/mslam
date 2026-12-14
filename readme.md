@@ -1,4 +1,4 @@
-# mslam: Minimal Slam by Marcus
+# mSLAM: Minimal SLAM by Marcus
 
 ## Configuration
 
@@ -106,6 +106,84 @@ unknown keys:
 | `optimizer_iterations` | 20 | pose-graph optimizer iterations |
 | `synchronous` | false | run the back end inline (deterministic replays) |
 
+### Mode (`slam.mode`)
+
+`slam.mode` (optional) is the start mode: `"mapping"` (default: the map is built
+from the scans with the strategy above) or `"localization"` (a given map is
+loaded and frozen, and every scan is only registered against it; the pose is in
+that map's frame). An unknown value is rejected with an error naming both. The
+strategy is the mapping strategy and stays a separate key: it is ignored while
+localizing and used again after a switch back to mapping. The mode can change at
+runtime (the `SetMode` request, `bench_slam --switch`; see "Localization",
+"Switching at runtime"). The user guide for a localization start is the section
+"Localization" below.
+
+What each combination does:
+
+| Mode + strategy | Map written? | Pose frame | Published | Loop closure |
+| --- | --- | --- | --- | --- |
+| `mapping` + `odometry` | Yes: every scan is inserted into the registration map (bounded by `map.max_range` / `map.max_voxels` when set); what it keeps is the published map | The odom frame, which is the map frame here: the sensor's pose at the start of the session, z up. It drifts and is never corrected | The pose per IMU sample, the transformed scan, one map increment per scan (`StreamMap`); no keyframes | None |
+| `mapping` + `pose_graph` | Yes, as above, plus keyframes: the published map is the voxels each keyframe owns | Estimated in the odom frame and published in the map frame (`T_map_odom` is applied on the output side); loop closures correct it | The pose and the transformed scan in the map frame, the keyframe-owned map (re-sent after an optimization, `StreamMap`) and the keyframes with their poses (`StreamKeyframes`) | Yes, within the session |
+| `localization` | No: the loaded map is frozen (a write throws) and no scan is inserted | The frame of the loaded map, i.e. of the session that made it. There is no odom frame and no `T_map_odom` | The map once, at start (`StreamMap` chunks of at most 65536 points, no increments after that); the pose and one transformed scan per processed scan; no keyframes | None; `slam.strategy` is ignored |
+
+A localization start needs a `map` and `imu` and `lidar` on; a mapping start
+needs no map. `mslam` and `bench_slam` load the map (a PLY, with the provenance
+warnings of its header and a warning when its dominant horizontal surface is not
+facing +z), publish it once, wait for the sensor to be still, align the still
+scans to the map, and then register every scan against the frozen map: nothing
+is added to the map or to the pose graph. The trajectory file of a localization
+run (`-t`, `--tum`) says `frame = map (localized against <file>, frozen)` with a
+hash of the map file's bytes (FNV-1a 64, not cryptographic).
+
+The optional top-level `localization` block is parsed and validated in every
+mode (unknown keys are rejected, so a typo is found before a switch needs the
+block). Validation (`validateLocalization`, also run after the command-line
+overrides): every value finite, the sigmas >= 0, the counts >= 1, the fractions
+in [0, 1], the RMS gates, the stillness thresholds and the timeout > 0, the
+recover gates at least as strict as the lost ones, and for the `init_*` search
+keys the sizes, steps and gates > 0, `init_max_refinements` >=
+`init_refine_candidates`, `init_uniqueness_ratio` >= 1, `init_fine_voxel` <=
+`init_coarse_voxel` and the two information thresholds >= 0. The errors name
+`localization.<key>`.
+
+The initial-alignment defaults (`init_*`) were set from measurements
+(docs/localization_history.md, "Step 0b"): the success rate per hint error, the
+gates and the search sizes. The **Lost and recovery values (`lost_*`,
+`recover_*`, `lost_timeout_s`) are untuned defaults**: they sit just outside the
+per-scan fit of the five mapping recordings, and the only real Lost case
+measured is `full-house-fast` in the `full-house` map, where the sensor leaves
+the mapped area (docs/localization_history.md, Step 4e).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `map` | none | PLY of the map, in the frame of the session that made it; a relative path is relative to the config file's directory |
+| `initial_pose` | `[0, 0, 0, 0]` | where the sensor starts in the map frame: `[x, y, z, heading]` (m, rad; exactly 4 numbers) |
+| `initial_position_sigma` / `initial_heading_sigma` | 0.5 m / 0.26 rad | the hint's search window |
+| `init_scans` / `init_attempts` | 10 / 3 | scans in the still window; windows tried before waiting for a pose |
+| `init_min_matches` / `init_min_matched_fraction` / `init_max_rms` | 1000 / 0.95 / 0.02 m | gates of the initial alignment |
+| `still_max_gyro` / `still_max_accel_deviation` / `still_motion_samples` | 0.05 rad/s / 0.5 m/s^2 / 5 | the sensor is still while the gyro norm and the distance of the scaled specific force's norm from g stay below the thresholds; this many contiguous samples above one count as motion |
+| `init_coarse_resolution` / `init_coarse_max_points_per_voxel` | 0.5 m / 8 | the coarse map of the initial alignment: a second voxel map of the same points (first N per voxel in file order) |
+| `init_coarse_gate` | 1.0 m | coarse ICP gate; the coarse map's search radius is `ceil(gate / resolution)` voxels, clamped to 1..8 (a warning when clamped) |
+| `init_coarse_voxel` / `init_fine_voxel` | 0.1 m / 0.05 m | thinning of the init window (VoxelGrid centroids) for the scoring and the coarse stage, and for the fine stage (fine <= coarse) |
+| `init_fine_gate` | 0.3 m | fine ICP gate and fit gate (the fine map keeps its own `map.search_radius`) |
+| `init_reg_iterations` / `init_optimizer_iterations` | 30 / 5 | ICP rounds per stage, optimizer iterations per round |
+| `init_heading_step` / `init_position_step` | 0.5236 rad / 1.0 m | spacing of the candidate headings (a full circle when the sigma needs it) and positions |
+| `init_max_candidates` | 100 | more candidates than this: the search is refused (`search_too_large`) |
+| `init_refine_candidates` / `init_max_refinements` | 3 / 6 | distinct coarse results wanted / coarse ICPs at most (>= the first) |
+| `init_separation_distance` / `init_separation_angle` | 0.25 m / 0.1745 rad | two results are distinct beyond either |
+| `init_uniqueness_ratio` | 1.5 | the runner-up's RMS must exceed this times the best RMS (>= 1) |
+| `init_min_translation_information` / `init_min_rotation_information` | 0.03 / 0.1 m^2 | degeneracy: smallest eigenvalue of the translation / rotation block of the point-to-plane information per matched point |
+| `lost_min_matched_fraction` / `lost_max_rms` / `lost_scans` | 0.5 / 0.08 m / 5 | lost after this many consecutive scans below the fraction or above the RMS (untuned) |
+| `recover_min_matched_fraction` / `recover_max_rms` / `recover_scans` | 0.7 / 0.05 m / 5 | back to tracking after this many scans passing gates at least as strict (untuned) |
+| `lost_timeout_s` | 10 s | lost this long, then wait for a pose (untuned) |
+
+```json
+{
+  "slam": { "mode": "localization", "strategy": "odometry" },
+  "localization": { "map": "maps/house.ply", "initial_pose": [0, 0, 0, 1.57] }
+}
+```
+
 ## Docker
 
 Build and run from the repository root:
@@ -166,6 +244,426 @@ the SLAM config.
 
 If the gRPC connection drops, the remote client retries while the SLAM loop
 continues running. This lets playback resume after a reset or server restart.
+
+### `mslam` options
+
+```
+mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
+      [--map map.ply] [--initial-pose x,y,z,heading] [--save-map map.ply] [-h]
+```
+
+- `-c, --config <file>` the JSON configuration.
+- `-t, --trajectory <file>` on exit (SIGINT/SIGTERM) write the trajectory in the
+  TUM format (see "Trajectory export (TUM)").
+- `--mode <mapping|localization>` overrides `slam.mode`.
+- `--map <file.ply>` is the map to localize in: it overrides `localization.map`
+  and implies `--mode localization` (an error with `--mode mapping`). A relative
+  path is relative to the working directory, unlike the one in the config file.
+- `--initial-pose <x,y,z,heading>` overrides `localization.initial_pose` (four
+  finite numbers, m and rad, in the map frame); an error unless the start is
+  localization.
+- `--save-map <file.ply>` on exit (SIGINT/SIGTERM) write the accumulated map
+  (every published increment, what `GetMap` serves) as a binary PLY that
+  `bench_slam`'s `--save-map`, the viewer and `readPlyPointCloud` read. It is
+  allowed in every mode, refused when it names the file `--map` reads, and
+  checked writable before the run (an existing file is not touched until then).
+  With `-t` or `--save-map` the program calls `finish()` first (with the pose
+  graph the last keyframe joins and the loops close), then writes the TUM file,
+  then the map. The PLY header carries `comment mslam <key> = <value>`
+  provenance lines (strategy, frame, `map.resolution`,
+  `map.max_points_per_voxel`, the preprocessor settings, the sensor source and
+  the config); readers that skip unknown header lines ignore them.
+- `-h, --help` the usage text.
+
+The options override the config file whatever their order, and the localization
+block is validated after them. A localization start reads the map before the
+sensors and the server start: an unreadable or empty map is `error: ...` and
+exit code 1. In localization `--save-map` writes what the server published,
+i.e. the loaded map (nothing is added), and `-t` writes the trajectory of
+localization described under "Localization", "States".
+
+## Localization
+
+`mslam` can run against a map made earlier: the map is loaded and frozen, the
+sensor is placed in it once, and every scan is then only registered against it.
+Nothing is added to the map and the pose is in the map's frame. This section is
+the user guide. The design is in `docs/arch.md` ("Localization", "Switching
+modes"); the measurements and the history are in `docs/localization_history.md`.
+The configuration keys are in "Configuration", "Mode (`slam.mode`)".
+
+### Making a map
+
+A map is a PLY file in the frame of the mapping session (see "The origin and the
+map frame" below). Make it with the same configuration you will localize with.
+The recommended way is a pose-graph run: its map is loop-corrected and has each
+voxel once.
+
+```bash
+# 1. Map a recording and save the map (offline, deterministic).
+build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc \
+    test/data/living_room_garden.pbscan 1 --save-map map.ply
+# 2. Localize the same recording in it, starting where the mapping session started.
+build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc \
+    test/data/living_room_garden.pbscan 1 --map map.ply --initial-pose 0,0,0,0 \
+    --tum loc.tum
+```
+
+The first command prints `map: map.ply points=90311 size=1445768 bytes`. The second prints a
+`localization:` line (`state=tracking`, `accepted_at_scan=10
+confirmed_at_scan=11`, `tracked=1119 lost=0`, the map's points and voxels, the
+hash of the file and the final pose), a `localization alignment:` line (`reason=accepted
+matched=100.0 % rms=6.21 mm`, about 32 ms) and a `normal cache:` line. The final
+pose of the second command is `0.043895746 -0.000513901 0.001767714` (m; dev container,
+aarch64, GCC 16, 2026-12-14; the last digits depend on the compiler and CPU).
+
+The same two steps live, with a replay server standing in for the sensor
+(`remote_scanner` of the configuration points at it; see "Running playback"):
+
+```bash
+# Terminal 1: the replay (or the real sensor server)
+build/gcc/playback_publisher -f test/data/living_room_garden.pbscan -s 1 --autoplay
+# Terminal 2, started first: map. Ctrl-C at the end writes the map (and the trajectory with -t).
+build/gcc/mslam -c config/mslam.jsonc --save-map map.ply
+# Terminal 2 again, after restarting the replay: localize in that map.
+build/gcc/mslam -c config/mslam.jsonc --map map.ply --initial-pose 0,0,0,0
+```
+
+Start `mslam` before the replay and keep the sensor still at the start: the
+initialization needs a still window (the first 3 s of this recording are still).
+Checked 2026-12-14 (dev container, replay at speed 1, `config/mslam.jsonc`): the
+mapping run wrote 143749 points and 1087 trajectory rows for the 1129 scans (a
+live run drops scans); the localization run accepted its first window (matched
+100.0 %, RMS 10.4 mm) and tracked to the end.
+
+What the file is:
+
+- A binary little-endian PLY, `x y z intensity` as floats, that the viewer in
+  `viewer/` and `readPlyPointCloud` read. With the pose graph the points are the
+  keyframe-owned voxels in the map frame; with `odometry` they are the registration
+  map's increments in the odom frame (the frame of the session's start, but
+  uncorrected: the map carries the odometry's drift).
+- `comment mslam <key> = <value>` header lines record how it was made: the format
+  version, the strategy, the frame (`map` or `odom`), `map.resolution`,
+  `map.max_points_per_voxel`, the preprocessor settings that shape the points
+  (voxel size and filter, minimum distance, minimum intensity, point rate, deskew
+  and its translation), the recording and the configuration path. Readers that
+  skip unknown header lines ignore them.
+- Another source works too: a dense cloud (`dense_cloud`, thin it first with
+  `--voxel`, since the first `map.max_points_per_voxel` points of each voxel in
+  file order are kept at load), a merged cloud from `register_scans -o`, or any
+  PLY whose frame is z up. Such a file has no provenance lines, so nothing is
+  compared.
+
+Use the same preprocessing for mapping and for localizing (`min_intensity`, the
+voxel size, `min_distance_to_center`, `deskew` and its translation, and
+`map.resolution` / `map.max_points_per_voxel`): the map's points went through
+it, and a scan filtered differently does not look like the map. On load the
+program compares those settings with the PLY's comments and logs one warning per
+difference (`min_intensity: the map was made with 50, the configuration has 0`);
+`points_per_second` is not compared. It also checks the floor: a warning when
+the dominant near-horizontal surface is more than 10 deg from +z, or when fewer
+than 5 % of the planar voxels are near-horizontal. Both are warnings only.
+Measured effect of a mismatch (docs/localization_history.md, Step 8): a map made
+with `min_intensity` 50 and a run with 0 ended `low_matched_fraction` (86.7 %
+matched).
+
+### The origin and the map frame
+
+The map frame is the mapping session's start pose: its origin is the sensor's
+position when the session started, its x axis the sensor's heading then, and z is
+up when that session started level (the accelerometer sets roll and pitch). The
+localizer relies on z being up: it takes roll and pitch from gravity, so a map
+from a tilted start, or from another tool, must be rotated into a z-up frame
+first (the "Tilted start" open issue in `AGENTS.md`; the floor check above warns
+about the common cases).
+
+The sensor does not know where it is in the map; you tell it, roughly:
+
+- `initial_pose` = `[x, y, z, heading]` in the map frame (m, rad). The default
+  `[0, 0, 0, 0]` is the mapping session's own start. Heading is the direction of
+  the sensor's x axis in the map's horizontal plane, counter-clockwise from the
+  map's x axis (`atan2(R(1,0), R(0,0))`). It is not the `rz` of the pose that
+  mslam prints, which is an Euler angle in `Rx * Ry * Rz`. Roll and pitch are never
+  given: they come from the accelerometer.
+- `initial_position_sigma` (0.5 m) and `initial_heading_sigma` (0.26 rad, 15
+  deg) are the window the alignment searches around the hint: a grid of
+  candidate headings (every `init_heading_step`, 30 deg; a sigma of pi or more
+  is a full sweep) and positions (every `init_position_step`, 1 m). Measured
+  (docs/localization_history.md, Step 0b, simulator and recordings, hints off in
+  x and y and in heading only): with the default window a hint within 0.5 m and
+  15 deg was found in 125 of 126 runs and within 1 m in 53 of 56; with a window
+  of 1.5 m and pi every hint tried (up to 2 m and 180 deg) was found in 713 of
+  714 runs. A wider window costs time (60 candidates took 0.8 s at 1 thread in
+  the dev container, a single candidate about 0.1 s) and more than
+  `init_max_candidates` is refused. Give a heading you are sure of within 15
+  deg, or widen the window.
+- z is taken as given: the ICP refines it, but a z error was not measured
+  (the hints of the measurements were in x, y and heading). The viewer cannot give
+  a z, so `SetPose` without one keeps the current z.
+
+### Command line
+
+`mslam` (`mslam -h` prints this):
+
+```
+mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
+      [--map map.ply] [--initial-pose x,y,z,heading] [--save-map map.ply] [-h]
+```
+
+`bench_slam` (the options of a localization run; the full list is in
+"Benchmark"):
+
+```
+bench_slam config.jsonc recording.pbscan [repeats] [--mode mapping|localization]
+      [--map map.ply] [--initial-pose x,y,z,heading] [--switch scan=mode[,scan=mode...]]
+      [--tum out.tum] [--trajectory out.csv] [--threads n]
+```
+
+- `--map` names the map and implies `--mode localization` (an error with `--mode
+  mapping`); `--initial-pose` needs a localization start; `--save-map` is allowed
+  in every mode but may not name the file `--map` reads. Each overrides its key of
+  the configuration whatever the order, and the `localization` block is validated
+  afterwards. An unreadable or empty map, or a bad option, is `error: ...` and exit
+  code 1.
+- `--switch` (`bench_slam` only) switches the mode at given scans of a replay (see
+  "Switching at runtime").
+- `-t` / `--tum` write the trajectory in the map frame (see "Trajectory export
+  (TUM)"); `mslam -t` and `--save-map` need the run to be stopped with SIGINT or
+  SIGTERM.
+
+Other tools for localization:
+
+- [`bench_align`](#bench_align-the-localization-starts-initial-alignment): the
+  initial alignment alone, offline, from a hint, with a grid mode for success
+  rates.
+- [`bench_coverage`](#bench_coverage-how-much-of-each-scan-lies-on-a-map): how much
+  of each scan lies on a map, to tell "the sensor left the mapped area" from "the
+  tracking failed".
+- `test/localization_basin.py` (Step 0a, stdlib Python): the basin of convergence of
+  a recording's first scans in a map, driving `register_scans`; `sweep`,
+  `summarize`, `overlap`. `test/localization_align.py` drives `bench_align --grid`
+  (Step 0b).
+- `test/localization_truth.py` (macOS host, `uv run --project simulator python
+  test/localization_truth.py [--check] [--perturbed] [--record]`): localization
+  against the simulator's ground truth (see "Accuracy" and `simulator/readme.md`,
+  "Localization against truth").
+
+### States
+
+The localizer is a state machine; its state is in `GetStatus`, in every `Pose3D`
+and in the viewer.
+
+| State | Pose published | Transformed scan | Rows in the TUM file |
+| --- | --- | --- | --- |
+| Initializing | the prior, constant: the hint's x, y, z and heading with roll and pitch from the window's mean specific force (level before the first sample), once per scan | the scan at the prior, so the misalignment is visible | none until the acceptance is confirmed, then one per scan of the window at the accepted pose |
+| Tracking | the estimate, per IMU sample | the scan at the estimate | one per scan |
+| Lost | the estimate, per IMU sample, flagged `LOST` | the scan at the estimate | one per scan |
+| WaitingForPose | the last good pose (the prior if there was none), frozen, once per scan | the scan at that pose | none |
+
+**Initializing.** The estimator is not touched; every scan is still taken from the
+IMU synchronizer. The sensor must be still for `init_scans` scans (10, about
+0.5 s): the window restarts when the gyro norm or the specific force's distance
+from 1 g stays above its threshold for `still_motion_samples` samples, when two
+IMU samples are more than 100 ms apart, or when a scan brings no IMU sample. A
+restart is not an attempt, so a sensor that keeps moving stays in Initializing
+(it does not time out). A full window is thinned, scored on the coarse map for
+every candidate of the search window, and the best distinct ones (3, at most 6
+coarse ICPs) are refined with point-to-plane ICP on the coarse and then the fine
+map. The best result is accepted only if its fresh fit passes the three gates
+(`init_min_matches`, `init_min_matched_fraction`, `init_max_rms`), no distinct
+result fits almost as well (`init_uniqueness_ratio`), and the scene constrains all
+six degrees of freedom (`init_min_*_information`). On acceptance the estimator
+starts at that pose with zero velocity and the state is Tracking, but the
+acceptance is provisional: the next scan must still be still, and only then are
+the rows of the window written. If the sensor moves first, the acceptance is
+discarded and the localizer is Initializing again. A rejected window is attempt n
+of `init_attempts` (3); after the last one the state is WaitingForPose.
+
+Every alignment ends with a reason code, in the order the checks run: `accepted`;
+`too_few_points` (the thinned window has fewer than `init_min_matches` points);
+`no_gravity` (the specific force gives no orientation); `search_too_large` (more
+than `init_max_candidates` candidates); `no_convergence` (no refinement found a
+single correspondence); `too_few_matches`; `low_matched_fraction`; `high_rms`;
+`ambiguous` (a distinct runner-up fits almost as well, for example a square room
+with a full heading sweep); `degenerate` (the scene does not constrain the pose,
+for example a bare floor or a long corridor). A symmetry outside the heading
+window is not seen: a square room is accepted with a window of one heading.
+
+**Tracking.** The normal per-scan path (predict, deskew, register against the
+frozen map, publish) with no insertion, no pruning, no back end and no map
+increment. After each scan the fit (`Slam::lastFit()`, a cheaper figure than the
+alignment's fresh fit, so the gates do not transfer) is checked: `lost_scans` (5)
+consecutive scans with a matched fraction below `lost_min_matched_fraction` (0.5)
+or an RMS above `lost_max_rms` (0.08 m) make the state Lost.
+
+**Lost.** Tracking goes on from the IMU prediction, and the pose is flagged. After
+`recover_scans` (5) consecutive scans that pass the stricter recover gates
+(0.7, 0.05 m) the state is Tracking again; after `lost_timeout_s` (10 s) it is
+WaitingForPose. **A Lost pose usually cannot recover by itself** (Step 4e): while
+the sensor is outside the mapped area the estimator keeps registering against a
+map it is not in and the pose diverges (`full-house-fast` in the `full-house` map:
+0.2 m at scan 1000, 14 m at scan 1150), so when the sensor is back inside the map
+the pose is nowhere near it and the recover gates are never met. The way back is a
+pose from outside: `SetPose`.
+
+**WaitingForPose.** Nothing is registered or predicted, scans are ignored, and the
+last good pose stays published. Only `SetPose` (a new hint, the window restarts)
+or `Reset` (the start hints, the estimator's biases zeroed) leave it. A `Reset`
+keeps the map and the map epoch (no viewer reloads) and, as for the other modes,
+leaves the loop stopped until `Start`.
+
+### Switching at runtime
+
+`SetMode` switches between mapping and localization while mslam runs, both
+directions (`SlamPipeline::setMode()`, applied between two scans; the RPCs, their
+errors and the clients are in "Control requests (`SetPose`, `SetMode`) and the
+localization status" and `client/README.md`, "Localization controls"). A config
+that starts in localization can switch to mapping, and a mapping start can switch
+to localization.
+
+- **Mapping to localization** freezes the map the session has published: with the
+  pose graph the loop-corrected keyframe map, with `odometry` every published
+  increment (not the pruned registration map). With the pose graph the back end is
+  finished first (the last keyframe joins and the loops close), which can move the
+  published pose by a few millimetres (2.7 mm / 3.1 mrad on `living_room_garden`,
+  2026-12-14); that is the only pose step a switch can make. The estimator moves
+  into the map frame and tracking goes on from the current pose: no window, no
+  stillness needed, state Tracking at once. Nothing is re-published and the map
+  epoch stays.
+- **Localization to mapping** unfreezes the same map and goes on mapping into it
+  from the current pose, in the same frame, with the configured strategy. With the
+  pose graph the keyframes start at the switch and everything published before is a
+  fixed background: no loop closes against it and it is never corrected.
+- A switch to the current mode is a no-op that returns OK. It is **refused** with
+  the IMU or the LiDAR off (`FAILED_PRECONDITION` at the call), to localization
+  while the first 10 scans still seed the map or when nothing has been published,
+  and to mapping unless the localizer is Tracking with its acceptance confirmed
+  (Initializing, Lost and WaitingForPose have no trustworthy pose to map from).
+  The reason is returned.
+- Offline, `bench_slam --switch 800=localization,1000=mapping` replays a recording
+  with the switches before the given 1-based scans. Measured 2026-12-14 on
+  `living_room_garden` with `mslam_pose_graph.jsonc` at 1 thread: the frozen map
+  of 87772 points in 37185 voxels was built in 3.3 ms, the pose steps were 2.697
+  mm / 3.068 mrad at the first switch and 0.000 at the second, and the final pose
+  was `0.043819816 -0.001097408 0.000904783`. A switch to mapping needs a
+  Tracking localizer: `400=localization,800=mapping` is refused on this
+  recording, because the walk leaves the 400-scan map.
+- A live run equals the synchronous replay bit for bit when the requests are
+  applied at the same scans (`SlamLocalizationSwitch`).
+- From the client: `client/tools/set_mode.py` and the viewer's Mode buttons (shown
+  from the start in both modes; see `client/README.md`).
+
+### The real-time deadline (MSLAM-REQ-005)
+
+MSLAM-REQ-005 says that a scan's processing shall not exceed one sampling interval
+(48 ms) and that no scan shall be dropped because the previous one overran. For
+localization it is read for the **Tracking** state only. Four things are exempt:
+the Initializing alignment, which runs inside one scan's processing (about 30 ms
+for a hint inside the window; a full sweep of 60 candidates 0.8 to 0.9 s at 1 thread
+and 0.4 s at 4, dev container, Pi 5 not measured); WaitingForPose, which tracks
+nothing; the Lost timeout; and the synchronous build of the frozen map at a switch
+to localization, which runs between two scans (3.3 to 12 ms here, longer for a
+larger map). Live, the input queue drops the scans that arrive while an alignment
+or a build runs. That is why the sensor must be still for the init window and until
+the first tracked scan, and an IMU stall of about 5 s overflows the IMU queue.
+
+### The `GetMap` limit
+
+`GetMap` sends the whole map in one gRPC message, and the server's message limit is
+64 MiB (`g_max_grpc_message_size`, `SlamServer.cc`): above that the call fails. At
+most 17 bytes a point, so from about 3.9 million points, and a client with gRPC's
+default 4 MiB receive limit already fails at about 300,000 points. Use `StreamMap`
+(chunks of at most 65536 points by default, 200,000 at most; the viewer does): a
+localization start publishes the loaded map once through it, as chunks of at most 65536
+points. `mslam --save-map` and `bench_slam --save-map` are not subject to the limit
+(they concatenate the published clouds in memory).
+
+### Accuracy
+
+There is no ground truth on the real recordings, so what is known is:
+
+- **Simulator, against ground truth** (noise-free, a box world, a map built from the
+  exact poses; `uv run --project simulator python test/localization_truth.py
+  --check`, about 30 s, measured 2026-12-14). `two_rooms_relocalize` in the truth
+  map with the true start hint (`mslam_sim.jsonc`): accepted at scan 10, no Lost
+  scan, 799 rows after the init window; position error: initialization 0.10 mm,
+  mean 0.47 mm, RMS 0.74 mm, max 7.90 mm (the fifth tracked scan, a start-up
+  transient with the sensor still), final 0.14 mm; rotation mean 0.08 mrad, max
+  0.98 mrad. In the SLAM-built map of the loop (pose graph): mean 0.85 mm, max
+  6.86 mm, rotation mean 0.14 mrad. Mapping the same scene gets mean 0.67 mm (the
+  same preprocessing) to 2.32 mm (the integration config), max 13.8 to 22.9 mm.
+  Hints off by up to 0.5 m and 15 deg (18 of them) end with the same error. The
+  bound `--check` enforces for the first run: accepted, no Lost scan, init error
+  at most 1 mm, mean position error at most 1.5 mm, max at most 12 mm, mean
+  rotation error at most 0.3 mrad. For scale, MSLAM-REQ-007 asks 0.05 m and 5 deg
+  on reference recordings with ground truth; this only bounds the noise-free
+  simulator.
+- **Self-localization on a real recording.** `living_room_garden` in its own
+  pose-graph map: accepted at scan 10, confirmed at 11, 1119 tracked, 0 Lost.
+  Its rows deviate from the mapping run's by a median of 4.0 mm / 1.2 mrad, p99
+  28.6 mm / 8.4 mrad, max 61.6 mm (docs/localization_history.md, Steps 4d and
+  4e). That is not a localization defect: the odometry and pose-graph mapping
+  rows differ from each other by up to 28.6 mm, and both trajectories fit the
+  frozen map equally well; the stretch is loosely constrained.
+- **Another session, same house** (docs/localization_history.md, Step 4e): in
+  the `full-house` map, `living-room-v2` is accepted at scan 10 (RMS 8.1 mm),
+  tracks 1465 scans and ends Tracking; `full-house-fast` is accepted at scan 10
+  and then leaves the mapped area (Lost at scan 1001, never recovers,
+  WaitingForPose after 10 s). `living_room_garden` in the `full-house` map is
+  rejected in 3 windows (`low_matched_fraction`), which is right: the two places
+  do not overlap.
+- **Gates.** Over a grid of 2040 alignments (10 recording pairs, 102 hints, 2
+  windows) the defaults accepted no wrong pose; with the earlier gates (0.03 m,
+  0.8) 31 simulator runs were accepted wrong. All of this is measured on the
+  recordings and the simulator listed, so treat the gates as measured, not
+  guaranteed.
+- **Speed.** At 1 thread in the dev container (minimum of 3 interleaved runs,
+  2026-12-14) `living_room_garden` is localized in its own map in 1129 ms (1129
+  scans), against 2311 ms for the pose-graph mapping run and 1684 ms for the odometry
+  run. The normal cache is kept while the map is frozen (9.4 MB held), which is why
+  a localization scan costs less than an odometry scan.
+
+### Limits
+
+- **The map frame must be z up** (see above): maps from a tilted start or another
+  tool need a transform first.
+- **Changed scenes** (moved furniture, people): there is no robust loss, and
+  only the gate rejects outliers. A Huber or Cauchy loss was tried on the
+  aligner: on the recordings available, which have hardly any changed surface,
+  it neither helped nor hurt the accepted pose and it narrowed the RMS gap to
+  the wrong results (docs/localization_history.md, Step 0b); it is off and not a
+  config key.
+- **Unmapped areas** end in Lost and then WaitingForPose (`full-house-fast` above),
+  and only `SetPose` brings the pose back.
+- **The sensor must be still** for the init window (about 0.5 s) and until the first
+  tracked scan, and a window that keeps seeing motion never completes.
+- **Self-similar places and degenerate views.** A square room, a corridor, or a
+  window that sees mostly floor and ceiling is rejected as `ambiguous` or
+  `degenerate` only inside the search window. The gate is a property of the scene's
+  horizontal surfaces: in the simulator, with `min_intensity` 50 the start view of
+  `two_rooms_relocalize` has a translation information of 0.0252 against the 0.03
+  gate and is rejected as `degenerate`, which is why the simulator runs use
+  `test/integration/mslam_sim.jsonc` and `mslam_sim_pose_graph.jsonc` (the
+  integration configs with `min_intensity` 0, the map built with the same value).
+  Real recordings are unaffected (0.19 to 0.24 at 50).
+- **Place-alikes.** The room of a different recording can match 93 % or more of the
+  window at 38 mm RMS or more; only the RMS gate (0.02 m) rejects it. The matched
+  fraction alone does not separate the cases (Step 0b). The fine map's reach is the
+  configured `map.search_radius` (1 voxel, 0.1 m in the integration configs), so the
+  0.3 m `init_fine_gate` is only honoured at a radius of 3; the margins of the RMS
+  gate were measured with the radius 1 of the configs.
+- **Large maps.** Memory is voxels x `map.max_points_per_voxel` x 16 B for the fine
+  map, plus the coarse map, the hash tables, the published chunks and the normal
+  cache (up to 19 MB held, 38 MB at the peak, per workspace; the aligner has three).
+  Load time and the Pi 5 were not measured (the maps used here have 76,000 to
+  144,000 points).
+- **A loaded map extended by a switch** is a fixed background: no loop closes
+  against it and it is never corrected. Multi-session mapping (merging graphs) is not
+  supported.
+- **The Lost and recover values are untuned** (see "Mode"). The one measured Lost
+  case is `full-house-fast` in the `full-house` map.
+- **Start-up** needs the hint inside the search window; there is no global search
+  (the whole map from no hint) yet.
 
 ## Recording
 
@@ -243,13 +741,24 @@ default target and is not installed:
 ```bash
 cmake --build --preset build-gcc --target register_scans
 ./build/gcc/register_scans [-c registration.jsonc] [--poses poses.jsonc] \
-    [-o merged.ply] [--save-poses out.jsonc] a.ply b.ply c.pbscan
+    [-o merged.ply] [--save-poses out.jsonc] \
+    [--first-scans N [--min-distance m]] a.ply b.ply c.pbscan
 ```
 
 - Inputs are `.ply` files or `.pbscan` recordings. A recording is read as one
   cloud: the points of every LiDAR scan are concatenated as recorded (IMU
   entries are skipped, nothing is deskewed), so it only makes sense for a
   static recording.
+- `--first-scans N` reads only the first N scans of each `.pbscan` instead (the
+  file is not read past them, so it is fast on a long recording), drops the
+  driver's misses (points exactly at (0,0,0)) and, with `--min-distance m`,
+  every point closer than `m` to the sensor origin (default 0; give the mapping
+  config's `preprocessor.min_distance_to_center`). It is for the still start of
+  a moving recording, which is what the mapping session seeds its map from (a
+  point-to-plane step against that session's own map). Nothing is deskewed.
+  `.ply` inputs are not affected. `--min-distance` without `--first-scans` is an
+  error, and so is `--first-scans` with no `.pbscan` input, because a raw
+  `.pbscan` keeps its misses and near points on purpose.
 - The first cloud defines the common frame: it is placed at identity (or at its
   pose from `--poses`) and is not registered. Every later cloud is registered
   against a map holding all clouds registered so far, and its result is the
@@ -318,7 +827,9 @@ small 2D point-to-point utility for pairwise experiments on `.ply` scans:
 of a SLAM run over it. No SLAM runs. Every export of the SLAM is thinned (the
 preprocessing voxel per scan, then `map.max_points_per_voxel` per map voxel);
 this is the alternative that keeps every point. It is built with the default
-target and is not installed:
+target and is not installed. Its PLY header carries provenance lines too
+(`comment mslam ...`: the config, recording and trajectory it was made from,
+its voxel and distance options and the deskew mode it applied):
 
 ```bash
 cmake --build --preset build-gcc --target bench_slam dense_cloud
@@ -605,7 +1116,12 @@ registration map). The file is a binary little-endian PLY with
 `x y z intensity` floats that the TypeScript viewer in `viewer/` opens. With
 `repeats` greater than 1 the map of the last run is written. The file is
 opened before the first run, so an unwritable path fails immediately; the
-default run, without the option, is unchanged.
+default run, without the option, is unchanged. The PLY header carries
+`comment mslam <key> = <value>` provenance lines: a format version, the
+strategy and frame (`map` with the pose graph, `odom` with odometry),
+`map.resolution`, `map.max_points_per_voxel`, the preprocessor settings that
+shape the points (voxel size and filter, minimum distance, minimum intensity,
+point rate, deskew and its translation), the recording and the config path.
 
 ```bash
 build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_garden.pbscan 1 --save-map map.ply
@@ -674,6 +1190,45 @@ Other options:
   commit, minimum times, pose), to follow the timings from one change to the
   next.
 
+`--mode <mapping|localization>` overrides `slam.mode`, `--map <file.ply>` names
+the map to localize in (it overrides `localization.map`, a relative path is
+relative to the working directory, and it implies `--mode localization`; an error
+with `--mode mapping`) and `--initial-pose <x,y,z,heading>` (m, rad, map frame)
+overrides `localization.initial_pose` and needs a localization start. The
+localization block is validated after the overrides. A localization run loads
+the map, replays the recording through the same pipeline and prints, after the
+usual lines, `localization:` (the final state, the map file, the windows
+aligned, restarted, accepted, discarded and given up, the scans at which the
+acceptance was made and confirmed (1-based), the tracked and Lost scans, the Lost
+runs and the longest one, the map's points and voxels and its hash, and the last
+pose) and `localization alignment:` (the last alignment: reason, matched
+fraction, RMS, uniqueness, the translation and rotation information, and its
+time). `--trajectory` has a row only for a scan that was registered and ended in
+Tracking or Lost; the scans of the initial window are in the `--tum` file only
+(written when the acceptance is confirmed). `--map` is read before the timer
+starts, once per run. Example: with the map a pose-graph run of `living_room_garden` saved,
+the same recording is accepted at scan 10, confirmed at 11 and tracks the 1119
+later scans with no Lost scan.
+
+`--switch <scan>=<mode>[,<scan>=<mode>...]` switches the pipeline's mode at
+runtime (`SlamPipeline::setMode()`, docs/arch.md "Switching modes"): the scan is
+the 1-based index of the processed scan the switch comes before, the entries are
+strictly increasing and applied in order, and a refused switch prints its reason
+and the run goes on. Each switch prints one line,
+`switch: scan=800 to=localization result=switched | frozen map built in 5.8 ms:
+153068 points, 39310 voxels | pose jump 0.000 mm / 0.000 mrad`: the result
+(`switched`, `no-op` or `refused (<reason>)`), for a switch to localization the
+build time of the frozen map and its points and voxels, and the step of the
+published pose across the switch (with the pose graph it is what the final drain
+of the back end moved, a few millimetres). After the run a `modes:` line lists
+the segments and the time spent in the switches. A switch to localization needs
+a map built from at least `kInitScans` scans and to mapping a tracking
+`Localizer`, so on a recording that leaves the mapped area (`living_room_garden`
+walks out of what 400 scans cover) the localization is lost and `800=mapping`
+is refused; `800=localization,1000=mapping` works. The `--tum` header gets a
+`# modes =` line when switches were applied. Without `--switch` the output is
+unchanged.
+
 `--strategy <odometry|pose_graph>` overrides `slam.strategy`. With
 `pose_graph` each run ends with `SlamPipeline::finish()` (the open keyframe
 joins the graph, the worker drains) and more lines follow the usual ones:
@@ -697,6 +1252,82 @@ integration config with `strategy` and a synchronous `pose_graph` block; with
 build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc test/data/living_room_garden.pbscan 1
 ```
 
+### `bench_coverage`: how much of each scan lies on a map
+
+`bench_coverage` (a diagnostic, not registered with CTest, built by default:
+`--target bench_coverage`) places every scan of a recording at its pose in a
+trajectory, deskewed as `dense_cloud` does, and looks each point up in a map.
+It answers "is the sensor still inside the mapped area at this scan", which a
+localization's matched fraction cannot (it also drops when the tracking fails).
+
+```bash
+build/gcc/test/bench_coverage -c test/integration/mslam_pose_graph.jsonc \
+  -t run.tum -m map.ply [--gate 0.3] [--search-radius n] recording.pbscan > cov.csv
+```
+
+`-t` is a TUM file or the CSV of `bench_slam --trajectory` (as for
+`dense_cloud`), `-m` a PLY map (built with `map.*` of the config, the search
+radius raised to `ceil(gate / resolution)` so that the gate is reached). One CSV
+row per scan: `scan,points,within_gate,within_0.1,median_mm,rms_0.1_mm`: the
+fraction of the points whose nearest map point is within the gate and within
+0.1 m, the median nearest distance, and the RMS of those within 0.1 m (compare
+two trajectories of the same scans with it, not its level). To ask whether
+another session leaves a map, move that session's own mapping trajectory into
+the map's frame (the accepted pose of a localization run is the start) and run
+it on the moved TUM file. Used for the `full-house-fast` in `full-house` case of
+docs/localization_history.md, Step 4e.
+
+### `bench_align`: the localization start's initial alignment
+
+`bench_align` runs the `InitialAligner` offline (not registered with CTest,
+built by default: `--target bench_align`): it aligns the first scans of a
+recording against a saved map from a hint and prints what the aligner found.
+
+```bash
+build/gcc/test/bench_align -c test/integration/mslam_pose_graph.jsonc \
+  --map map.ply --hint 1,0,0,1.5708 --position-sigma 1 --heading-sigma 3.1416 \
+  --truth 0,0,0,0 --threads 4 --repeats 3 test/data/living_room_garden.pbscan
+```
+
+The hint and its two sigmas, the number of scans (`--first-scans`) and the
+thread count default to `localization.initial_pose`, `initial_position_sigma`,
+`initial_heading_sigma`, `init_scans` and `slam.num_threads` of the config; the
+aligner's `init_*` settings come from the `localization` block, whatever
+`slam.mode` says. The map is built as a localization start builds it (the
+fine map from `map.*`, the coarse one from `localization.init_coarse_*`), and
+the provenance comments of the PLY are checked against the config. The window
+is the first N scans as `readPbscanFirstScans` gives them (the raw points
+without the (0,0,0) misses and closer than `min_distance_to_center`, not
+deskewed, not intensity filtered): the cloud Step 0a measured. The pipeline's own
+start gives the aligner the preprocessed scans instead (range, voxel filter,
+`min_intensity`), so its window is smaller and its numbers differ; `--preprocess`
+below gives `bench_align` the same window. The specific force is the mean of the
+recording's IMU samples from the first window scan's stamp to its last point's
+time, times `imu_acceleration_scale`.
+
+It prints, one line each: the map statistics (fine and coarse), the window
+points (raw and thinned), the IMU mean, the hint, the candidates and the top 5
+scores, the reason, the pose (`x y z roll pitch yaw`, 9 digits), the fit, the
+distinct results, the runner-up and the uniqueness, the information figures and
+their eigenvalues, and the times. `--truth x,y,z,heading` adds the error of the
+result and the rank of the nearest candidate in the score order. With
+`--repeats n` it prints the minimum times and exits 1 if a repeat's result
+differs from the first in anything but the times.
+
+Measurement options (Step 0b; `test/localization_align.py` drives them):
+`--set init_<key>=<value>` (repeatable) overrides one numeric `init_*` key of
+the config; `--fine-radius n` sets the fine map's search radius (0 to 8) in
+place of `map.search_radius`; `--preprocess` hands the aligner the window as
+the pipeline will (each scan through the config's voxel filter: range,
+`voxel_size`, `min_intensity`) instead of the raw points; `--loss
+huber|cauchy --loss-scale m` puts a robust loss on both ICP stages (an
+experiment, off by default; not a config key); `--grid --label name
+[--reference x,y,z,rx,ry,rz] [--center x,y,z,heading] [--grid-positions ...]
+[--grid-directions ...] [--grid-headings ...]` aligns from every hint of a
+grid (position error in m, its direction and the heading error in degrees,
+around the center) and prints one `GRID,...` CSV line per hint with the
+outcome, the error against the reference and the fit figures.
+
 ## Sensor link status (`GetStatus`)
 
 `SlamService.GetStatus` (`grpc/slam.proto`) reports whether the SLAM server is
@@ -708,12 +1339,81 @@ arriving, for example a paused `playback_publisher`), `SENSOR_LINK_DISCONNECTED`
 the last scan and IMU sample (-1 if none yet). The Python viewer shows it as a
 second LED below the connection LED (see `client/README.md`).
 
-It also reports the estimator: `strategy` (`SLAM_STRATEGY_ODOMETRY` or
+It also reports the mode (`mode`: `SLAM_MODE_MAPPING` or
+`SLAM_MODE_LOCALIZATION`; the server learns it from `ISlamOutput::updateMode`,
+which the pipeline calls once at construction in every mode) and the
+estimator: `strategy` (`SLAM_STRATEGY_ODOMETRY` or
 `SLAM_STRATEGY_POSE_GRAPH`) and, for the pose graph, `graph_version` (increases
 with every result of the back end), `keyframes` and `loop_closures` (accepted
 loop edges); all 0 for odometry. The viewer picks `StreamKeyframes` instead of
 `StreamMap` when the strategy is `POSE_GRAPH`, and shows the two counts below
 the LEDs.
+
+## Control requests (`SetPose`, `SetMode`) and the localization status
+
+`SlamService` (`grpc/slam.proto`) has these RPCs: `GetMap` and `GetMapIncrements`
+(deprecated), `StreamMap`, `StreamKeyframes`, `GetTransformedScan`,
+`GetCorrespondences`, `GetPose` (a stream), `Start`, `Stop`, `Reset`,
+`GetStatus`, and the two below.
+
+- **`SetPose(x, y, [z], heading, position_sigma_m, heading_sigma_rad)`**
+  (localization): a new initialization at that hint, from any state; the way out
+  of `Lost` and `WaitingForPose`. It is the config's `initial_pose` format; without
+  `z` the pose's current z is used (taken when the request is applied). Hold the
+  sensor still for the window.
+- **`SetMode(mode)`**: the runtime switch between mapping and localization
+  (`SlamPipeline::setMode()`); asking for the current mode is a no-op that
+  returns OK.
+
+Both return at once with a `request_id`. The ids come from one counter, from 1
+(0 is the start hints: the config's or the command line's), and increase across
+the two RPCs. The SLAM thread applies the request between two scans, also while
+processing is stopped, and does not stop (unlike `Reset`). `SlamRunner` keeps one
+pending slot per kind: the latest request wins, and a replaced one ends as
+`SUPERSEDED` and never runs. When both are pending the mode is applied first, then
+the pose, so a `SetPose` queued with a switch to mapping is refused.
+
+Errors of the call itself: `UNAVAILABLE` (no control attached yet: the server
+starts before the SLAM loop does), `INVALID_ARGUMENT` (a non-finite value, a
+negative sigma, an unknown mode), `FAILED_PRECONDITION` (`SetMode` when `imu` or
+`lidar` is off in the config, `SetPose` when the server's current mode is not
+localization), checked in that order. What depends on the state the SLAM thread
+finds when it applies the request is not an error of the call: it ends in the
+status under the request id as `APPLIED`, `NO_OP`, `REFUSED` (with the reason: the
+map is still seeding, nothing published yet, not `Tracking` when leaving
+localization, a `SetPose` after a switch to mapping) or `SUPERSEDED`. `Start`,
+`Stop` and `Reset` still return OK silently when no control is attached.
+
+`GetStatus` carries the localization status (`SlamStatus.localization`, absent
+from a server that has not published one, an old server; its state is then
+`UNKNOWN`; a localization start and a mapping start both publish it at once, with
+the mode `mapping` and the state `UNKNOWN` in a mapping start, so the viewer's mode
+controls show from the start), which the
+pipeline publishes through `ISlamOutput::updateLocalizationStatus()` once per
+scan in localization and at every change: the `state`; `last_request` and the
+last 8 `recent_requests` with their results; the `episode_request_id`, the id of
+the `SetPose` whose hint the current initialization came from (0 for the start
+hints), so a client matches "accepted" or "`HIGH_RMS`" to its request; the last
+alignment (reason, matched fraction, RMS, uniqueness, the two information
+values) and the last tracking fit; the frozen map's points and voxels; and the
+counters (windows aligned since the hint, scans in `Lost`, `Lost` runs, the
+longest). `Pose3D` carries `localization_state` and `mode`, stamped from the last
+status (`UNKNOWN` and mapping outside localization); a pose goes out per IMU
+sample and the state changes per scan, so the stamp can lag by one scan.
+
+**Clients (`client/`).** `client/tools/set_pose.py` and
+`client/tools/set_mode.py` send the two requests and poll `GetStatus` until the
+status shows the outcome of their id (accepted or rejected with the alignment
+reason, applied, no-op, refused with the reason, superseded, or a timeout; exit
+status 0, 1, 2); the viewer has a mode control, a mode and state row and a
+set-pose tool (click the position, set the heading, the scan drawn at the
+candidate pose, Send). Usage in `client/README.md`, "Localization controls".
+
+`SlamRunnerOptions::before_scan` is a seam for deterministic tests (null in the
+program): it is called on the loop thread right before the pending requests are
+applied for the scan about to be processed, so a request made there is applied
+exactly where `bench_slam --switch N=mode` applies it, and a live run equals the
+synchronous replay bit for bit (`SlamLocalizationSwitch`).
 
 ## Map stream (`StreamMap`)
 

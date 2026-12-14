@@ -25,6 +25,17 @@ std::optional<std::string> tumExportRefusal(const SlamConfiguration &config);
 /// field and a line in tumHeaderLines() when a convention changes.
 struct TumExportInfo {
   SlamStrategy strategy = SlamStrategy::Odometry;
+  SlamMode mode = SlamMode::Mapping; ///< the start mode
+  std::string localization_map;      ///< the frozen map's path (Localization)
+  /// FNV-1a 64 of the map file's bytes, lower-case hex, 16 digits; empty when
+  /// not known. Not cryptographic: it tells which file a trajectory was made
+  /// against.
+  std::string localization_map_hash;
+  /// The stretches of the run in each mode, in order (the first is the start
+  /// mode) with the stamp of each one's first scan. Written as a `# modes =`
+  /// line only when there is more than one, so a run without a switch has the
+  /// header it always had.
+  std::vector<ModeSegment> mode_segments;
   unsigned int points_per_second = 0;
   std::string config_path; ///< empty: not known
   bool deskew = false;

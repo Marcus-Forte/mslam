@@ -10,6 +10,7 @@
 #include <grpcpp/grpcpp.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <spdlog/logger.h>
 #include <string>
@@ -47,6 +48,11 @@ public:
   /// Keeps the pointer: O(1) on the SLAM thread whatever the cloud's size.
   void updateMapIncrement(std::shared_ptr<const PointCloud> increment) override;
   void updateGraphStatus(const GraphStatus &status) override;
+  /// Thread-safe: GetStatus reports it. Not reset by reset().
+  void updateMode(SlamMode mode) override;
+  /// Thread-safe: GetStatus reports it, and the poses are stamped with its
+  /// state. Not reset by reset() (the pipeline publishes a fresh one).
+  void updateLocalizationStatus(const LocalizationStatus &status) override;
   void updateTransformedScan(PointCloud scan) override;
   /// Full reset: drops the map (see clearMap()) and the keyframes, and starts
   /// a new keyframe epoch (open StreamKeyframes streams announce it).
@@ -54,6 +60,10 @@ public:
   /// Drops the accumulated map history and the latest increment, and starts a
   /// new map epoch (open StreamMap streams announce it). The keyframes stay.
   void clearMap() override;
+  /// A new keyframe epoch (open StreamKeyframes streams announce it): drops
+  /// the keyframes and the pose table, and keeps the point map and the map
+  /// epoch (open StreamMap streams see no change).
+  void resetKeyframes() override;
   /// O(1): the pointer is kept in the keyframe list.
   void addKeyframe(std::uint64_t id, const Eigen::Affine3d &pose,
                    std::shared_ptr<const PointCloud> cloud) override;
@@ -64,7 +74,17 @@ public:
 
   void updateCorrespondences(const PointCloud &correspondences);
 
+  /// The accumulated map: every published increment since the last reset,
+  /// concatenated in order (what GetMap serves, without the gRPC message
+  /// limit). Callable from any thread; the SLAM thread is never held for long
+  /// (the pointer list is copied in bounded slices, as GetMap does).
+  PointCloud accumulatedMap() const;
+
 private:
+  /// Pointers to the map history of one epoch, copied in bounded slices of the
+  /// map_increment_mutex_ hold time; starts over if a reset intervenes.
+  std::vector<std::shared_ptr<const PointCloud>> copyMapHistory() const;
+
   grpc::Status GetMap(grpc::ServerContext *, const sensors::Empty *,
                       sensors::PointCloud3 *response) override;
 
@@ -105,6 +125,15 @@ private:
   grpc::Status GetStatus(grpc::ServerContext *, const sensors::Empty *,
                          sensors::SlamStatus *response) override;
 
+  /// The checks of the call are listed at the rpc in slam.proto: UNAVAILABLE
+  /// (no control), INVALID_ARGUMENT, FAILED_PRECONDITION, in that order; the
+  /// request is queued only when all pass.
+  grpc::Status SetPose(grpc::ServerContext *, const sensors::SetPoseRequest *,
+                       sensors::SetPoseReply *response) override;
+
+  grpc::Status SetMode(grpc::ServerContext *, const sensors::SetModeRequest *,
+                       sensors::SetModeReply *response) override;
+
   std::shared_ptr<spdlog::logger> logger_;
   std::string address_;
   std::unique_ptr<grpc::Server> server_;
@@ -133,6 +162,13 @@ private:
 
   mutable std::mutex graph_status_mutex_;
   GraphStatus graph_status_;
+  std::atomic<SlamMode> mode_{SlamMode::Mapping};
+  // The last localization status; the state the poses are stamped with is
+  // kept apart in an atomic so that GetPose never takes the status lock.
+  mutable std::mutex localization_mutex_;
+  std::optional<LocalizationStatus> localization_status_;
+  std::atomic<sensors::LocalizationState> pose_state_{
+      sensors::LOCALIZATION_STATE_UNKNOWN};
 
   mutable std::mutex map_increment_mutex_;
   mutable std::mutex transformed_scan_mutex_;

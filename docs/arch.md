@@ -26,6 +26,11 @@ At a high level:
 - `SlamServer` implements `ISlamOutput` (the pipeline publishes pose, scan and
   map increment to it) and forwards the `Start` / `Stop` / `Reset` RPCs to an
   `ISlamControl`. Neither the pipeline nor the runner depend on the server.
+- In localization (`slam.mode`, readme "Localization") the pipeline also owns a
+  `Localizer`: a state machine with no I/O that holds a `LocalizationMap` (the
+  loaded map, frozen) and an `IInitialAligner`, and decides when the estimator may
+  run. Mapping with either strategy never creates it; see "Localization" and
+  "Switching modes" below.
 - `VoxelHashMap` is the concrete `IMap` implementation and is selected by
   configuration. Its points live in one contiguous pool, one fixed-size chunk
   per voxel, behind a `tsl::robin_map`.
@@ -73,6 +78,9 @@ class Slam {
 	+Update(scan)
 	+getPose() Pose3D
 	+getTransform() Affine3d
+	+resetTo(T, stampNs)
+	+changeFrame(T_new_old)
+	+setMap(map)
 	+map() shared_ptr~IMap~
 	-registration_ unique_ptr~IRegistration~
 	-imu_registration_ unique_ptr~ImuRegistration~
@@ -86,9 +94,34 @@ class SlamPipeline {
 	+processImu(imu)
 	+processScan(scan, imuSamples)
 	+reset()
+	+setMode(mode) ModeChange
+	+setPose(hint, hasZ, id) RequestOutcome
 	+timings() StageTimings
 	-preprocessor_ Preprocessor
 	-sync_ ImuScanSynchronizer
+	-localizer_ unique_ptr~Localizer~
+}
+
+class Localizer {
+	+wantsScan() bool
+	+onScan(imu, cloud, endNs) LocalizerDecision
+	+onTracked(fit, estimate, endNs) TrackTransition
+	+setPose(hint)
+	+reset()
+	+output() LocalizerOutput
+}
+
+class IInitialAligner {
+	<<interface>>
+	+align(fine, coarse, window, force, hint) InitialAlignment
+}
+class InitialAligner
+
+class LocalizationMap {
+	+forStartup(clouds, params)$
+	+forSwitch(clouds, params)$
+	+registrationMap() shared_ptr~IMap~
+	+releaseForMapping() shared_ptr~VoxelHashMap~
 }
 
 class ImuScanSynchronizer {
@@ -104,6 +137,8 @@ class SlamRunner {
 	+startProcessing()
 	+stopProcessing()
 	+requestReset()
+	+requestSetPose(hint, hasZ) id
+	+requestSetMode(mode) id
 }
 
 class ISlamOutput {
@@ -119,6 +154,9 @@ class ISlamControl {
 	+startProcessing()
 	+stopProcessing()
 	+requestReset()
+	+requestSetPose(hint, hasZ) id
+	+requestSetMode(mode) id
+	+modeSwitchUnavailable() optional~string~
 }
 
 class IRegistration {
@@ -159,6 +197,7 @@ class SlamServer {
 
 ISlam <|.. Slam
 IMap <|.. VoxelHashMap
+IInitialAligner <|.. InitialAligner
 IRegistration <|.. PointToPlaneRegistration
 ISlamOutput <|.. SlamServer
 ISlamControl <|.. SlamRunner
@@ -167,7 +206,10 @@ SlamService_Service <|-- SlamServer
 SlamRunner --> SlamPipeline : feeds
 SlamPipeline *-- ImuScanSynchronizer
 SlamPipeline --> Slam : Predict / Update
-SlamPipeline --> IMap : inserts scans
+SlamPipeline --> IMap : inserts scans (mapping only)
+SlamPipeline o-- Localizer : localization mode only
+Localizer *-- LocalizationMap : frozen fine and coarse VoxelHashMap
+Localizer --> IInitialAligner : first alignment
 SlamPipeline --> ISlamOutput : publishes
 Slam --> IMap : registration map
 Slam --> IRegistration : scan matching
@@ -387,6 +429,18 @@ recorded for both.
   applies before the next scan (`SlamPipeline::reset`, which clears the pose,
   both maps and the server's accumulated map history). Nothing clears the map
   or state from another thread.
+- `SetPose` and `SetMode` (`requestSetPose`, `requestSetMode`) return a request
+  id at once and are applied by the loop between two scans, also while stopped,
+  without stopping. The runner holds one pending slot per kind under a mutex
+  (never held while the pipeline runs): the latest request wins, the replaced
+  id is reported to the pipeline as superseded, and when both are pending the
+  mode is applied first. The pipeline (`applyModeRequest`, `setPose`,
+  `noteSuperseded`) records each outcome and publishes it with the localization
+  status (`ISlamOutput::updateLocalizationStatus`, SLAM thread only), which the
+  server stores for `GetStatus` and for the state stamped on each pose. The
+  handlers answer the argument and configuration errors themselves
+  (`UNAVAILABLE`, `INVALID_ARGUMENT`, `FAILED_PRECONDITION`); what depends on the
+  state at the time of applying comes back through the status under the id.
 - The server's stream and `GetMap` handlers only read data published through
   `ISlamOutput`, under the server's own mutexes. Published clouds are
   `shared_ptr<const PointCloud>`; the latest map increment and the newest
@@ -405,7 +459,8 @@ owns a `PoseGraphBackend` (`include/mslam/slam/posegraph/`) only in this mode;
 with `odometry` nothing of it exists or runs, and the results are bit for bit
 those of the odometry alone.
 
-**Frames.** `Slam`, the registrations and the registration map stay in the
+**Frames.** (The three frames and what each mode uses are in "Localization",
+"Frames".) `Slam`, the registrations and the registration map stay in the
 **odom** frame, the frame of the drifting odometry. The back end only reads
 their output and never feeds anything back. Its result is `T_map_odom =
 pose_kf * pose_kf_odom^-1` of the newest keyframe: the correction of the odom
@@ -551,6 +606,211 @@ T_odom_scan` (the correction of the keyframe applied to the scan, the model of
 the published map; a keyframe not in the result yet gets `T_map_odom`), and
 `TumTrajectory.hh` writes and reads the TUM file. Nothing in the estimator reads
 the records, so no pose changes. Readme, "Trajectory export (TUM)".
+
+## Localization
+
+`slam.mode` localization (user guide: readme, "Localization"; design history:
+docs/localization_history.md) runs the same `SlamPipeline` with a
+`LocalizationStart` (the loaded `LocalizationMap`, its path and file hash, the
+hints, an optional aligner) and a `Localizer` (the state machine, no I/O). The
+loader (`loadLocalizationMap()`, library `slam_loader`, shared by `mslam`,
+`bench_slam` and the tests) reads the PLY, logs the provenance and floor-normal
+warnings and builds the map; the core never reads a file. The strategy key is
+ignored while localizing; there is no back end, no keyframe stream and no
+`StreamMap` re-send. The map is published once, at construction, as the chunks of
+`LocalizationMap::chunks()` in order, after `updateMode(Localization)`.
+
+### Frames
+
+Three frames occur.
+- **Sensor (body) frame**: the LiDAR's. The IMU frame is the same (no extrinsic, no
+  lever arm), and every pose the program publishes or writes is the sensor's pose
+  in one of the two frames below.
+- **Odom frame**: the frame of the estimator while mapping. `Slam::ResetPose()` puts
+  it at the identity, the first IMU sample's gravity alignment sets roll and pitch
+  (z up), and the seed scans go into the map in the raw sensor frame at the
+  identity. It is the sensor's pose at the start of the session and it drifts.
+- **Map frame**: the frame of everything published and recorded: the pose, the
+  transformed scan, the map, the keyframes and the TUM rows. `T_map_odom` is the
+  correction of the odom frame into it (`SlamPipeline::T_map_odom_`; `corrected_`
+  is false while it is the identity, so `outputPose()` is then `Slam`'s own).
+
+| Mode, strategy | `Slam` state and registration map | `T_map_odom` | Published pose, scan, map; TUM rows |
+| --- | --- | --- | --- |
+| mapping, `odometry` | odom | none (never applied) | odom, which is the map frame |
+| mapping, `pose_graph` | odom (the back end only reads it) | the newest keyframe's `pose_kf * pose_kf_odom^-1`, the identity until the first optimization; applied on the output side only | map |
+| localization | the loaded map's frame: the estimator registers in the frozen map | none | map |
+
+What moves between frames:
+- **Accepted alignment, `Slam::resetTo(T, stamp)`.** `T` is a pose in the map frame,
+  already fixed by the loaded map, so this places the estimator in the frame
+  instead of changing it: zero velocity, the state's own biases kept, the
+  preintegrator reset with them, `previous_state_` set to the state, the gravity
+  alignment marked done, and the IMU clock put at `stamp` (the accepting scan's end,
+  so the next prediction integrates exactly the interval since). `SetPose` does not
+  touch the estimator: the `Localizer` goes back to Initializing with the new
+  hint, and the estimator is reset at the next acceptance (`Reset` calls
+  `ResetPose()`).
+- **Switch to localization, `Slam::changeFrame(T_map_odom)`.** Only when the pose
+  graph has corrected the frame (`corrected_`): the state and `previous_state_` (pose
+  and velocity) are re-expressed in the map frame. Biases, the preintegrator and the
+  IMU clock are body-frame and stay. With `odometry` the odom frame already is the
+  map frame and nothing is called. `T_map_odom_` becomes the identity, `Slam::setMap`
+  points the estimator at the frozen map, and the back end is released. The
+  transform must be z up (a tilt above 1 deg is logged as a warning and applied).
+  The records so far are resolved to map-frame rows (`resolveTrajectory`) and fixed.
+- **Switch to mapping.** `T_map_odom_` is the identity: the map frame is the new odom
+  frame, and the frozen map, unfrozen, is the registration map in it. With the pose
+  graph a fresh back end opens its first keyframe at the current pose (its gauge), so
+  its `T_map_odom` is the identity until its first optimization. A switch never
+  seeds again.
+- **TUM rows** are map-frame poses in every mode, written as `(poses[k] *
+  poses_odom[k]^-1) * T_odom_scan` in mapping and as the estimator's own pose in
+  localization (keyframe -1).
+
+### The frozen map is never written
+
+Localization is only meaningful if the map stays the trusted one for the whole run,
+so this is enforced in the types and not left as a convention.
+- `VoxelHashMap::freeze()`: while frozen, `addScan`, `prune`, `clear` and
+  `setNumAdjacentVoxelSearch` throw `std::logic_error` naming the method, also for a
+  call that would change nothing. The readers keep working and stay safe for
+  concurrent use (`IMap`'s contract). `LocalizationMap` freezes its fine map and its
+  coarse map at the end of the build, and `registrationMap()` returns the frozen
+  object as the `IMap` that `Slam` registers against; the pipeline refuses a `Slam`
+  built on any other map object, so a stray write through the estimator throws too.
+- `IMap::contentVersion()`: `VoxelHashMap` takes a value from one process-wide
+  counter at construction and whenever a search could answer differently: an
+  `addScan` that inserted, a `prune` that erased, a `clear` of a non-empty map, a
+  changed search radius. `freeze()`, `unfreeze()` and the lazy rebuild of the point
+  copy keep it. While localizing it is constant, from load to the end of the run.
+  An `IMap` that does not keep one returns `nullopt` ("unknown").
+- What depends on it: the normal cache. `IcpWorkspace::begin` calls
+  `NormalEstimator::begin(map, max_entries)`, which keeps the cache when the map
+  pointer and the version are equal and not `nullopt` (a pointer alone is not
+  enough: a new map can sit at the address of a destroyed one) and drops it
+  otherwise, or above 2^18 entries. A normal is a pure function of the map's
+  content, the search radius, k and the query point, so keeping it is bitwise
+  neutral. Localization keeps it for the whole run (1118 of 1119 `begin`s on
+  `living_room_garden`, 9.4 MB held); mapping almost never does, because every
+  insertion changes the version.
+- `LocalizationMap::releaseForMapping()` is the only way back to a writable map: it
+  unfreezes the `VoxelHashMap` and returns it with its content and version
+  unchanged, and the `LocalizationMap` is empty afterwards (`map()` and a second
+  release throw). The pipeline then writes through the ordinary mapping path.
+- Tests that enforce it: `VoxelHashMapFreeze.*` (every writer throws and names
+  itself, reads keep working, `unfreeze()` restores writes),
+  `LocalizationMap.TheMapIsFrozenAndKeepsItsVersion` and
+  `LocalizationMapCoarse.IsFrozenAndKeepsItsVersion`, `NormalEstimator.Begin*`
+  (kept for the same map and version; dropped after an insert, a prune that erases,
+  a radius change, another map with equal content, a map without a version, a new
+  map at the same address, above the cap),
+  `SlamLocalization.TheMapIsNeverWrittenAndNothingIsRepublished` and
+  `SlamLocalizationSwitch.TheFrozenMapIsNotWrittenWhileLocalizing` (the version at
+  the end equals the one at the start, one chunk publication and nothing after).
+
+### Dispatch and per-scan sequence
+
+`processSyncedScan` and `reset` start with `if (localizer_)` and call
+`processLocalizedScan` and `resetLocalization`; the mapping and pose-graph code below
+them is unchanged. `processImu` and `processScan` are low-level entry points that
+bypass the synchronizer and cannot say when the estimator may be predicted, so in
+localization they throw `std::logic_error`; scans come in through
+`processSyncedScan` (the live loop and `bench_slam` do).
+
+The synchronizer's window is always taken. Initializing: `Slam` is not touched (no
+`Predict`); the scan is preprocessed as `processScan` does (rotation-only deskew,
+since no scan was registered since the reset) and given to `Localizer::onScan` with
+the window's samples; on `Accepted` the estimator is reset (`Slam::resetTo`) at the
+accepted pose and the end stamp of the accepting scan. The acceptance is
+provisional: the next scan's samples must still be still (`Confirmed`), and only
+then are the rows of the window's scans written (at the accepted pose; a discarded
+acceptance writes nothing). Tracking and Lost: the samples and the split sample are
+predicted (the pose is published per sample), the scan is preprocessed (translation
+deskew when the previous scan used the IMU path), `Slam::Update` registers it, and
+`Localizer::onTracked` gets the fit and the estimate; the row of a scan that ended
+Tracking or Lost is the map pose, keyframe -1, not a seed. WaitingForPose: the scan
+is ignored, nothing is predicted. In every state exactly one transformed scan is
+published per scan, at the pose of the table in the readme ("States": the prior while
+Initializing, the estimate while Tracking or Lost, the frozen last good pose or the
+prior while waiting), and outside Tracking and Lost the pose is published once per
+scan from `Localizer::output()`.
+
+**Reset.** `reset()` clears the synchronizer, the estimator (pose, velocity and
+biases), the `Localizer` (back to Initializing with the start hints) and the
+records. The map is not cleared and the output is not told to `reset()`, so the
+server's map epoch does not change and a viewer does not reload; the output gets the
+new pose.
+
+**Deadline (MSLAM-REQ-005).** The requirement is about the per-scan time in
+steady state. In Initializing the synchronous alignment of the window (about 30 ms
+for a hint inside the window, 0.8 to 0.9 s for a full sweep at 1 thread, dev
+container; `bench_slam`'s `alignment time`) runs inside one scan's processing, so
+live a scan can overrun the sampling interval and the next one be dropped by the
+input queue; this is accepted: the requirement is read for the Tracking state
+only, and the states Initializing, WaitingForPose and the Lost timeout are exempt.
+The synchronous build of the frozen map at a switch to localization (below) is
+exempt too: it runs between two scans, once per switch, and is timed and logged.
+The Lost policy (`lost_*`, `recover_*`) is untuned (readme, "Mode"); the one
+measured Lost case ends in WaitingForPose and needs a `SetPose`.
+
+## Switching modes
+
+`SlamPipeline::setMode(SlamMode)` switches a running pipeline between mapping
+and localization (docs/localization_history.md, "Switching modes at runtime";
+the frames it moves between are in "Localization", "Frames"). It is called by
+the thread that owns the pipeline, between two scans, and is applied at once;
+it returns a `ModeChange` (switched, no-op when already in the mode, or
+refused with a reason, in which case nothing changed). It is refused with the
+IMU or the LiDAR off, to localization while the first `kInitScans` scans seed
+the map or when nothing was published, and to mapping unless the `Localizer`
+is in `Tracking` with its acceptance confirmed (Initializing, Lost and
+WaitingForPose have no trustworthy pose to map from). `updateMode()` is called
+at each switch; `modeSegments()` lists the stretches in order, each with the
+registration time of its first scan, and the TUM header says them in a
+`# modes =` line (written only when there is more than one, so an unswitched
+file is unchanged). Every row is a map-frame pose in all of them.
+
+**Mapping to localization.** With the pose graph the back end is sealed and
+drained first, as `finish()` does, and its final result is applied (the map is
+re-sent only if the drain moved it; the final optimization can move
+`T_map_odom` by a few millimetres, which is the one pose step a switch can
+make, and `bench_slam` prints it). Every record is then resolved with
+`resolveTrajectory` and stored fixed (keyframe -1, the map pose), the
+estimator is moved into the map frame (`Slam::changeFrame(T_map_odom)`) and the
+back end is released. The frozen map is `LocalizationMap::forSwitch` over the
+clouds the session published: the final result's keyframe clouds (pose graph)
+or every increment published since the start (odometry: the pipeline keeps
+them as shared pointers, publishing through the shared overload, which stores
+the same pointer), plus the background, i.e. whatever was loaded or frozen
+before (the PLY chunks of a localization start, or the map of an earlier
+localization segment). It is built synchronously, timed and logged;
+`Slam::setMap` points the estimator at it and the `Localizer` starts directly in
+`Tracking` at the current map-frame pose (no window, no confirmation). Nothing
+is re-published and the map epoch stays.
+
+**Localization to mapping.** `LocalizationMap::releaseForMapping()` unfreezes
+the same `VoxelHashMap` that `Slam` already registers against, so pruning
+resumes and the frame stays: the map frame is the new odom frame
+(`T_map_odom` identity). Every cloud published so far becomes the background
+list. Odometry goes on publishing increments. With the pose graph a fresh back
+end opens its first keyframe at the current pose (its gauge; no seed scans), and
+the keyframe stream starts a new sequence next to the point map:
+`ISlamOutput::resetKeyframes()` (`SlamServer` bumps `keyframe_epoch_` and
+clears the keyframes and the pose table, but not the points and not
+`map_epoch_`), then the background goes out as fixed keyframes 0..m-1 (one per
+background cloud, identity pose), then the back end's keyframes with their ids
+offset by m, and a pose table is m identities followed by the back end's poses.
+Only the output side is offset: the back end's ids, records and
+`resolveTrajectory` are not. `GraphStatus.keyframes` counts the back end's
+keyframes. No loop closes against the background, and a re-send publishes the
+background clouds first, then the back end's. A switch never seeds again.
+
+Small odometry increments are merged into clouds of at most 65536 points when
+they become the background, in order, so the frozen map is built the same and
+the stream does not carry hundreds of one-scan keyframes. `reset()` in mapping
+clears everything (the background, the segments and the offset included); in
+localization it keeps the frozen map, as for a localization start.
 
 ## Notes
 

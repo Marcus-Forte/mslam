@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -219,6 +220,104 @@ TEST(PointCloudIOPbscan, AMissingFileThrows) {
                std::runtime_error);
 }
 
+// Scan `id` with the points (1,0,0), (0,0,0) (a miss), (0.5,0,0), (0,3,4) and
+// (0,0,0) again, so that a minimum distance of 1 keeps only (0,3,4).
+msensor::Scan3DI makeScanWithMisses(std::uint32_t id) {
+  msensor::Scan3DI scan;
+  scan.header = msensor::Header{1'000ULL * id, id};
+  scan.points = {{1.0F, 0.0F, 0.0F, 10.0F},
+                 {0.0F, 0.0F, 0.0F, 0.0F},
+                 {0.5F, 0.0F, 0.0F, 11.0F},
+                 {0.0F, 3.0F, 4.0F, 12.0F},
+                 {0.0F, 0.0F, 0.0F, 0.0F}};
+  return scan;
+}
+
+TEST(PointCloudIOPbscanFirstScans, ReadsOnlyTheFirstScansInOrder) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScan(1, 3), makeScan(2, 2), makeScan(3, 4)}, true);
+  const auto cloud = mslam::readPbscanFirstScans(path, 2, -1.0F);
+  std::filesystem::remove(path);
+
+  // Scan 1 point 0 is (1, 0, 1) and scan 2 point 0 is (2, 0, 2): none is a
+  // miss.
+  ASSERT_EQ(cloud.size(), 5U);
+  EXPECT_EQ(cloud[0].x, 1.0F);
+  EXPECT_EQ(cloud[2].x, 1.0F);
+  EXPECT_EQ(cloud[3].x, 2.0F);
+  EXPECT_EQ(cloud[4].x, 2.0F);
+}
+
+TEST(PointCloudIOPbscanFirstScans, StopsReadingAfterTheLastWantedScan) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScan(1, 3), makeScan(2, 2), makeScan(3, 4)}, false);
+  // Cut the file inside scan 3: reading all of it fails (the player rejects
+  // the truncated entry), while the first two scans never reach it.
+  std::filesystem::resize_file(path, std::filesystem::file_size(path) - 5);
+  EXPECT_THROW(mslam::readPbscanPointCloud(path), std::runtime_error);
+  const auto cloud = mslam::readPbscanFirstScans(path, 2, -1.0F);
+  EXPECT_EQ(cloud.size(), 5U);
+  EXPECT_THROW(mslam::readPbscanFirstScans(path, 3, -1.0F), std::runtime_error);
+  std::filesystem::remove(path);
+}
+
+TEST(PointCloudIOPbscanFirstScans, DropsTheMissesButKeepsNearPointsByDefault) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScanWithMisses(1), makeScanWithMisses(2)}, true);
+  const auto all = mslam::readPbscanFirstScans(path, 2, -1.0F);
+  const auto zero = mslam::readPbscanFirstScans(path, 2, 0.0F);
+  std::filesystem::remove(path);
+
+  ASSERT_EQ(all.size(), 6U);
+  EXPECT_EQ(zero.size(), 6U);
+  EXPECT_EQ(all[0].intensity, 10.0F);
+  EXPECT_EQ(all[1].intensity, 11.0F);
+  EXPECT_EQ(all[2].intensity, 12.0F);
+  EXPECT_EQ(all[3].intensity, 10.0F);
+}
+
+TEST(PointCloudIOPbscanFirstScans,
+     MinDistanceDropsClosePointsAndKeepsTheBoundary) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScanWithMisses(1)}, false);
+  const auto at_one = mslam::readPbscanFirstScans(path, 1, 1.0F);
+  const auto at_five = mslam::readPbscanFirstScans(path, 1, 5.0F);
+  const auto beyond = mslam::readPbscanFirstScans(path, 1, 5.5F);
+  std::filesystem::remove(path);
+
+  // (1,0,0) is exactly at the boundary and stays: the test is >=.
+  ASSERT_EQ(at_one.size(), 2U);
+  EXPECT_EQ(at_one[0].intensity, 10.0F);
+  EXPECT_EQ(at_one[1].intensity, 12.0F);
+  ASSERT_EQ(at_five.size(), 1U);
+  EXPECT_EQ(at_five[0].intensity, 12.0F);
+  EXPECT_TRUE(beyond.empty());
+}
+
+TEST(PointCloudIOPbscanFirstScans, MoreScansThanTheFileHasReadsItAll) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScan(1, 3), makeScan(2, 2)}, true);
+  const auto cloud = mslam::readPbscanFirstScans(path, 100, -1.0F);
+  std::filesystem::remove(path);
+  EXPECT_EQ(cloud.size(), 5U);
+}
+
+TEST(PointCloudIOPbscanFirstScans, ZeroScansAndMissingFiles) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScan(1, 3)}, false);
+  EXPECT_TRUE(mslam::readPbscanFirstScans(path, 0, -1.0F).empty());
+  std::filesystem::remove(path);
+  EXPECT_THROW(mslam::readPbscanFirstScans(path, 1, -1.0F), std::runtime_error);
+}
+
+TEST(PointCloudIOPbscanFirstScans, AnEmptyScanCountsAsAScan) {
+  const auto path = makeTemporaryPath(".pbscan");
+  record(path, {makeScan(1, 0), makeScan(2, 2), makeScan(3, 2)}, false);
+  const auto cloud = mslam::readPbscanFirstScans(path, 2, -1.0F);
+  std::filesystem::remove(path);
+  EXPECT_EQ(cloud.size(), 2U);
+}
+
 TEST(PointCloudIOPbscan, ReadPointCloudDispatchesOnTheExtension) {
   const auto ply = makeTemporaryPath(".ply");
   const auto pbscan = makeTemporaryPath(".pbscan");
@@ -237,6 +336,117 @@ TEST(PointCloudIOPbscan, ReadPointCloudRejectsOtherExtensions) {
   EXPECT_THROW(mslam::readPointCloud(path), std::runtime_error);
   EXPECT_THROW(mslam::readPointCloud("no_extension"), std::runtime_error);
   std::filesystem::remove(path);
+}
+
+TEST(PointCloudIOComments, BothWritersPutTheCommentsInTheHeaderAndReadBack) {
+  const std::vector<std::string> comments = {"mslam strategy = pose_graph",
+                                             "free text with  two  spaces", "",
+                                             "element vertex 99"};
+  const auto cloud = makeCloud(6, 0.5F);
+
+  const auto whole = makeTemporaryPlyPath();
+  const auto whole_size = mslam::writePlyPointCloud(whole, cloud, comments);
+  const auto streamed = makeTemporaryPlyPath();
+  {
+    mslam::PlyPointCloudWriter writer(streamed, comments);
+    writer.write(std::span<const mslam::Point>(cloud).first(2));
+    writer.write(std::span<const mslam::Point>(cloud).subspan(2));
+    // The padded count field: 9 more bytes than the exact one.
+    EXPECT_EQ(writer.finish(),
+              whole_size + mslam::PlyPointCloudWriter::kCountWidth - 1);
+  }
+
+  // The streamed file has its count padded to a fixed width; the vertex data
+  // and the comments are what must agree.
+  const std::string header_start = "ply\nformat binary_little_endian 1.0\n"
+                                   "comment mslam strategy = pose_graph\n"
+                                   "comment free text with  two  spaces\n"
+                                   "comment \n"
+                                   "comment element vertex 99\n"
+                                   "element vertex ";
+  const std::string whole_bytes = readFile(whole);
+  const std::string streamed_bytes = readFile(streamed);
+  EXPECT_EQ(whole_bytes.compare(0, header_start.size(), header_start), 0);
+  EXPECT_EQ(streamed_bytes.compare(0, header_start.size(), header_start), 0);
+  EXPECT_EQ(whole_bytes.size(), whole_size);
+  // The count "6" is padded to the writer's fixed field width.
+  EXPECT_EQ(streamed_bytes.size(),
+            whole_size + mslam::PlyPointCloudWriter::kCountWidth - 1);
+  for (const auto &path : {whole, streamed}) {
+    const auto file = mslam::readPlyPointCloudWithComments(path);
+    EXPECT_EQ(file.comments, comments) << path;
+    ASSERT_EQ(file.cloud.size(), cloud.size()) << path;
+    EXPECT_EQ(std::memcmp(file.cloud.data(), cloud.data(), 16 * cloud.size()),
+              0)
+        << path;
+    // The reader that ignores comments is unchanged.
+    EXPECT_EQ(mslam::readPlyPointCloud(path).size(), cloud.size());
+  }
+  std::filesystem::remove(whole);
+  std::filesystem::remove(streamed);
+}
+
+TEST(PointCloudIOComments, PlyFileSizeCountsTheCommentBytes) {
+  const std::vector<std::string> comments = {"mslam a = 1", "second"};
+  const auto path = makeTemporaryPlyPath();
+  const auto written =
+      mslam::writePlyPointCloud(path, makeCloud(5, 1.0F), comments);
+  const auto actual = std::filesystem::file_size(path);
+  std::filesystem::remove(path);
+  EXPECT_EQ(mslam::plyFileSize(5, comments), actual);
+  EXPECT_EQ(written, actual);
+  // "comment " + text + "\n" for each line, and nothing else.
+  EXPECT_EQ(mslam::plyFileSize(5, comments),
+            mslam::plyFileSize(5) + (8 + 11 + 1) + (8 + 6 + 1));
+  // The sizes without comments are the ones from before.
+  EXPECT_EQ(mslam::plyFileSize(5),
+            (kHeader10 + "5" + kHeaderProps).size() + 80);
+}
+
+TEST(PointCloudIOComments, ACommentWithALineEndIsRefusedAndNothingIsWritten) {
+  const auto path = makeTemporaryPlyPath();
+  for (const std::string bad :
+       {std::string("a\nb"), std::string("a\rb"), std::string("\n")}) {
+    const std::vector<std::string> comments = {"fine", bad};
+    EXPECT_THROW(mslam::writePlyPointCloud(path, makeCloud(1, 0.0F), comments),
+                 std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_THROW(mslam::PlyPointCloudWriter(path, comments),
+                 std::invalid_argument);
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_THROW(mslam::plyFileSize(1, comments), std::invalid_argument);
+    std::ostringstream out;
+    EXPECT_THROW(
+        mslam::writePlyPointCloud(
+            out, std::vector<mslam::PointCloud>{makeCloud(1, 0.0F)}, comments),
+        std::invalid_argument);
+    EXPECT_TRUE(out.str().empty());
+  }
+}
+
+TEST(PointCloudIOComments, AFileWithoutCommentsReadsBackWithNone) {
+  const auto path = makeTemporaryPlyPath();
+  mslam::writePlyPointCloud(path, makeCloud(3, 1.0F));
+  const auto file = mslam::readPlyPointCloudWithComments(path);
+  std::filesystem::remove(path);
+  EXPECT_TRUE(file.comments.empty());
+  EXPECT_EQ(file.cloud.size(), 3U);
+}
+
+TEST(PointCloudIOComments, AnAsciiFileWithCommentsAndAnObjInfoLineReads) {
+  const auto path = makeTemporaryPlyPath();
+  {
+    std::ofstream output(path);
+    output << "ply\r\nformat ascii 1.0\r\ncomment made by hand\r\n"
+              "comment\r\nobj_info something\r\nelement vertex 1\r\n"
+              "property float x\r\nproperty float y\r\nproperty float z\r\n"
+              "end_header\r\n1 2 3\r\n";
+  }
+  const auto file = mslam::readPlyPointCloudWithComments(path);
+  std::filesystem::remove(path);
+  ASSERT_EQ(file.cloud.size(), 1U);
+  EXPECT_FLOAT_EQ(file.cloud[0].z, 3.0F);
+  EXPECT_EQ(file.comments, (std::vector<std::string>{"made by hand", ""}));
 }
 
 } // namespace

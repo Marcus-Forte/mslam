@@ -59,3 +59,37 @@ def make_poses(epoch: int, graph_version: int, poses: list[slam_pb2.PoseQuat]):
             poses=[slam_pb2.KeyframePoseEntry(id=index, pose=pose) for index, pose in enumerate(poses)],
         )
     )
+
+
+# --- SlamStatus with a localization part ---------------------------------------------------------------------------
+
+
+def make_outcome(request_id: int, kind: int, result: int, reason: str = "") -> slam_pb2.RequestOutcome:
+    return slam_pb2.RequestOutcome(request_id=request_id, kind=kind, result=result, reason=reason)
+
+
+def make_status(
+    state: int = slam_pb2.LOCALIZATION_STATE_INITIALIZING,
+    mode: int = slam_pb2.SLAM_MODE_LOCALIZATION,
+    episode: int = 0,
+    recent: list[slam_pb2.RequestOutcome] | None = None,
+    alignment_reason: int = slam_pb2.ALIGNMENT_REASON_NONE,
+    matched: float = 0.0,
+    rms_m: float = 0.0,
+    attempts: int = 0,
+) -> slam_pb2.SlamStatus:
+    """A status with a localization part; `recent` is oldest first and its last entry is `last_request`."""
+    recent = recent or []
+    status = slam_pb2.SlamStatus(mode=mode)
+    loc = status.localization
+    loc.state = state
+    loc.episode_request_id = episode
+    loc.alignment_reason = alignment_reason
+    loc.alignment_matched_fraction = matched
+    loc.alignment_rms_m = rms_m
+    loc.attempts = attempts
+    for outcome in recent:
+        loc.recent_requests.add().CopyFrom(outcome)
+    if recent:
+        loc.last_request.CopyFrom(recent[-1])
+    return status

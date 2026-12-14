@@ -1,0 +1,24 @@
+# Starts elsewhere in two_rooms than two_rooms_loop does, for relocalizing in a
+# map made by the loop (docs/localization_history.md, localization Step 0b and Step 8). The start is
+# 2.1 m and 75 deg from the loop's start pose ((-2.5, 0), yaw 0), with 2 s at
+# rest, then through the doorway into room B and round it, and back to room A.
+# Heading follows the direction of travel after the first waypoint.
+speed: 1.0
+lead_in: 2.0      # s stationary before moving: the localization start's still window
+lead_out: 1.0
+waypoints:
+  - {p: [-1.0, -1.5, 1.2], yaw_deg: 75}
+  - {p: [0.5, -2.0, 1.2]}
+  - {p: [2.5, -1.8, 1.2]}
+  - {p: [3.2, -0.6, 1.2]}
+  - {p: [4.0, 0.0, 1.2]}          # doorway (x = 4, y = 0, 1.2 m wide)
+  - {p: [5.5, 0.3, 1.2]}
+  - {p: [6.0, -1.0, 1.2]}
+  - {p: [8.0, -1.5, 1.2]}
+  - {p: [9.0, 0.5, 1.2]}
+  - {p: [8.4, 2.0, 1.2]}
+  - {p: [7.2, 1.7, 1.2]}
+  - {p: [5.0, 1.0, 1.2]}
+  - {p: [4.0, 0.0, 1.2]}
+  - {p: [2.0, 0.4, 1.2]}
+  - {p: [0.0, 1.0, 1.2]}

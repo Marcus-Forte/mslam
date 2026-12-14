@@ -2,8 +2,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -449,6 +451,511 @@ TEST(ValidateDeskewTranslation, ChecksTheKeysTheFlagNeeds) {
   // Off needs nothing.
   without.preprocessor.deskew_translation = false;
   EXPECT_NO_THROW(mslam::validateDeskewTranslation(without));
+}
+
+// --- slam.mode and the localization block -------------------------------
+
+TEST_F(JsonConfigTest, ModeDefaultsToMappingWhenAbsent) {
+  const auto config = load("");
+  EXPECT_EQ(config.mode, mslam::SlamMode::Mapping);
+  // The block is parsed in every mode, so a mapping start has the defaults.
+  const mslam::LocalizationParameters defaults;
+  EXPECT_TRUE(config.localization.map.empty());
+  EXPECT_EQ(config.localization.init_scans, defaults.init_scans);
+  EXPECT_EQ(config.localization.initial_position_sigma, 0.5);
+  EXPECT_EQ(config.localization.initial_heading_sigma, 0.26);
+}
+
+TEST_F(JsonConfigTest, ModeParsesBothValues) {
+  EXPECT_EQ(load(R"(, "mode": "mapping")").mode, mslam::SlamMode::Mapping);
+  // The strategy stays the mapping strategy next to the localization mode.
+  const auto config =
+      load(R"(, "mode": "localization", "strategy": "pose_graph")", "",
+           R"(, "localization": { "map": "/maps/a.ply" })");
+  EXPECT_EQ(config.mode, mslam::SlamMode::Localization);
+  EXPECT_EQ(config.strategy, mslam::SlamStrategy::PoseGraph);
+}
+
+TEST_F(JsonConfigTest, ModeRejectsAnInvalidValueAndNamesTheAllowedOnes) {
+  try {
+    load(R"(, "mode": "slam")");
+    FAIL() << "expected an error";
+  } catch (const std::runtime_error &error) {
+    const std::string message = error.what();
+    EXPECT_NE(message.find("slam"), std::string::npos) << message;
+    EXPECT_NE(message.find("mapping"), std::string::npos) << message;
+    EXPECT_NE(message.find("localization"), std::string::npos) << message;
+  }
+  EXPECT_THROW(load(R"(, "mode": 1)"), std::runtime_error);
+}
+
+TEST(SlamModeText, RoundTripsAndRejectsOtherText) {
+  for (const auto mode :
+       {mslam::SlamMode::Mapping, mslam::SlamMode::Localization}) {
+    EXPECT_EQ(mslam::parseSlamMode(mslam::toString(mode)), mode);
+  }
+  EXPECT_EQ(mslam::toString(mslam::SlamMode::Mapping), "mapping");
+  EXPECT_EQ(mslam::toString(mslam::SlamMode::Localization), "localization");
+  EXPECT_FALSE(mslam::parseSlamMode("Mapping").has_value());
+  EXPECT_FALSE(mslam::parseSlamMode("").has_value());
+  for (const auto strategy :
+       {mslam::SlamStrategy::Odometry, mslam::SlamStrategy::PoseGraph}) {
+    EXPECT_EQ(mslam::parseSlamStrategy(mslam::toString(strategy)), strategy);
+  }
+  EXPECT_FALSE(mslam::parseSlamStrategy("icp").has_value());
+}
+
+TEST_F(JsonConfigTest, LocalizationBlockParsesEveryKey) {
+  const auto config =
+      load(R"(, "mode": "localization")", "", R"(, "localization": {
+      "map": "/maps/house.ply",
+      "initial_pose": [1.5, -2.0, 0.25, 0.5],
+      "initial_position_sigma": 1.0, "initial_heading_sigma": 0.5,
+      "init_scans": 12, "init_attempts": 4, "init_min_matches": 2000,
+      "init_min_matched_fraction": 0.9, "init_max_rms": 0.025,
+      "still_max_gyro": 0.1, "still_max_accel_deviation": 0.7,
+      "still_motion_samples": 8,
+      "lost_min_matched_fraction": 0.4, "lost_max_rms": 0.1,
+      "lost_scans": 6, "recover_min_matched_fraction": 0.6,
+      "recover_max_rms": 0.04, "recover_scans": 7, "lost_timeout_s": 20.0
+    })");
+  const auto &loc = config.localization;
+  EXPECT_EQ(loc.map, "/maps/house.ply");
+  EXPECT_EQ(loc.initial_pose.x, 1.5);
+  EXPECT_EQ(loc.initial_pose.y, -2.0);
+  EXPECT_EQ(loc.initial_pose.z, 0.25);
+  EXPECT_EQ(loc.initial_pose.heading, 0.5);
+  EXPECT_EQ(loc.initial_position_sigma, 1.0);
+  EXPECT_EQ(loc.initial_heading_sigma, 0.5);
+  EXPECT_EQ(loc.init_scans, 12U);
+  EXPECT_EQ(loc.init_attempts, 4U);
+  EXPECT_EQ(loc.init_min_matches, 2000U);
+  EXPECT_EQ(loc.init_min_matched_fraction, 0.9);
+  EXPECT_EQ(loc.init_max_rms, 0.025);
+  EXPECT_EQ(loc.still_max_gyro, 0.1);
+  EXPECT_EQ(loc.still_max_accel_deviation, 0.7);
+  EXPECT_EQ(loc.still_motion_samples, 8U);
+  EXPECT_EQ(loc.lost_min_matched_fraction, 0.4);
+  EXPECT_EQ(loc.lost_max_rms, 0.1);
+  EXPECT_EQ(loc.lost_scans, 6U);
+  EXPECT_EQ(loc.recover_min_matched_fraction, 0.6);
+  EXPECT_EQ(loc.recover_max_rms, 0.04);
+  EXPECT_EQ(loc.recover_scans, 7U);
+  EXPECT_EQ(loc.lost_timeout_s, 20.0);
+}
+
+TEST_F(JsonConfigTest, LocalizationDefaultsAreThePlaceholdersOfThePlan) {
+  const mslam::LocalizationParameters d;
+  EXPECT_EQ(d.initial_pose.x, 0.0);
+  EXPECT_EQ(d.initial_pose.heading, 0.0);
+  EXPECT_EQ(d.initial_position_sigma, 0.5);
+  EXPECT_EQ(d.initial_heading_sigma, 0.26);
+  EXPECT_EQ(d.init_scans, 10U);
+  EXPECT_EQ(d.init_attempts, 3U);
+  EXPECT_EQ(d.init_min_matches, 1000U);
+  EXPECT_EQ(d.init_min_matched_fraction, 0.95);
+  EXPECT_EQ(d.init_max_rms, 0.02);
+  EXPECT_EQ(d.still_max_gyro, 0.05);
+  EXPECT_EQ(d.still_max_accel_deviation, 0.5);
+  EXPECT_EQ(d.still_motion_samples, 5U);
+  EXPECT_EQ(d.lost_min_matched_fraction, 0.5);
+  EXPECT_EQ(d.lost_max_rms, 0.08);
+  EXPECT_EQ(d.lost_scans, 5U);
+  EXPECT_EQ(d.recover_min_matched_fraction, 0.7);
+  EXPECT_EQ(d.recover_max_rms, 0.05);
+  EXPECT_EQ(d.recover_scans, 5U);
+  EXPECT_EQ(d.lost_timeout_s, 10.0);
+}
+
+TEST_F(JsonConfigTest, PartialLocalizationBlockKeepsTheOtherDefaults) {
+  const auto loc =
+      load("", "", R"(, "localization": { "init_scans": 20 })").localization;
+  EXPECT_EQ(loc.init_scans, 20U);
+  EXPECT_EQ(loc.init_attempts, 3U);
+}
+
+TEST_F(JsonConfigTest, LocalizationRejectsAnUnknownKeyAndNamesIt) {
+  try {
+    load("", "", R"(, "localization": { "initial_psoe": [0, 0, 0, 0] })");
+    FAIL() << "expected an error";
+  } catch (const std::runtime_error &error) {
+    EXPECT_NE(std::string(error.what()).find("localization.initial_psoe"),
+              std::string::npos)
+        << error.what();
+  }
+  // The old name of the stillness key is gone.
+  EXPECT_THROW(load("", "", R"(, "localization": { "still_min_samples": 5 })"),
+               std::runtime_error);
+  EXPECT_THROW(load("", "", R"(, "localization": 3)"), std::runtime_error);
+}
+
+TEST_F(JsonConfigTest, ARelativeMapResolvesAgainstTheConfigDirectory) {
+  const auto relative =
+      load("", "", R"(, "localization": { "map": "maps/house.ply" })");
+  EXPECT_EQ(std::filesystem::path(relative.localization.map),
+            dir_ / "maps" / "house.ply");
+  const auto sibling =
+      load("", "", R"(, "localization": { "map": "house.ply" })");
+  EXPECT_EQ(std::filesystem::path(sibling.localization.map),
+            dir_ / "house.ply");
+}
+
+TEST_F(JsonConfigTest, AnAbsoluteMapIsKept) {
+  const auto config =
+      load("", "", R"(, "localization": { "map": "/data/maps/house.ply" })");
+  EXPECT_EQ(config.localization.map, "/data/maps/house.ply");
+}
+
+TEST_F(JsonConfigTest, AMapThatIsNotAStringIsRejected) {
+  EXPECT_THROW(load("", "", R"(, "localization": { "map": 3 })"),
+               std::runtime_error);
+}
+
+TEST_F(JsonConfigTest, InitialPoseNeedsExactlyFourNumbers) {
+  for (const char *bad :
+       {R"("initial_pose": [])", R"("initial_pose": [1, 2, 3])",
+        R"("initial_pose": [1, 2, 3, 4, 5])", R"("initial_pose": "1,2,3,4")",
+        R"("initial_pose": [1, 2, 3, "north"])",
+        R"("initial_pose": {"x": 1})"}) {
+    try {
+      load("", "", std::string(R"(, "localization": { )") + bad + " }");
+      FAIL() << "expected an error for " << bad;
+    } catch (const std::runtime_error &error) {
+      EXPECT_NE(std::string(error.what()).find("initial_pose"),
+                std::string::npos)
+          << bad << ": " << error.what();
+    }
+  }
+}
+
+TEST_F(JsonConfigTest, LocalizationRejectsOutOfRangeValuesAndNamesTheKey) {
+  for (const char *bad :
+       {R"("initial_position_sigma": -0.1)", R"("initial_heading_sigma": -1)",
+        R"("init_scans": 0)", R"("init_attempts": 0)",
+        R"("init_min_matched_fraction": 1.5)",
+        R"("init_min_matched_fraction": -0.1)", R"("init_max_rms": 0)",
+        R"("init_max_rms": -0.01)", R"("still_max_gyro": 0)",
+        R"("still_max_accel_deviation": 0)", R"("still_motion_samples": 0)",
+        R"("lost_min_matched_fraction": 2)", R"("lost_max_rms": 0)",
+        R"("lost_scans": 0)", R"("recover_min_matched_fraction": 1.1)",
+        R"("recover_max_rms": 0)", R"("recover_scans": 0)",
+        R"("lost_timeout_s": 0)", R"("lost_timeout_s": -5)"}) {
+    const std::string key =
+        std::string(bad).substr(1, std::string(bad).find('"', 1) - 1);
+    try {
+      load("", "", std::string(R"(, "localization": { )") + bad + " }");
+      FAIL() << "expected an error for " << bad;
+    } catch (const std::runtime_error &error) {
+      EXPECT_NE(std::string(error.what()).find(key), std::string::npos)
+          << bad << ": " << error.what();
+    }
+  }
+}
+
+TEST_F(JsonConfigTest, LocalizationRejectsValuesOfTheWrongType) {
+  for (const char *bad :
+       {R"("init_scans": 2.5)", R"("init_scans": "10")", R"("init_scans": -1)",
+        R"("init_max_rms": "small")", R"("lost_timeout_s": "ten")"}) {
+    EXPECT_THROW(
+        load("", "", std::string(R"(, "localization": { )") + bad + " }"),
+        std::runtime_error)
+        << bad;
+  }
+}
+
+TEST_F(JsonConfigTest, TheRecoverGatesMustBeAtLeastAsStrictAsTheLostGates) {
+  EXPECT_THROW(load("", "", R"(, "localization": {
+      "lost_min_matched_fraction": 0.6, "recover_min_matched_fraction": 0.5 })"),
+               std::runtime_error);
+  EXPECT_THROW(load("", "", R"(, "localization": {
+      "lost_max_rms": 0.05, "recover_max_rms": 0.06 })"),
+               std::runtime_error);
+  // Equal gates are fine.
+  EXPECT_NO_THROW(load("", "", R"(, "localization": {
+      "lost_min_matched_fraction": 0.6, "recover_min_matched_fraction": 0.6,
+      "lost_max_rms": 0.05, "recover_max_rms": 0.05 })"));
+}
+
+TEST_F(JsonConfigTest, AMappingStartNeedsNoMap) {
+  EXPECT_NO_THROW(load(R"(, "mode": "mapping")"));
+  EXPECT_NO_THROW(load(""));
+}
+
+TEST_F(JsonConfigTest, ALocalizationStartNeedsAMap) {
+  try {
+    load(R"(, "mode": "localization")");
+    FAIL() << "expected an error";
+  } catch (const std::runtime_error &error) {
+    EXPECT_NE(std::string(error.what()).find("localization.map"),
+              std::string::npos)
+        << error.what();
+  }
+  EXPECT_THROW(load(R"(, "mode": "localization")", "",
+                    R"(, "localization": { "map": "" })"),
+               std::runtime_error);
+}
+
+TEST_F(JsonConfigTest, ALocalizationStartNeedsTheImuAndTheLidar) {
+  const auto write = [&](const std::string &from, const std::string &to) {
+    auto text = configText(R"(, "mode": "localization")", "",
+                           R"(, "localization": { "map": "/maps/a.ply" })");
+    const auto at = text.find(from);
+    EXPECT_NE(at, std::string::npos);
+    text.replace(at, from.size(), to);
+    const auto path = dir_ / "variant.jsonc";
+    std::ofstream(path) << text;
+    mslam::JsonConfig config(path);
+    config.load();
+  };
+  EXPECT_NO_THROW(write(R"("imu": true)", R"("imu": true)"));
+  try {
+    write(R"("imu": true)", R"("imu": false)");
+    FAIL() << "expected an error";
+  } catch (const std::runtime_error &error) {
+    EXPECT_NE(std::string(error.what()).find("imu"), std::string::npos)
+        << error.what();
+  }
+  try {
+    write(R"("lidar": true)", R"("lidar": false)");
+    FAIL() << "expected an error";
+  } catch (const std::runtime_error &error) {
+    EXPECT_NE(std::string(error.what()).find("lidar"), std::string::npos)
+        << error.what();
+  }
+}
+
+TEST(ValidateLocalization, ChecksTheValuesAlwaysAndTheStartWhenLocalizing) {
+  mslam::SlamConfiguration config;
+  EXPECT_NO_THROW(mslam::validateLocalization(config)); // mapping, defaults
+
+  auto bad = config;
+  bad.localization.initial_pose.heading = std::nan("");
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
+  bad = config;
+  bad.localization.init_max_rms = std::numeric_limits<double>::infinity();
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
+  bad = config;
+  bad.localization.lost_scans = 0;
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
+
+  auto localizing = config;
+  localizing.mode = mslam::SlamMode::Localization;
+  localizing.with_imu = true;
+  localizing.with_lidar = true;
+  EXPECT_THROW(mslam::validateLocalization(localizing), std::runtime_error);
+  localizing.localization.map = "map.ply";
+  EXPECT_NO_THROW(mslam::validateLocalization(localizing));
+  auto without = localizing;
+  without.with_imu = false;
+  EXPECT_THROW(mslam::validateLocalization(without), std::runtime_error);
+  without = localizing;
+  without.with_lidar = false;
+  EXPECT_THROW(mslam::validateLocalization(without), std::runtime_error);
+}
+
+TEST(InitialPoseText, ParsesFourFiniteNumbers) {
+  const auto pose = mslam::parseInitialPose("1.5,-2,0.25,3.14");
+  ASSERT_TRUE(pose.has_value());
+  EXPECT_EQ(pose->x, 1.5);
+  EXPECT_EQ(pose->y, -2.0);
+  EXPECT_EQ(pose->z, 0.25);
+  EXPECT_EQ(pose->heading, 3.14);
+  EXPECT_TRUE(mslam::parseInitialPose("0,0,0,0").has_value());
+  EXPECT_TRUE(mslam::parseInitialPose("1e-3,0,0,0").has_value());
+  for (const char *bad :
+       {"", "1,2,3", "1,2,3,4,5", "1,2,3,", ",1,2,3", "1,,2,3", "1,2,3,x",
+        "1,2,3,4x", "1, 2,3,4", "nan,0,0,0", "0,0,0,inf"}) {
+    EXPECT_FALSE(mslam::parseInitialPose(bad).has_value()) << bad;
+  }
+}
+
+TEST(LocalizationOverrides, MapImpliesLocalizationAndReplacesTheConfigsMap) {
+  mslam::SlamConfiguration config;
+  config.with_imu = true;
+  config.localization.map = "from_config.ply";
+  mslam::applyLocalizationOverrides(
+      config, {.map = "x/from_cli.ply",
+               .initial_pose = mslam::InitialPose{1, 2, 3, 0.5}});
+  EXPECT_EQ(config.mode, mslam::SlamMode::Localization);
+  EXPECT_EQ(config.localization.map, "x/from_cli.ply"); // as typed
+  EXPECT_EQ(config.localization.initial_pose.y, 2.0);
+  EXPECT_EQ(config.localization.initial_pose.heading, 0.5);
+}
+
+TEST(LocalizationOverrides, AreRefusedWhenTheyContradictOrAreIncomplete) {
+  mslam::SlamConfiguration config;
+  config.with_imu = true;
+
+  auto c = config;
+  EXPECT_THROW(mslam::applyLocalizationOverrides(
+                   c, {.mode = mslam::SlamMode::Mapping, .map = "m.ply"}),
+               std::runtime_error);
+  // --mode localization without a map from either side.
+  c = config;
+  EXPECT_THROW(mslam::applyLocalizationOverrides(
+                   c, {.mode = mslam::SlamMode::Localization}),
+               std::runtime_error);
+  // ... but the config's map is enough.
+  c = config;
+  c.localization.map = "m.ply";
+  EXPECT_NO_THROW(mslam::applyLocalizationOverrides(
+      c, {.mode = mslam::SlamMode::Localization}));
+  // --initial-pose needs a localization start.
+  c = config;
+  EXPECT_THROW(mslam::applyLocalizationOverrides(
+                   c, {.initial_pose = mslam::InitialPose{}}),
+               std::runtime_error);
+  // --mode mapping overrides a config that localizes (and needs no map).
+  c = config;
+  c.mode = mslam::SlamMode::Localization;
+  c.localization.map = "m.ply";
+  mslam::applyLocalizationOverrides(c, {.mode = mslam::SlamMode::Mapping});
+  EXPECT_EQ(c.mode, mslam::SlamMode::Mapping);
+  // The IMU is needed whichever side asked for the mode.
+  c = config;
+  c.with_imu = false;
+  EXPECT_THROW(mslam::applyLocalizationOverrides(c, {.map = "m.ply"}),
+               std::runtime_error);
+}
+
+// --- the initial alignment search (Step 4b) ------------------------------
+
+TEST_F(JsonConfigTest, TheInitialAlignmentKeysHaveTheirDefaults) {
+  const auto loc = load("").localization;
+  EXPECT_EQ(loc.init_coarse_resolution, 0.5);
+  EXPECT_EQ(loc.init_coarse_max_points_per_voxel, 8U);
+  EXPECT_EQ(loc.init_coarse_gate, 1.0);
+  EXPECT_EQ(loc.init_coarse_voxel, 0.1);
+  EXPECT_EQ(loc.init_fine_gate, 0.3);
+  EXPECT_EQ(loc.init_fine_voxel, 0.05);
+  EXPECT_EQ(loc.init_reg_iterations, 30U);
+  EXPECT_EQ(loc.init_optimizer_iterations, 5U);
+  EXPECT_EQ(loc.init_heading_step, 0.5236);
+  EXPECT_EQ(loc.init_position_step, 1.0);
+  EXPECT_EQ(loc.init_max_candidates, 100U);
+  EXPECT_EQ(loc.init_refine_candidates, 3U);
+  EXPECT_EQ(loc.init_max_refinements, 6U);
+  EXPECT_EQ(loc.init_separation_distance, 0.25);
+  EXPECT_EQ(loc.init_separation_angle, 0.1745);
+  EXPECT_EQ(loc.init_uniqueness_ratio, 1.5);
+  const mslam::LocalizationParameters d;
+  EXPECT_EQ(loc.init_min_translation_information,
+            d.init_min_translation_information);
+  EXPECT_EQ(loc.init_min_rotation_information, d.init_min_rotation_information);
+}
+
+TEST_F(JsonConfigTest, TheInitialAlignmentKeysParse) {
+  const auto loc = load("", "", R"(, "localization": {
+      "init_coarse_resolution": 0.4, "init_coarse_max_points_per_voxel": 4,
+      "init_coarse_gate": 2.0, "init_coarse_voxel": 0.2,
+      "init_fine_gate": 0.4, "init_fine_voxel": 0.1,
+      "init_reg_iterations": 12, "init_optimizer_iterations": 3,
+      "init_heading_step": 0.3, "init_position_step": 0.75,
+      "init_max_candidates": 50, "init_refine_candidates": 2,
+      "init_max_refinements": 5, "init_separation_distance": 0.5,
+      "init_separation_angle": 0.3, "init_uniqueness_ratio": 2.5,
+      "init_min_translation_information": 0.1,
+      "init_min_rotation_information": 0.2 })")
+                       .localization;
+  EXPECT_EQ(loc.init_coarse_resolution, 0.4);
+  EXPECT_EQ(loc.init_coarse_max_points_per_voxel, 4U);
+  EXPECT_EQ(loc.init_coarse_gate, 2.0);
+  EXPECT_EQ(loc.init_coarse_voxel, 0.2);
+  EXPECT_EQ(loc.init_fine_gate, 0.4);
+  EXPECT_EQ(loc.init_fine_voxel, 0.1);
+  EXPECT_EQ(loc.init_reg_iterations, 12U);
+  EXPECT_EQ(loc.init_optimizer_iterations, 3U);
+  EXPECT_EQ(loc.init_heading_step, 0.3);
+  EXPECT_EQ(loc.init_position_step, 0.75);
+  EXPECT_EQ(loc.init_max_candidates, 50U);
+  EXPECT_EQ(loc.init_refine_candidates, 2U);
+  EXPECT_EQ(loc.init_max_refinements, 5U);
+  EXPECT_EQ(loc.init_separation_distance, 0.5);
+  EXPECT_EQ(loc.init_separation_angle, 0.3);
+  EXPECT_EQ(loc.init_uniqueness_ratio, 2.5);
+  EXPECT_EQ(loc.init_min_translation_information, 0.1);
+  EXPECT_EQ(loc.init_min_rotation_information, 0.2);
+}
+
+TEST_F(JsonConfigTest, TheInitialAlignmentKeysRejectBadValuesAndNameTheKey) {
+  for (const char *bad :
+       {R"("init_coarse_resolution": 0)", R"("init_coarse_resolution": -0.1)",
+        R"("init_coarse_max_points_per_voxel": 0)", R"("init_coarse_gate": 0)",
+        R"("init_coarse_voxel": 0)", R"("init_fine_gate": -1)",
+        R"("init_fine_voxel": 0)", R"("init_reg_iterations": 0)",
+        R"("init_optimizer_iterations": 0)", R"("init_heading_step": 0)",
+        R"("init_position_step": -1)", R"("init_max_candidates": 0)",
+        R"("init_refine_candidates": 0)", R"("init_max_refinements": 0)",
+        R"("init_separation_distance": 0)", R"("init_separation_angle": 0)",
+        R"("init_uniqueness_ratio": 0.9)",
+        R"("init_min_translation_information": -0.1)",
+        R"("init_min_rotation_information": -1)"}) {
+    const std::string key =
+        std::string(bad).substr(1, std::string(bad).find('"', 1) - 1);
+    try {
+      load("", "", std::string(R"(, "localization": { )") + bad + " }");
+      FAIL() << "expected an error for " << bad;
+    } catch (const std::runtime_error &error) {
+      EXPECT_NE(std::string(error.what()).find(key), std::string::npos)
+          << bad << ": " << error.what();
+    }
+  }
+}
+
+TEST_F(JsonConfigTest, TheInitialAlignmentKeysRejectTheWrongType) {
+  for (const char *bad :
+       {R"("init_coarse_gate": "1")", R"("init_heading_step": "big")",
+        R"("init_max_candidates": 2.5)", R"("init_max_candidates": -1)",
+        R"("init_reg_iterations": "30")",
+        R"("init_uniqueness_ratio": "high")"}) {
+    EXPECT_THROW(
+        load("", "", std::string(R"(, "localization": { )") + bad + " }"),
+        std::runtime_error)
+        << bad;
+  }
+}
+
+TEST_F(JsonConfigTest, TheInitialAlignmentKeysHaveOrderingRules) {
+  const auto fails = [&](const char *block, const char *key) {
+    try {
+      load("", "", std::string(R"(, "localization": { )") + block + " }");
+      ADD_FAILURE() << "expected an error for " << block;
+    } catch (const std::runtime_error &error) {
+      EXPECT_NE(
+          std::string(error.what()).find(std::string("localization.") + key),
+          std::string::npos)
+          << block << ": " << error.what();
+    }
+  };
+  // Refining fewer candidates than are wanted could never succeed.
+  fails(R"("init_refine_candidates": 4, "init_max_refinements": 3)",
+        "init_max_refinements");
+  // The fine stage uses the finer thinning.
+  fails(R"("init_coarse_voxel": 0.1, "init_fine_voxel": 0.2)",
+        "init_fine_voxel");
+  // Equal values are fine.
+  EXPECT_NO_THROW(load("", "", R"(, "localization": {
+      "init_refine_candidates": 3, "init_max_refinements": 3,
+      "init_coarse_voxel": 0.1, "init_fine_voxel": 0.1,
+      "init_uniqueness_ratio": 1.0 })"));
+}
+
+TEST(ValidateLocalization, ChecksTheInitialAlignmentKeysOfAStruct) {
+  mslam::SlamConfiguration config;
+  EXPECT_NO_THROW(mslam::validateLocalization(config));
+  auto bad = config;
+  bad.localization.init_heading_step = std::nan("");
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
+  bad = config;
+  bad.localization.init_coarse_gate = std::numeric_limits<double>::infinity();
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
+  bad = config;
+  bad.localization.init_max_refinements = 1;
+  bad.localization.init_refine_candidates = 2;
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
+  bad = config;
+  bad.localization.init_uniqueness_ratio = 0.5;
+  EXPECT_THROW(mslam::validateLocalization(bad), std::runtime_error);
 }
 
 } // namespace

@@ -11,8 +11,14 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <spdlog/logger.h>
+#include <string>
+#include <vector>
 
 namespace mslam {
 
@@ -26,6 +32,15 @@ struct SlamRunnerOptions {
   /// takes no decision on the wall clock, so replaying a recording gives the
   /// same result on every run (the integration test relies on it).
   SensorInputOptions input;
+  /// A seam for deterministic tests, null in the program. Called on the loop
+  /// thread right before the pending control requests are applied for the scan
+  /// about to be processed, with that scan's 1-based index (scans this run()
+  /// has handed to the pipeline, plus one). A request made from inside it (the
+  /// runner is reentrant there: no lock is held) is applied before that scan,
+  /// which is exactly where `bench_slam --switch N=mode` applies it, so a live
+  /// run can be compared with the synchronous replay bit for bit. Not for
+  /// production: the hook runs inside the loop and must be quick.
+  std::function<void(std::size_t next_scan)> before_scan;
 };
 
 /**
@@ -46,6 +61,16 @@ struct SlamRunnerOptions {
  * Start, stop and reset requests (ISlamControl) may come from any thread. They
  * are applied by the loop between two scans, so a reset never races with a scan
  * being processed.
+ *
+ * Set-pose and set-mode requests follow the same rule, and are applied also
+ * while the loop is stopped, without stopping it. The runner keeps one pending
+ * slot per kind under a mutex; a newer request replaces a pending one of its
+ * kind, which ends as superseded (told to the pipeline, hence to the status,
+ * when the loop next looks at its slots). When both slots are full the mode is
+ * applied first and then the pose, so a pose meant for the new mode meets it
+ * (a pose sent with a mode switch that changes the mode to mapping is refused
+ * through the status, with its id). Ids come from one counter, from 1, and are
+ * assigned inside the lock, so the id order is the order the slots saw.
  */
 class SlamRunner : public ISlamControl {
 public:
@@ -71,6 +96,11 @@ public:
   void startProcessing() override;
   void stopProcessing() override;
   void requestReset() override;
+  std::uint64_t requestSetPose(const AlignmentHint &hint, bool has_z) override;
+  std::uint64_t requestSetMode(SlamMode mode) override;
+  /// The IMU or the LiDAR is off in the configuration the runner was built
+  /// with: SlamPipeline::setMode() would refuse every switch.
+  std::optional<std::string> modeSwitchUnavailable() const override;
   bool isRunning() const { return running_.load(); }
 
   /// Scans released after the IMU wait without their IMU window complete.
@@ -79,10 +109,31 @@ public:
   /// Scans the sensor input replaced before the loop took them, so far.
   std::size_t droppedScans() const { return dropped_scans_.load(); }
 
+  /// Scans this runner has handed to the pipeline so far.
+  std::size_t processedScans() const { return processed_scans_.load(); }
+
 private:
   /// Applies a pending reset request, returns whether there was one. Called by
   /// the loop thread only.
   bool applyPendingReset();
+
+  /// Applies the pending set-mode, then set-pose request, and reports the
+  /// superseded ones. Loop thread only; takes the request mutex briefly and
+  /// never holds it while calling the pipeline.
+  void applyPendingRequests();
+
+  struct PendingPose {
+    std::uint64_t id = 0;
+    AlignmentHint hint;
+    bool has_z = true;
+  };
+  struct PendingMode {
+    std::uint64_t id = 0;
+    SlamMode mode = SlamMode::Mapping;
+  };
+  /// The superseded ids waiting to be reported, at most this many (the oldest
+  /// are dropped: they only ever fed the status's recent list).
+  static constexpr std::size_t kMaxSuperseded = 64;
 
   SlamPipeline &pipeline_;
   std::shared_ptr<msensor::ILidar> lidar_;
@@ -95,6 +146,17 @@ private:
   std::atomic<bool> reset_requested_{false};
   std::atomic<std::size_t> imu_wait_timeouts_{0};
   std::atomic<std::size_t> dropped_scans_{0};
+  std::atomic<std::size_t> processed_scans_{0};
+
+  /// Guards the two slots and the superseded list; requests_pending_ lets the
+  /// loop skip the lock when there is nothing (set under it, cleared by the
+  /// loop when it drains).
+  std::mutex request_mutex_;
+  std::uint64_t next_request_id_ = 1;
+  std::optional<PendingPose> pending_pose_;
+  std::optional<PendingMode> pending_mode_;
+  std::vector<RequestOutcome> superseded_;
+  std::atomic<bool> requests_pending_{false};
 };
 
 } // namespace mslam

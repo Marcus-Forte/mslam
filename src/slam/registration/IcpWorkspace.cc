@@ -46,9 +46,27 @@ IcpWorkspace::IcpWorkspace(
 
 void IcpWorkspace::begin(const IMap &map, const PointCloud &scan,
                          const Eigen::Affine3d &initial_guess) {
-  normal_estimator_.reset(map);
+  ++cache_statistics_.begins;
+  switch (normal_estimator_.begin(map, max_cached_normals_)) {
+  case NormalEstimator::Begin::Kept:
+    ++cache_statistics_.kept;
+    break;
+  case NormalEstimator::Begin::Reset:
+    ++cache_statistics_.resets;
+    break;
+  case NormalEstimator::Begin::ResetOverCap:
+    ++cache_statistics_.over_cap;
+    break;
+  }
   scan_ = &scan;
   resetSource(initial_guess);
+}
+
+NormalCacheStatistics IcpWorkspace::normalCacheStatistics() const {
+  NormalCacheStatistics statistics = cache_statistics_;
+  statistics.entries = normal_estimator_.cachedCount();
+  statistics.bytes = normal_estimator_.memoryBytes();
+  return statistics;
 }
 
 void IcpWorkspace::moveSource(const Eigen::Affine3d &delta) {
@@ -132,6 +150,28 @@ void IcpWorkspace::attachObserver(
     observer_.emplace(logger_);
   }
   optimizer.setObserver(&*observer_);
+}
+
+RegistrationFit measureFit(IcpWorkspace &workspace, const IMap &map,
+                           const PointCloud &cloud,
+                           const Eigen::Affine3d &pose) {
+  workspace.begin(map, cloud, pose);
+  RegistrationFit fit;
+  fit.points = cloud.size();
+  fit.matched = workspace.findPlaneConstraints(map);
+  double sum_squares = 0.0;
+  const auto inputs = workspace.planeInputs();
+  const auto offsets = workspace.planeOffsets();
+  for (std::size_t i = 0; i < fit.matched; ++i) {
+    const double residual =
+        offsets[i] - inputs[i].tail<3>().dot(inputs[i].head<3>());
+    sum_squares += residual * residual;
+  }
+  if (fit.matched > 0) {
+    fit.valid = true;
+    fit.rms_m = std::sqrt(sum_squares / static_cast<double>(fit.matched));
+  }
+  return fit;
 }
 
 } // namespace mslam

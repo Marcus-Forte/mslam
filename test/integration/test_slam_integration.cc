@@ -20,6 +20,7 @@
 // so it gives the same pose on every run and under any load, and that pose
 // must equal the synchronous one bit for bit.
 
+#include "ReplayHarness.hh"
 #include "msensor/conversions/lidar_imu_conversions.hh"
 #include "msensor/recorder/recording_driver.hh"
 #include "msensor/recorder/scan_player.hh"
@@ -63,12 +64,10 @@ using namespace std::chrono_literals;
 // expected to return to zero (the living_room_garden run ends ~0.49 rad off).
 constexpr double k_max_origin_offset_m = 0.1;
 
-// The live run takes no decision on the wall clock as long as the playback
-// thread is never starved for this long. A scan whose IMU samples never arrive
-// (a recording that ends on a scan) is processed after this wait.
-constexpr auto k_max_imu_wait = 30s;
-// Fails the test instead of hanging if the live run cannot finish.
-constexpr auto k_watchdog = 180s;
+// The live loop helpers (ReplaySource, CountingOutput, the watchdog and the IMU
+// wait) are in ReplayHarness.hh, shared with the localization suites.
+using mslam::integration::CountingOutput;
+using mslam::integration::runLiveLoop;
 
 /// Pose-graph strategy: where the corrected (map frame) trajectory ended.
 struct PoseGraphOutcome {
@@ -206,87 +205,6 @@ ReplayResult replaySynchronously(const mslam::SlamConfiguration &config,
   return resultOf(slam, pipeline);
 }
 
-/// Counts the scans the pipeline finished: it publishes exactly one map
-/// increment per processed scan.
-class CountingOutput final : public mslam::ISlamOutput {
-public:
-  void updatePose(const mslam::Pose3D &) override {}
-  void updateTransformedScan(mslam::PointCloud) override {}
-  using mslam::ISlamOutput::updateMapIncrement;
-  void updateMapIncrement(mslam::PointCloud) override {
-    processed_scans_.fetch_add(1);
-  }
-  void reset() override {}
-
-  std::size_t processedScans() const { return processed_scans_.load(); }
-
-private:
-  std::atomic<std::size_t> processed_scans_{0};
-};
-
-/// The playback driver as the loop's sensors. It starts the playback when the
-/// loop has registered its callbacks (so no sample is emitted into the void and
-/// no sleep is needed), and counts the scans it hands over.
-class ReplaySource final : public msensor::ILidar, public msensor::IImu {
-public:
-  ReplaySource(std::shared_ptr<msensor::RecordingSensorDriver> driver,
-               bool with_lidar, bool with_imu)
-      : driver_(std::move(driver)), needs_lidar_(with_lidar),
-        needs_imu_(with_imu) {}
-
-  void init() override { driver_->init(); }
-  void startSampling() override {} // started by the registrations
-  void stopSampling() override { driver_->stopSampling(); }
-
-  void setScanCallback(ScanCallback callback) override {
-    if (!callback) {
-      driver_->setScanCallback({});
-      return;
-    }
-    driver_->setScanCallback(
-        [this, callback = std::move(callback)](msensor::Scan3DI scan) {
-          if (!scan.points.empty()) {
-            emitted_scans_.fetch_add(1); // the loop skips empty scans
-          }
-          callback(std::move(scan));
-        });
-    has_lidar_ = true;
-    startWhenRegistered();
-  }
-
-  void setImuCallback(ImuCallback callback) override {
-    const bool registering = static_cast<bool>(callback);
-    driver_->setImuCallback(std::move(callback));
-    if (registering) {
-      has_imu_ = true;
-      startWhenRegistered();
-    }
-  }
-
-  /// True once the whole recording was handed over.
-  bool finished() const { return driver_->isFinished(); }
-  std::size_t emittedScans() const { return emitted_scans_.load(); }
-
-private:
-  // Both registrations come from the loop thread, one after the other.
-  void startWhenRegistered() {
-    if (started_ || (needs_lidar_ && !has_lidar_) ||
-        (needs_imu_ && !has_imu_)) {
-      return;
-    }
-    started_ = true;
-    driver_->startSampling();
-  }
-
-  std::shared_ptr<msensor::RecordingSensorDriver> driver_;
-  bool needs_lidar_;
-  bool needs_imu_;
-  bool has_lidar_ = false;
-  bool has_imu_ = false;
-  bool started_ = false;
-  std::atomic<std::size_t> emitted_scans_{0};
-};
-
 /// A live run and what it observed besides the result.
 struct LiveRun {
   ReplayResult result;
@@ -299,50 +217,19 @@ struct LiveRun {
 LiveRun replayThroughTheLiveLoop(const mslam::SlamConfiguration &config,
                                  const std::shared_ptr<spdlog::logger> &logger,
                                  const std::filesystem::path &recording) {
-  // Speed 0: unpaced. The blocking sensor input holds the playback thread
-  // back, so the replay runs exactly as fast as the SLAM takes the data.
-  auto driver =
-      std::make_shared<msensor::RecordingSensorDriver>(recording, 0.0);
-  auto source = std::make_shared<ReplaySource>(driver, config.with_lidar,
-                                               config.with_imu);
-  source->init();
-
   mslam::Slam slam(logger, config, makeMap(config));
   CountingOutput output;
   mslam::SlamPipeline pipeline(slam, config, logger, output);
-
-  mslam::SlamRunnerOptions options;
-  options.max_imu_wait = k_max_imu_wait;
-  options.input.overflow = mslam::SensorOverflow::Block;
-  mslam::SlamRunner runner(pipeline, source, source, config, logger, options);
-
-  // The live loop stays alive when the sensors go quiet, so end the run when
-  // every scan the playback handed over has been processed.
-  std::atomic<bool> stop_requested{false};
-  std::atomic<bool> finished{false};
-  std::thread watcher([&] {
-    const auto deadline = std::chrono::steady_clock::now() + k_watchdog;
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (source->finished() &&
-          output.processedScans() == source->emittedScans()) {
-        finished.store(true);
-        break;
-      }
-      std::this_thread::sleep_for(1ms);
-    }
-    stop_requested.store(true);
-  });
-
-  runner.run(stop_requested);
-  watcher.join();
-  source->stopSampling();
+  const auto outcome =
+      runLiveLoop(pipeline, config, logger, recording,
+                  [&output] { return output.processedScans(); });
 
   LiveRun run;
   run.result = resultOf(slam, pipeline);
-  run.emitted_scans = source->emittedScans();
-  run.dropped_scans = runner.droppedScans();
-  run.imu_wait_timeouts = runner.imuWaitTimeouts();
-  run.finished = finished.load();
+  run.emitted_scans = outcome.emitted_scans;
+  run.dropped_scans = outcome.dropped_scans;
+  run.imu_wait_timeouts = outcome.imu_wait_timeouts;
+  run.finished = outcome.finished;
   return run;
 }
 

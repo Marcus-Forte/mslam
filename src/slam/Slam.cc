@@ -8,7 +8,10 @@
 #include "mslam/slam/registration/PointToPlaneRegistration.hh"
 #include "mslam/utils/Timing.hh"
 
+#include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -102,6 +105,49 @@ void Slam::ResetPose() {
   ResetImuPreintegration();
   imu_gravity_aligned_ = false;
   logger_->info("Slam Reset: Pose");
+}
+
+void Slam::resetTo(const Eigen::Affine3d &T,
+                   std::optional<std::uint64_t> timestamp_ns) {
+  setPose(state_, T);
+  state_.velocity.setZero();
+  // Biases stay: state_ keeps its own.
+  previous_state_ = state_;
+  has_previous_state_ = true;
+  preintegrator_.reset(state_.gyro_bias, state_.accel_bias);
+  last_imu_timestamp_ns_ = timestamp_ns;
+  imu_gravity_aligned_ = true;
+  logger_->info("Slam reset to pose: pos=[{:.3f},{:.3f},{:.3f}] "
+                "rot=[{:.3f},{:.3f},{:.3f}]",
+                state_.position.x(), state_.position.y(), state_.position.z(),
+                state_.rotation.x(), state_.rotation.y(), state_.rotation.z());
+}
+
+void Slam::changeFrame(const Eigen::Affine3d &T_new_old) {
+  const Eigen::Matrix3d R_T = T_new_old.linear();
+  // Angle between the new frame's z axis and the old one's.
+  const double tilt = std::acos(std::clamp(R_T(2, 2), -1.0, 1.0));
+  constexpr double k_warn_tilt_rad = 1.0 * M_PI / 180.0;
+  if (tilt > k_warn_tilt_rad) {
+    logger_->warn("Slam::changeFrame: the transform tilts the z axis by {:.2f} "
+                  "deg; gravity is assumed along -z of the world frame, so "
+                  "the IMU factor is now wrong by as much",
+                  tilt * 180.0 / M_PI);
+  }
+  const auto transform = [&](SlamState &state) {
+    state.position = T_new_old * state.position;
+    state.rotation = rotationToEuler(R_T * eulerToRotation(state.rotation));
+    state.velocity = R_T * state.velocity;
+  };
+  transform(state_);
+  transform(previous_state_);
+}
+
+void Slam::setMap(std::shared_ptr<IMap> map) {
+  if (!map) {
+    throw std::invalid_argument("Slam::setMap: null map");
+  }
+  map_ = std::move(map);
 }
 
 bool Slam::TryInitializeGravityAlignment(const msensor::IMUData &imuData) {

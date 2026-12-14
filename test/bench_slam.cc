@@ -12,6 +12,9 @@
 //              [--deskew-translation <on|off>]
 //              [--trajectory out.csv] [--tum out.tum] [--threads <n>]
 //              [--strategy <odometry|pose_graph>]
+//              [--mode <mapping|localization>] [--map <map.ply>]
+//              [--initial-pose x,y,z,heading]
+//              [--switch <scan>=<mode>[,<scan>=<mode>...]]
 //
 // Prints one line per run: the scan count, the total and per-stage wall time
 // in milliseconds and the final pose. It is not registered with CTest.
@@ -66,6 +69,44 @@
 // --log-level shows the log at that level (the run is silent otherwise); with
 // the pose graph each optimization logs its error in physical units at info.
 //
+// --mode overrides slam.mode of the config (mapping or localization, the start
+// mode). --map <file.ply> names the map to localize in: it overrides
+// localization.map (a relative path is relative to the working directory) and
+// implies --mode localization (an error with --mode mapping). --initial-pose
+// x,y,z,heading (m, rad, in the map's frame) overrides
+// localization.initial_pose and needs a localization start. The localization
+// block is validated after the overrides.
+//
+// A localization run loads the map with loadLocalizationMap() (before the
+// timer starts, once per run), builds the Slam on its frozen fine map and
+// replays the recording from the sensor's first scan: Initializing (still
+// window, alignment), then Tracking. --trajectory has a row only for a scan
+// that was tracked (SlamPipeline::lastScanTracked(); the scans of the
+// initialization window have their rows in --tum only, written when the
+// acceptance is confirmed). The run prints a `localization:` line: windows
+// aligned, the scans at which the acceptance was made and confirmed (1-based),
+// tracked and Lost scans, the longest Lost run, the accepted fit (matched
+// fraction, RMS, uniqueness, translation and rotation information), the map's
+// size and the alignment time. The TUM header names the map file and its hash.
+// --save-map writes the published map (the loaded one, unchanged).
+//
+// --switch drives SlamPipeline::setMode() deterministically: `400=localization,
+// 800=mapping` switches before the 400th processed scan (1-based, counted from
+// the first scan of the recording) and again before the 800th, in order
+// (strictly increasing). Each switch prints one `switch:` line: the scan, the
+// result (switched, no-op or refused with its reason: the run goes on), the
+// build time of the frozen map with its points and voxels, and the jump of the
+// published pose across the switch in mm / mrad (with the pose graph it
+// includes what the final drain of the back end moved). Without --switch the
+// output is unchanged. With switches the final line `modes:` lists the
+// segments. A localization start can switch to mapping and back as well.
+//
+// A run that localized (a localization start or any --switch) also prints a
+// `normal cache:` line: how often the tracking registrations kept their
+// surface-normal cache from one scan to the next (the map's content version
+// unchanged) and how often a new map or version, or the size cap, dropped it,
+// and the cache's entries and memory at the end. Mapping runs print nothing.
+//
 // --strategy overrides slam.strategy. With pose_graph the run ends with
 // SlamPipeline::finish() (the open keyframe joins the graph and the back end
 // drains), and extra lines follow the usual ones: the back end's counters and
@@ -77,6 +118,8 @@
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/map/Voxel.hh"
 #include "mslam/map/VoxelHashMap.hh"
+#include "mslam/slam/LocalizationMapLoader.hh"
+#include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/SE3.hh"
 #include "mslam/slam/Slam.hh"
@@ -172,6 +215,100 @@ double median(std::vector<double> values) {
   }
   std::sort(values.begin(), values.end());
   return values[values.size() / 2];
+}
+
+/// Localization: what the Localizer did, in one line (see the file comment).
+void printLocalization(const mslam::SlamPipeline &pipeline,
+                       const mslam::SlamConfiguration &config) {
+  const mslam::Localizer &localizer = *pipeline.localizer();
+  const auto &c = localizer.counters();
+  const auto &m = localizer.map().statistics();
+  const auto scan_text = [](const std::optional<std::size_t> &scan) {
+    return scan ? std::to_string(*scan) : std::string("none");
+  };
+  const mslam::LocalizerOutput out = localizer.output();
+  std::printf(
+      "  localization: state=%s map=%s | windows=%zu restarts=%zu accepted=%zu "
+      "discarded=%zu gave_up=%zu | accepted_at_scan=%s confirmed_at_scan=%s | "
+      "tracked=%zu lost=%zu lost_runs=%zu longest_lost_run=%zu | map "
+      "points=%zu voxels=%zu hash=%s | final pose=[%.9f %.9f %.9f]\n",
+      mslam::toString(localizer.state()).data(),
+      config.localization.map.c_str(), c.windows_aligned, c.restarts,
+      c.accepted, c.discarded_acceptances, c.gave_up,
+      scan_text(pipeline.localizationAcceptedScan()).c_str(),
+      scan_text(pipeline.localizationConfirmedScan()).c_str(), c.tracked_scans,
+      c.lost_scans, c.lost_runs, c.longest_lost_run, m.points_kept, m.voxels,
+      pipeline.localizationMapHash().c_str(), out.pose.translation().x(),
+      out.pose.translation().y(), out.pose.translation().z());
+  if (const auto &alignment = localizer.lastAlignment()) {
+    std::printf("  localization alignment: reason=%s matched=%.1f %% "
+                "rms=%.2f mm uniqueness=%.2f information translation=%.4f "
+                "rotation=%.4f m^2 | alignment time total=%.1f ms (coarse "
+                "%.1f, fine %.1f)\n",
+                mslam::toString(alignment->reason).data(),
+                100.0 * alignment->fit.matchedFraction(),
+                1e3 * alignment->fit.rms_m, alignment->uniqueness,
+                alignment->translation_information,
+                alignment->rotation_information, alignment->times.total_ms,
+                alignment->times.coarse_ms, alignment->times.fine_ms);
+  }
+}
+
+/// Localization: what the normal caches of the tracking registrations did over
+/// the run (the cache is kept while the map's content version is unchanged).
+/// entries / MB are the state at the end, the MB the capacity (the peak). The
+/// global aligner's workspaces are not included.
+void printNormalCache(const mslam::NormalCacheStatistics &cache) {
+  std::printf("  normal cache: begins=%zu kept=%zu reset=%zu over_cap=%zu | "
+              "entries=%zu bytes=%.2f MB\n",
+              cache.begins, cache.kept, cache.resets, cache.over_cap,
+              cache.entries, static_cast<double>(cache.bytes) / 1e6);
+}
+
+struct ModeSwitch {
+  std::size_t scan = 0; ///< 1-based processed scan the switch comes before
+  mslam::SlamMode mode = mslam::SlamMode::Mapping;
+};
+
+/// Parses `400=localization,800=mapping`; nullopt when malformed or not
+/// strictly increasing.
+std::optional<std::vector<ModeSwitch>> parseSwitches(std::string_view text) {
+  std::vector<ModeSwitch> out;
+  while (!text.empty()) {
+    const auto comma = text.find(',');
+    const std::string_view item = text.substr(0, comma);
+    text = comma == std::string_view::npos ? std::string_view{}
+                                           : text.substr(comma + 1);
+    const auto eq = item.find('=');
+    if (eq == std::string_view::npos || eq == 0) {
+      return std::nullopt;
+    }
+    ModeSwitch entry;
+    const std::string_view number = item.substr(0, eq);
+    const auto [end, ec] = std::from_chars(
+        number.data(), number.data() + number.size(), entry.scan);
+    if (ec != std::errc{} || end != number.data() + number.size() ||
+        entry.scan == 0) {
+      return std::nullopt;
+    }
+    const auto mode = mslam::parseSlamMode(std::string(item.substr(eq + 1)));
+    if (!mode || (!out.empty() && entry.scan <= out.back().scan)) {
+      return std::nullopt;
+    }
+    entry.mode = *mode;
+    out.push_back(entry);
+  }
+  if (out.empty()) {
+    return std::nullopt;
+  }
+  return out;
+}
+
+/// The pose the output shows: the map pose (with the pose graph the odom pose
+/// corrected by T_map_odom).
+Eigen::Affine3d publishedPose(const mslam::SlamPipeline &pipeline,
+                              const mslam::Slam &slam) {
+  return Eigen::Affine3d(pipeline.mapFromOdom() * slam.getTransform());
 }
 
 /// Pose-graph strategy: the back end's counters and the final pose in both
@@ -315,6 +452,9 @@ int usage(const char *program) {
                "[--deskew-translation on|off] "
                "[--trajectory out.csv] [--tum out.tum] [--threads n] "
                "[--strategy odometry|pose_graph] "
+               "[--mode mapping|localization] [--map map.ply] "
+               "[--initial-pose x,y,z,heading] "
+               "[--switch scan=mode[,scan=mode...]] "
                "[--log-level level]\n"
                "  --save-map writes the final map (all published increments) "
                "of the last run\n"
@@ -329,6 +469,14 @@ int usage(const char *program) {
                "  --tum writes the loop-corrected trajectory in the TUM "
                "format, one row per scan (last run)\n"
                "  --strategy overrides slam.strategy of the config\n"
+               "  --mode overrides slam.mode of the config (the start mode)\n"
+               "  --map is the map (PLY) to localize in; overrides "
+               "localization.map and implies --mode localization\n"
+               "  --initial-pose x,y,z,heading (m, rad, map frame) overrides "
+               "localization.initial_pose; needs a localization start\n"
+               "  --switch 400=localization,800=mapping switches the mode "
+               "before the given (1-based) processed scans; a refused switch "
+               "is printed and the run goes on\n"
                "  --log-level trace|debug|info|warning|error shows the log "
                "(default: off)\n",
                program);
@@ -337,7 +485,7 @@ int usage(const char *program) {
 
 } // namespace
 
-int main(int argc, char **argv) {
+static int runBench(int argc, char **argv) {
   std::vector<const char *> positional;
   std::string save_map_path;
   bool save_map = false;
@@ -349,6 +497,8 @@ int main(int argc, char **argv) {
   std::optional<bool> deskew_translation;
   std::optional<unsigned> num_threads;
   std::optional<mslam::SlamStrategy> strategy;
+  std::vector<ModeSwitch> switches;
+  mslam::LocalizationOverrides localization;
   std::optional<spdlog::level::level_enum> log_level;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
@@ -401,13 +551,49 @@ int main(int argc, char **argv) {
       if (i + 1 >= argc) {
         return usage(argv[0]);
       }
-      const std::string_view value = argv[++i];
-      if (value == mslam::toString(mslam::SlamStrategy::Odometry)) {
-        strategy = mslam::SlamStrategy::Odometry;
-      } else if (value == mslam::toString(mslam::SlamStrategy::PoseGraph)) {
-        strategy = mslam::SlamStrategy::PoseGraph;
-      } else {
+      strategy = mslam::parseSlamStrategy(argv[++i]);
+      if (!strategy) {
         std::fprintf(stderr, "error: invalid --strategy %s\n", argv[i]);
+        return usage(argv[0]);
+      }
+    } else if (arg == "--switch") {
+      if (i + 1 >= argc) {
+        return usage(argv[0]);
+      }
+      auto parsed = parseSwitches(argv[++i]);
+      if (!parsed) {
+        std::fprintf(stderr,
+                     "error: invalid --switch %s: expected "
+                     "<scan>=<mapping|localization>[,...] with 1-based, "
+                     "strictly increasing scans\n",
+                     argv[i]);
+        return usage(argv[0]);
+      }
+      switches = std::move(*parsed);
+    } else if (arg == "--mode") {
+      if (i + 1 >= argc) {
+        return usage(argv[0]);
+      }
+      localization.mode = mslam::parseSlamMode(argv[++i]);
+      if (!localization.mode) {
+        std::fprintf(stderr, "error: invalid --mode %s\n", argv[i]);
+        return usage(argv[0]);
+      }
+    } else if (arg == "--map") {
+      if (i + 1 >= argc) {
+        return usage(argv[0]);
+      }
+      localization.map = argv[++i];
+    } else if (arg == "--initial-pose") {
+      if (i + 1 >= argc) {
+        return usage(argv[0]);
+      }
+      localization.initial_pose = mslam::parseInitialPose(argv[++i]);
+      if (!localization.initial_pose) {
+        std::fprintf(stderr,
+                     "error: invalid --initial-pose %s: expected four finite "
+                     "numbers x,y,z,heading\n",
+                     argv[i]);
         return usage(argv[0]);
       }
     } else if (arg == "--log-level") {
@@ -493,6 +679,12 @@ int main(int argc, char **argv) {
   if (strategy.has_value()) {
     config.strategy = *strategy;
   }
+  try {
+    mslam::applyLocalizationOverrides(config, localization);
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "error: %s\n", error.what());
+    return 1;
+  }
 
   // Same: refuse a run that cannot be exported before it starts.
   std::ofstream tum_file;
@@ -513,17 +705,28 @@ int main(int argc, char **argv) {
   logger->set_level(log_level.value_or(spdlog::level::off));
 
   for (int run = 0; run < repeats; ++run) {
-    auto map = std::make_shared<mslam::VoxelHashMap>(
-        config.map_parameters.resolution,
-        config.map_parameters.max_points_per_voxel);
-    map->setNumAdjacentVoxelSearch(config.map_parameters.search_radius);
+    // A localization start tracks in the frozen fine map of the loaded file
+    // (loaded before the timer, per run: the pipeline takes the map).
+    std::optional<mslam::LocalizationStart> localization_start;
+    std::shared_ptr<mslam::IMap> map;
+    if (config.mode == mslam::SlamMode::Localization) {
+      localization_start = mslam::loadLocalizationMap(config, *logger).start;
+      map = localization_start->map.registrationMap();
+    } else {
+      auto voxel_map = std::make_shared<mslam::VoxelHashMap>(
+          config.map_parameters.resolution,
+          config.map_parameters.max_points_per_voxel);
+      voxel_map->setNumAdjacentVoxelSearch(config.map_parameters.search_radius);
+      map = std::move(voxel_map);
+    }
     mslam::Slam slam(logger, config, map);
     mslam::NullSlamOutput null_output;
     MapCollector collector;
     mslam::ISlamOutput &output =
         save_map ? static_cast<mslam::ISlamOutput &>(collector)
                  : static_cast<mslam::ISlamOutput &>(null_output);
-    mslam::SlamPipeline pipeline(slam, config, logger, output);
+    mslam::SlamPipeline pipeline(slam, config, logger, output,
+                                 std::move(localization_start));
     msensor::ScanPlayer player{std::filesystem::path(recording_path)};
 
     // Scans wait in file order until the IMU stream has reached their end (or
@@ -532,14 +735,50 @@ int main(int argc, char **argv) {
     // One row per registered scan, buffered per run so that only the last
     // run's rows reach the file.
     std::string trajectory_rows;
+    std::size_t next_switch = 0;
+    std::size_t processed = 0;
+    const auto apply_switches = [&] {
+      while (next_switch < switches.size() &&
+             switches[next_switch].scan == processed + 1) {
+        const ModeSwitch &request = switches[next_switch++];
+        const Eigen::Affine3d before = publishedPose(pipeline, slam);
+        const mslam::ModeChange change = pipeline.setMode(request.mode);
+        const Eigen::Affine3d after = publishedPose(pipeline, slam);
+        const Eigen::Affine3d jump = before.inverse() * after;
+        const Eigen::AngleAxisd turn(jump.linear());
+        std::printf("  switch: scan=%zu to=%s result=%s", request.scan,
+                    mslam::toString(request.mode).data(),
+                    change.switched()  ? "switched"
+                    : change.refused() ? "refused"
+                                       : "no-op");
+        if (change.refused()) {
+          std::printf(" (%s)", change.reason.c_str());
+        }
+        if (change.switched() &&
+            request.mode == mslam::SlamMode::Localization) {
+          std::printf(" | frozen map built in %.1f ms: %zu points, %zu voxels",
+                      change.build_ms, change.map_points, change.map_voxels);
+        }
+        std::printf(" | pose jump %.3f mm / %.3f mrad\n",
+                    1e3 * jump.translation().norm(),
+                    1e3 * std::abs(turn.angle()));
+      }
+    };
     const auto drain = [&](bool flush) {
       while (!pending.empty() &&
              (flush || pipeline.imuCovers(pending.front()))) {
+        apply_switches();
         // The seed scans are inserted at the identity pose, not registered:
         // the state after them is no pose of theirs, so they get no row.
+        // In localization the row is the pipeline's call: a scan that was
+        // registered and ended in Tracking or Lost.
         const bool seed = pipeline.seeding();
         pipeline.processSyncedScan(pending.front());
-        if (save_trajectory && !seed) {
+        ++processed;
+        const bool has_row = pipeline.localizer() != nullptr
+                                 ? pipeline.lastScanTracked()
+                                 : !seed;
+        if (save_trajectory && has_row) {
           appendTrajectoryRow(trajectory_rows, pending.front().header.timestamp,
                               slam);
         }
@@ -622,6 +861,25 @@ int main(int argc, char **argv) {
                 toMs(split.search), toMs(split.normals), toMs(split.assembly),
                 toMs(split.solve), toMs(split_other));
 
+    if (pipeline.localizer() != nullptr) {
+      printLocalization(pipeline, config);
+    }
+    // Only for a run that localized (a localization start or any --switch), so
+    // the stdout of a mapping run stays what it was.
+    if (pipeline.localizer() != nullptr || !switches.empty()) {
+      printNormalCache(slam.normalCacheStatistics());
+    }
+    if (!switches.empty()) {
+      std::printf("  modes:");
+      for (const auto &segment : pipeline.modeSegments()) {
+        std::printf(" %s from %s;", mslam::toString(segment.mode).data(),
+                    segment.start_ns ? std::to_string(*segment.start_ns).c_str()
+                                     : "(no scan)");
+      }
+      std::printf(" switch time %.1f ms\n",
+                  toMs(pipeline.timings().mode_switch));
+    }
+
     if (const auto graph = pipeline.backendResult()) {
       printPoseGraph(*graph, pipeline, slam, timings,
                      config.pose_graph.mini_map_voxel_size);
@@ -670,8 +928,10 @@ int main(int argc, char **argv) {
         points += chunk.size();
       }
       try {
-        const auto bytes =
-            mslam::writePlyPointCloud(map_file, collector.chunks());
+        const auto bytes = mslam::writePlyPointCloud(
+            map_file, collector.chunks(),
+            mslam::mapProvenanceComments(config, recording_path,
+                                         positional[0]));
         map_file.close();
         std::printf("map: %s points=%zu size=%ju bytes\n",
                     save_map_path.c_str(), points,
@@ -684,4 +944,15 @@ int main(int argc, char **argv) {
     }
   }
   return 0;
+}
+
+int main(int argc, char **argv) {
+  // An error the map loader or the pipeline raises is printed like the other
+  // errors instead of aborting.
+  try {
+    return runBench(argc, argv);
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "error: %s\n", error.what());
+    return 1;
+  }
 }

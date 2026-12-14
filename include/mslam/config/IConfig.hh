@@ -1,9 +1,11 @@
 #pragma once
 
+#include <optional>
 #include <ostream>
 #include <spdlog/logger.h>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace mslam {
 
@@ -19,6 +21,13 @@ enum class ImuFusion { PreintegrationFactor, DeadReckoning };
 /// PoseGraph: the same odometry plus a keyframe pose-graph back end with loop
 /// closure; see `PoseGraphParameters`.
 enum class SlamStrategy { Odometry, PoseGraph };
+/// What the run does with the map. Mapping: the map is built from the scans
+/// (with the strategy above). Localization: a given map is frozen and every
+/// scan is only registered against it; the pose is in that map's frame. The
+/// config's `slam.mode` is the START mode; it is not a third strategy so that
+/// a later runtime switch can go either way and keep `SlamStrategy` as the
+/// mapping strategy (docs/localization_history.md).
+enum class SlamMode { Mapping, Localization };
 
 inline constexpr std::string_view toString(spdlog::level::level_enum level) {
   switch (level) {
@@ -103,6 +112,40 @@ inline constexpr std::string_view toString(SlamStrategy strategy) {
   throw std::runtime_error("Invalid SLAM strategy");
 }
 
+inline constexpr std::string_view toString(SlamMode mode) {
+  switch (mode) {
+  case SlamMode::Mapping:
+    return "mapping";
+  case SlamMode::Localization:
+    return "localization";
+  }
+
+  throw std::runtime_error("Invalid SLAM mode");
+}
+
+/// The inverse of toString(SlamStrategy): nullopt for any other text. Shared by
+/// the JSON config and the command lines, so they accept the same spellings.
+inline std::optional<SlamStrategy> parseSlamStrategy(std::string_view text) {
+  if (text == toString(SlamStrategy::Odometry)) {
+    return SlamStrategy::Odometry;
+  }
+  if (text == toString(SlamStrategy::PoseGraph)) {
+    return SlamStrategy::PoseGraph;
+  }
+  return std::nullopt;
+}
+
+/// The inverse of toString(SlamMode): nullopt for any other text.
+inline std::optional<SlamMode> parseSlamMode(std::string_view text) {
+  if (text == toString(SlamMode::Mapping)) {
+    return SlamMode::Mapping;
+  }
+  if (text == toString(SlamMode::Localization)) {
+    return SlamMode::Localization;
+  }
+  return std::nullopt;
+}
+
 /**
  * @brief Algorithm Paramters.
  *
@@ -178,6 +221,132 @@ struct PoseGraphParameters {
   bool synchronous = false;
 };
 
+/// Where the sensor is in the map's frame at the start of a localization: a
+/// position and the heading, the direction of the sensor's x axis in the map's
+/// horizontal plane (`atan2(R(1,0), R(0,0))`). Roll and pitch come from the
+/// accelerometer, so they are not part of the hint.
+struct InitialPose {
+  double x = 0.0;       // m
+  double y = 0.0;       // m
+  double z = 0.0;       // m
+  double heading = 0.0; // rad
+};
+
+/// What the caller knows about where the sensor is: the hint of the config
+/// (`localization.initial_pose`) or of a SetPose request, and the window of the
+/// search around it.
+struct AlignmentHint {
+  InitialPose pose;            ///< x, y, z (m) and heading (rad), map frame
+  double position_sigma = 0.0; ///< m, >= 0
+  double heading_sigma = 0.0;  ///< rad, >= 0; pi or more is a full sweep
+};
+
+/**
+ * @brief Localization against a frozen map (`slam.mode` localization; the
+ * block is parsed and validated in every mode).
+ *
+ * The defaults were set from the Step 0b measurements
+ * (docs/localization_history.md, "Step 0b result"): cross-session pairs of the
+ * recordings in test/data and the simulator, a grid of hint errors, no ground
+ * truth for the real pairs. The sigmas follow the Step 0a probe, where a prior
+ * up to 0.5 m and 15 deg always converged. Marked (0b) below: set by that step;
+ * "provisional": a first value to revisit in Step 4e, when the Localizer runs
+ * on the live pipeline.
+ */
+struct LocalizationParameters {
+  /// PLY file of the map, in the frame of the mapping session that made it.
+  /// A relative path in a config file is relative to that file's directory;
+  /// JsonConfig resolves it. Empty: none (only valid for a mapping start).
+  std::string map;
+  InitialPose initial_pose;
+  // The hint's search window: how far the sensor may be from `initial_pose`.
+  double initial_position_sigma = 0.5; // m
+  double initial_heading_sigma = 0.26; // rad (about 15 deg)
+
+  // --- Initial alignment ---
+  unsigned int init_scans = 10;   // scans in the (still) window
+  unsigned int init_attempts = 3; // windows tried before waiting for a pose
+  // Gates of the best result (0b). Every correct result of the grid (1.4 to
+  // 11.8 mm RMS, 99.1 to 99.9 % matched, at least 24300 matches) and every
+  // wrong one (37.8 mm and more on the recordings; on the simulator's
+  // symmetric rooms a half-turned fit at 14 mm and 91 % matched) are on
+  // opposite sides of 20 mm and 95 %. init_min_matches is a floor against a
+  // tiny window, not a discriminator.
+  unsigned int init_min_matches = 1000;
+  double init_min_matched_fraction = 0.95; // [0, 1] (0b)
+  double init_max_rms = 0.02;              // m (0b)
+
+  // --- Initial alignment search (InitialAligner). (0a): the settings of the
+  // Step 0a probe; (0b): confirmed or changed by Step 0b. ---
+  // The coarse map: a second voxel map of the frozen map's points, at this
+  // voxel size with this many points per voxel (first N in file order). 0.5 m
+  // found the same poses as 0.25 m on the whole grid, 2.3 times faster; 0.1 m
+  // was 5 times slower and no better (0b).
+  double init_coarse_resolution = 0.5;               // m (0b)
+  unsigned int init_coarse_max_points_per_voxel = 8; // (0a)
+  // Coarse ICP gate; the coarse map's search radius is
+  // ceil(gate / resolution) voxels, clamped to 1..8.
+  double init_coarse_gate = 1.0; // m (0a)
+  // Window thinning (VoxelGrid centroids): the coarse stage and the scoring,
+  // and the fine stage.
+  double init_coarse_voxel = 0.1;             // m
+  double init_fine_gate = 0.3;                // m, fine ICP gate and fit gate
+  double init_fine_voxel = 0.05;              // m (0a), <= init_coarse_voxel
+  unsigned int init_reg_iterations = 30;      // ICP rounds per stage (0a)
+  unsigned int init_optimizer_iterations = 5; // per round (0a)
+  // Candidate grid: headings from initial_heading_sigma, positions from
+  // initial_position_sigma.
+  // (0b) 30 deg. With 0.5 m coarse voxels a 60 deg step lost no run of 189 on
+  // the wide window, 45 deg lost 1 (a hint 60 deg off, between its candidates),
+  // 90 deg lost 28: the margin of 30 deg is kept. 0.5 m steps found nothing
+  // more than 1 m.
+  double init_heading_step = 0.5236;      // rad, 30 deg
+  double init_position_step = 1.0;        // m
+  unsigned int init_max_candidates = 100; // more: the search is refused
+  // (0b) 3 distinct coarse results: with 2 the correct one was missed in 6 of
+  // 189 runs (2 m hints), with 1 there is no runner-up for the uniqueness test
+  // and the half-turned fit above was accepted by the gates of that day.
+  unsigned int init_refine_candidates = 3; // distinct coarse results wanted
+  unsigned int init_max_refinements = 6;   // coarse ICPs at most
+  // Two results are distinct beyond this distance or this rotation angle.
+  double init_separation_distance = 0.25; // m
+  double init_separation_angle = 0.1745;  // rad, 10 deg
+  // The runner-up's RMS must exceed this times the best RMS. The correct
+  // results that had a runner-up measured 2.9 to 10.1 times (0b); no wrong
+  // result ever reached this test (the RMS or matched gates stopped it), so
+  // 1.5 is a margin, not a measured edge.
+  double init_uniqueness_ratio = 1.5; // >= 1
+  // Degeneracy of the best result: smallest eigenvalue of the translation /
+  // rotation block of the point-to-plane information, per matched point
+  // (InitialAligner.hh). The defaults sit between a synthetic corridor (0.0036,
+  // 0.49 m^2) and the recordings (0.19 to 0.24, 1.7 to 1.8 m^2), Step 4b;
+  // the grid of Step 0b found 0.225 and 1.26 as the smallest of a correct
+  // result and no degenerate scene (0b: unchanged, no degenerate real scene).
+  double init_min_translation_information = 0.03; // dimensionless, <= 1/3
+  double init_min_rotation_information = 0.1;     // m^2
+
+  // --- Stillness of the init window ---
+  double still_max_gyro = 0.05; // rad/s, norm of the gyro
+  // m/s^2: distance of the scaled specific force's norm from g.
+  double still_max_accel_deviation = 0.5;
+  // This many contiguous samples above a threshold count as motion.
+  unsigned int still_motion_samples = 5;
+
+  // --- Lost and recovery (consecutive scans, on Slam::lastFit()). Provisional
+  // (0b), revisit in Step 4e: the per-scan fit of the mapping runs of five
+  // recordings had final RMS up to 33 mm (99.9th percentile 31 mm) and matched
+  // fractions down to 0.75 (0.1th percentile 0.79), so 0.08 m / 0.5 sit at 2.4
+  // and 1.5 times the worst scan and the recovery gates (0.05 m / 0.7) above
+  // the worst tracked scan. Not measured: real losses, which need Step 4e. ---
+  double lost_min_matched_fraction = 0.5; // [0, 1]
+  double lost_max_rms = 0.08;             // m
+  unsigned int lost_scans = 5;
+  double recover_min_matched_fraction = 0.7; // [0, 1], >= the lost one
+  double recover_max_rms = 0.05;             // m, <= the lost one
+  unsigned int recover_scans = 5;
+  double lost_timeout_s = 10.0; // s lost before waiting for a pose
+};
+
 /**
  * @brief sensor data preprocessor
  *
@@ -242,7 +411,9 @@ struct SlamConfiguration {
   SlamParameters parameters;
   MapParameters map_parameters;
   SlamStrategy strategy = SlamStrategy::Odometry;
-  PoseGraphParameters pose_graph; // used when strategy == PoseGraph
+  PoseGraphParameters pose_graph;      // used when strategy == PoseGraph
+  SlamMode mode = SlamMode::Mapping;   // the start mode
+  LocalizationParameters localization; // used when mode == Localization
 
   friend std::ostream &operator<<(std::ostream &os, SlamConfiguration config) {
     os << "IMU: " << config.with_imu << "\n"
@@ -273,7 +444,18 @@ struct SlamConfiguration {
        << config.parameters.max_correspondence_distance << "\n"
        << "IMU Fusion: " << toString(config.parameters.imu_fusion) << "\n"
        << "Threads: " << config.parameters.num_threads << "\n"
-       << "Strategy: " << toString(config.strategy) << "\n";
+       << "Strategy: " << toString(config.strategy) << "\n"
+       << "Mode: " << toString(config.mode) << "\n";
+    if (config.mode == SlamMode::Localization) {
+      const auto &loc = config.localization;
+      os << "# Localization Parameters #" << "\n"
+         << "Map: " << loc.map << "\n"
+         << "Initial pose: [" << loc.initial_pose.x << " " << loc.initial_pose.y
+         << " " << loc.initial_pose.z << " " << loc.initial_pose.heading
+         << "] (x y z heading)\n"
+         << "Initial position sigma: " << loc.initial_position_sigma << "\n"
+         << "Initial heading sigma: " << loc.initial_heading_sigma << "\n";
+    }
     if (config.strategy == SlamStrategy::PoseGraph) {
       const auto &pg = config.pose_graph;
       os << "# Pose Graph Parameters #" << "\n"

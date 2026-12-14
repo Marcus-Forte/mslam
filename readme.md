@@ -547,9 +547,8 @@ to localization.
   recording, because the walk leaves the 400-scan map.
 - A live run equals the synchronous replay bit for bit when the requests are
   applied at the same scans (`SlamLocalizationSwitch`).
-- From the client: `client/tools/set_mode.py` and the viewer's Mode buttons (in a
-  session that started in mapping the buttons appear only after the first request,
-  e.g. `uv run python tools/set_mode.py mapping`; see `client/README.md`).
+- From the client: `client/tools/set_mode.py` and the viewer's Mode buttons (shown
+  from the start in both modes; see `client/README.md`).
 
 ### The real-time deadline (MSLAM-REQ-005)
 
@@ -1380,11 +1379,10 @@ localization, a `SetPose` after a switch to mapping) or `SUPERSEDED`. `Start`,
 `Stop` and `Reset` still return OK silently when no control is attached.
 
 `GetStatus` carries the localization status (`SlamStatus.localization`, absent
-from a server that has not published one; its state is then `UNKNOWN`; a
-localization start publishes it at once, but a mapping start only after the first
-`SetMode` or `SetPose` request or a mode switch, so the viewer's mode controls
-stay hidden in a mapping session until then, for example after `client/tools/set_mode.py
-mapping`), which the
+from a server that has not published one, an old server; its state is then
+`UNKNOWN`; a localization start and a mapping start both publish it at once, with
+the mode `mapping` and the state `UNKNOWN` in a mapping start, so the viewer's mode
+controls show from the start), which the
 pipeline publishes through `ISlamOutput::updateLocalizationStatus()` once per
 scan in localization and at every change: the `state`; `last_request` and the
 last 8 `recent_requests` with their results; the `episode_request_id`, the id of

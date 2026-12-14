@@ -1090,6 +1090,24 @@ TEST(SlamServerControl, AnOldStyleStatusIsUnknownAndMapping) {
   EXPECT_EQ(status.localization().last_request().request_id(), 0U);
 }
 
+TEST(SlamServerControl, AMappingStatusIsServedAsMappingWithAnUnknownState) {
+  RunningServer rs;
+  // What a mapping start publishes at construction (SlamPipeline): the client
+  // then shows its mode and pose controls without waiting for a request.
+  mslam::LocalizationStatus mapping;
+  mapping.mode = mslam::SlamMode::Mapping;
+  rs.server.updateMode(mslam::SlamMode::Mapping);
+  rs.server.updateLocalizationStatus(mapping);
+  grpc::ClientContext context;
+  context.set_deadline(std::chrono::system_clock::now() + 5s);
+  sensors::SlamStatus status;
+  ASSERT_TRUE(rs.stub->GetStatus(&context, sensors::Empty{}, &status).ok());
+  EXPECT_EQ(status.mode(), sensors::SLAM_MODE_MAPPING);
+  ASSERT_TRUE(status.has_localization());
+  EXPECT_EQ(status.localization().state(), sensors::LOCALIZATION_STATE_UNKNOWN);
+  EXPECT_EQ(status.localization().last_request().request_id(), 0U);
+}
+
 TEST(SlamServerControl, PosesCarryTheStateAndTheMode) {
   RunningServer rs;
   const auto next_pose = [&](const std::function<void()> &publish) {

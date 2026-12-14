@@ -76,6 +76,9 @@ SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
     status.strategy = SlamStrategy::PoseGraph;
     output_.updateGraphStatus(status);
   }
+  // Both starts publish the status at once: a viewer that asks before any
+  // request would otherwise find none and hide the mode and pose controls.
+  publishStatus();
   if (config_.preprocessor.deskew && !config_.with_imu) {
     // Said once here, not on every scan.
     logger_->warn("preprocessor.deskew is on but the IMU is off (imu: false): "

@@ -2013,8 +2013,10 @@ Each step is one engineer task with its tests, reviewed before the next.
       or a switch (the constructor calls `publishStatus()` only for a
       localization start, `SlamPipeline.cc:137`), so the viewer's Mode buttons
       and Set pose folder stay hidden in a mapping session until
-      `tools/set_mode.py mapping` is run once; documented as a known limit, not
-      fixed (found by the coordinator's live demo). (2) The readme said the
+      `tools/set_mode.py mapping` is run once (found by the coordinator's live
+      demo). Fixed on 2026-12-14: the constructor's mapping branch now calls
+      `publishStatus()` too (the cause was that only the localization branch
+      did). (2) The readme said the
       client was a later step, the pipeline's own start "will pass" the
       preprocessed window, and arch.md that Step 4e was not in its part: all
       stale, rewritten to the code. (3) `GetMap`'s client-side failure is given as

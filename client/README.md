@@ -87,11 +87,9 @@ uv run python tools/set_mode.py localization   # or mapping
   (`INVALID_ARGUMENT`, `FAILED_PRECONDITION` such as `SetPose` in the mapping mode, `UNAVAILABLE` while the server has
   no SLAM loop yet), with its details printed; 2 timeout, or the server unreachable.
 
-**Viewer.** The controls appear when the server's status has a localization part, next to Start, Stop and Reset. Known
-limit: a localization start publishes that status at once, but a mapping start does not publish one until the first
-`SetMode` or `SetPose` request (or a mode switch), so in a mapping session the Mode buttons and the Set pose folder stay
-hidden until someone sends one request, for example `uv run python tools/set_mode.py mapping` (a no-op that makes the
-server publish its status). Not fixed yet (found 2026-12-14). The controls:
+**Viewer.** The controls appear when the server's status has a localization part, next to Start, Stop and Reset. Both a
+localization start and a mapping start publish that status at once, so the controls show from the start in either mode;
+a server from before localization has no such part and the viewer then shows none of them. The controls:
 
 - A row under the LEDs, `Mode: mapping`, or `Mode: localization, <state>` with the state Initializing, Tracking, Lost
   or Waiting for pose (the last two in bold), and a second row with the last alignment (reason, matched fraction, RMS)
@@ -134,9 +132,8 @@ replay and `tools/` commands below ran as written. The viewer itself was not dri
    first window is rejected (`low_matched_fraction`) and `set_pose.py` is accepted (matched 100.0 %, RMS 10.4 mm, exit
    0). Keep the sensor still while the window fills: during motion the request times out (exit 2).
 5. Switch mode with the **Mode** buttons or `uv run python tools/set_mode.py mapping` (applied, then `localization`
-   applied; a second `mapping` says `no-op`). In a session that started in mapping the buttons are hidden until the
-   first request: run `tools/set_mode.py mapping` once (see "Viewer" above). Switching to mapping extends the loaded
-   map from the current pose; it is refused unless the state is Tracking.
+   applied; a second `mapping` says `no-op`). Switching to mapping extends the loaded map from the current pose; it is
+   refused unless the state is Tracking.
 
 ## Map stream
 

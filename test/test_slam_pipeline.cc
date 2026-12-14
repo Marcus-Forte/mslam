@@ -2896,6 +2896,44 @@ TEST(SlamPipelineStatus, OneCallPerLocalizationScanAndOnePerChange) {
   EXPECT_EQ(f.output.statuses_.back().last_request.id, 5U);
 }
 
+// A viewer that asks before any request must find a status: the mapping start
+// publishes one at construction, like the localization start.
+void expectOneMappingStatusAtStart(const RecordingOutput &output) {
+  ASSERT_EQ(output.statuses_.size(), 1U);
+  const auto &status = output.statuses_.front();
+  EXPECT_EQ(status.mode, mslam::SlamMode::Mapping);
+  EXPECT_EQ(status.last_request.id, 0U);
+  EXPECT_TRUE(status.recent_requests.empty());
+  EXPECT_EQ(status.episode_request_id, 0U);
+  EXPECT_FALSE(status.has_alignment);
+  EXPECT_FALSE(status.has_tracking_fit);
+  EXPECT_EQ(status.map_points, 0U);
+  EXPECT_EQ(status.map_voxels, 0U);
+}
+
+TEST(SlamPipelineStatus,
+     AMappingStartPublishesOneStatusWithTheOdometryStrategy) {
+  Fixture f;
+  expectOneMappingStatusAtStart(f.output);
+  // Scans do not repeat it, and a reset in mapping keeps it as it is.
+  const auto scan = roomScan();
+  for (int i = 0; i < mslam::SlamPipeline::kInitScans + 2; ++i) {
+    f.pipeline.processScan(scan, {});
+  }
+  EXPECT_EQ(f.output.statuses_.size(), 1U);
+  f.pipeline.reset();
+  EXPECT_EQ(f.output.statuses_.size(), 1U);
+}
+
+TEST(SlamPipelineStatus, AMappingStartPublishesOneStatusWithThePoseGraph) {
+  auto config = testConfig();
+  config.strategy = mslam::SlamStrategy::PoseGraph;
+  config.pose_graph.synchronous = true;
+  Fixture f(config);
+  expectOneMappingStatusAtStart(f.output);
+  EXPECT_EQ(f.output.graph_status_updates_, 1);
+}
+
 TEST(SlamPipelineStatus, ModeRequestsEndAsAppliedNoOpOrRefused) {
   LocalizationFixture f(localizationConfig(), /*localized_start=*/false);
   // Seeding: refused, with the pipeline's reason.

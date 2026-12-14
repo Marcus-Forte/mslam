@@ -12,4 +12,7 @@ __pycache__/
 # PLY scans
 /*.ply
 
+# TUM Trajectories
+/*.tum
+
 .DS_Store

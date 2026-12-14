@@ -1,4 +1,4 @@
-# mslam: Minimal Slam by Marcus
+# mSLAM: Minimal SLAM by Marcus
 
 ## Configuration
 

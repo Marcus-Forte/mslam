@@ -1813,7 +1813,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       never initializes from its start: the sensor moves in the init window).
       The aligner's three workspaces have a cache each, bounded the same way
       and not counted by the `normal cache:` line.
-- [ ] **Step 8, ground truth and references.**
+- [x] **Step 8, ground truth and references** (done 2026-12-14, result below).
   - Simulator, on the macOS host:
     - a `two_rooms` map built from the ground truth (`--gt-log`, then TUM,
       then `dense_cloud`);
@@ -1824,6 +1824,143 @@ Each step is one engineer task with its tests, reviewed before the next.
   - The odometry and pose-graph `bench_slam` poses and the `register_scans`
     references are unchanged to the last digit.
   - `ctest --preset gcc` and every integration suite pass.
+  - **Result (2026-12-14).** No C++ changed, so the `bench_slam` /
+    `register_scans` references hold by construction (the binaries are the
+    ones of `3cbbfee`; not re-compared). `cmake --build --preset build-gcc`
+    had nothing to rebuild and left no formatting diff. `ctest --preset gcc`:
+    762 of 762 passed, 34.1 s; `ctest --preset gcc-integration`: 6 of 6
+    suites passed, 72.7 s; `cd simulator && uv run pytest`: 100 passed (87 +
+    13 new), 15.9 s. Dev container aarch64, GCC 16, 11 hardware threads.
+    - Tools (host, Python): `msim gt-to-tum gt.csv -o out.tum [--frame
+      world|first]` (new `msim/tum.py`: the stamp is formatted from integer
+      ns, `1000.047995000`, never through a double; header `# deskew =
+      translation`, frame, source) and `msim compare` reading a CSV or a TUM
+      (by content; TUM offset 0, CSV 47.995 ms: `ScanRecord::stamp_ns` and the
+      gt-log are both the scan's last point, checked against
+      `ImuScanSynchronizer::scanEndTimestamp`: the first TUM stamp of a run is
+      the gt-log's first, `1000.047995000`), `--frame first|world`,
+      `--frame-of other_gt.csv`, the count of estimate rows without a match
+      and the rows before initialization apart (a localization TUM repeats the
+      accepted pose in the init window: found as the leading identical rows or
+      `--after-init N`; a mapping TUM: `# seed rows = N`). Tests:
+      `simulator/tests/test_truth_tum.py`. Driver:
+      `test/localization_truth.py` (`--check`, `--perturbed`, `--record`;
+      about 27 s without the grid, 65 s with it). Documented in
+      `simulator/readme.md`.
+    - Setup: `two_rooms` scene, measured pattern, default noise (none),
+      `msim serve --headless --unpaced --no-wait-for-clients --gt-log
+      --record --exit-when-done` (re-recording gives files byte-identical to
+      those of Step 0b). Truth map: `msim gt-to-tum loop_gt.csv --frame world`,
+      then `dense_cloud -c test/integration/mslam_sim.jsonc -t loop_gt_world.tum
+      -o loop_gt_map.ply --voxel 0.05 two_rooms_loop.pbscan`: 829 of 829
+      scans, 828 translated, 1 rotation-only, 7958400 read, 131954 kept,
+      2.1 MB, 0.4 s, no mode warning.
+    - **Map checks.** Loaded by `bench_slam --map`: 130705 points kept in
+      34062 voxels of 0.1 m, no floor-normal warning (and no provenance
+      comments to compare: `dense_cloud` writes none). Bounding box x -3.9 to
+      9.9, y -2.901 to 2.9, z 0 to 2.8: the scene's inner faces (centre lines
+      -4 to 10 and +-3, 0.1 m inside; wall height 2.8; floor at z = 0). Plane
+      thickness (`test/plane_thickness.py`, 0.1 m radius, 13167 planar
+      patches) median 0.02 mm, p90 0.07 mm (AGENTS.md: 0.04 / 0.07 mm for
+      truth plus translation deskew on this scene). The SLAM map of the loop
+      (`bench_slam mslam_sim_pose_graph.jsonc --save-map`, 61 keyframes, 25 of
+      25 loops accepted, 118927 points): 0.11 mm median, 0.24 mm p90.
+    - **Finding: the integration configs reject this start.** With
+      `min_intensity` 50 (tuned on real recordings) the window of
+      `two_rooms_relocalize` keeps too few floor and ceiling returns: the
+      aligner ends `degenerate`, translation information 0.0252 against the
+      0.03 gate (matched 98.0 %, RMS 12.2 mm), in the truth map with both
+      `mslam.jsonc` and `mslam_pose_graph.jsonc` (3 windows, then
+      `waiting_for_pose`, no TUM row). The information falls with the
+      threshold, truth map built with each value: 0.27 at 0, 0.28 at 20, 0.19
+      at 35, 0.025 at 50. A threshold of 0 against a map built with 50 ends
+      `low_matched_fraction` (86.7 %): the map and the run must use the same
+      value (the loader warns). The SLAM-built map of the loop with 50
+      (`loop_pg.ply`, Step 0b) accepts it (information 0.054). Step 0b
+      measured this start with raw windows, not preprocessed ones, so it did
+      not see it. The runs below use `test/integration/mslam_sim.jsonc` and
+      `mslam_sim_pose_graph.jsonc` (the integration configs with
+      `min_intensity` 0, new), the maps built with the same value. Real
+      recordings are unaffected (0.19 to 0.24 at 50), but the gate is a
+      property of the scene's horizontal surfaces: a room with an empty ceiling
+      and floor seen at grazing angles can fail it. Not changed here.
+    - **Runs** (`test/localization_truth.py`; position mm and rotation mrad
+      over the rows after the init window, against the truth of the run;
+      `--frame world` for (a) and (d), `--frame-of loop_gt.csv` for (c),
+      `--frame first` for (e); init = the error of the accepted pose, rows 0 to
+      9 repeat it; every run accepted at scan 10, confirmed at 11, 0 Lost, 0
+      estimate rows without a match):
+
+      | run | rows | init | mean | rms | max | final | rot mean | rot max |
+      | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+      | (a) relocalize in the truth map, true start (-1.0 -1.5 1.2, 75 deg) | 799 | 0.10 | 0.47 | 0.74 | 7.90 | 0.14 | 0.08 | 0.98 |
+      | (c) the same in the SLAM map of the loop, start (1.5 -1.5 0), 75 deg | 799 | 0.21 | 0.85 | 1.10 | 6.86 | 0.58 | 0.14 | 1.18 |
+      | (d) the loop in the truth map, start (-2.5 0 1.2), heading 0 | 819 | 0.08 | 0.28 | 0.37 | 2.25 | 0.22 | 0.06 | 0.31 |
+      | (e) mapping the loop, `mslam.jsonc` (odometry), rows after the 10 seeds | 819 | - | 2.32 | 3.52 | 22.93 | 0.62 | 0.45 | 2.95 |
+      | (e) `mslam_pose_graph.jsonc` | 819 | - | 4.26 | 5.12 | 22.69 | 0.62 | 0.95 | 4.63 |
+      | (e) `mslam_sim.jsonc` (odometry, `min_intensity` 0) | 819 | - | 0.67 | 1.06 | 13.83 | 0.31 | 0.09 | 0.70 |
+      | (e) `mslam_sim_pose_graph.jsonc` | 819 | - | 0.75 | 1.12 | 13.47 | 0.30 | 0.10 | 0.70 |
+
+      (a), (c) and (d) with `mslam_sim_pose_graph.jsonc` give the same figures
+      as with `mslam_sim.jsonc` (the strategy does nothing in localization;
+      the TUMs differ only in their header). (a) at `--threads 4` is
+      byte-identical to the 1-thread TUM. The mapping figures of (e) with
+      `mslam.jsonc` reproduce AGENTS.md's (mean 2.3 mm, max 22.9 mm).
+      - The map's own error is (c) minus (a): the mean goes from 0.47 to 0.85
+        mm, the median from 0.30 to 0.68, p90 from 1.01 to 1.59, p99 from 2.51
+        to 3.70 mm; rotation mean 0.08 to 0.14 mrad. Its maximum is not the
+        same scan: 6.86 mm at row 545 in room B, against the start-up
+        transient of (a) (below), which is 4.25 mm in (c).
+      - The worst row of (a), 7.90 mm, is row 14, the fifth tracked scan, with
+        the sensor still (ground-truth speed 0; z 1.2079 m, rotation 0.88
+        mrad): a start-up transient of the IMU factor and the preintegration.
+        The next rows are 4.2, 1.1 and 2.6 mm; the p99 of the run is 2.5 mm.
+        Not investigated further.
+      - Localizing in the truth map is 0.47 mm on average against 0.67 mm for
+        mapping with the same preprocessing (`mslam_sim.jsonc`), and 4.9 times
+        tighter than mapping with the integration config (2.32 mm; the two
+        configs differ only in `min_intensity`). `mslam_pose_graph.jsonc`
+        maps worse than odometry against the truth (4.26 against 2.32 mm,
+        rotation mean 0.95 against 0.45 mrad) while the sim configuration
+        shows no such gap (0.75 against 0.67 mm): not investigated.
+    - **Perturbed hints** (run (a), `mslam_sim.jsonc`, `--perturbed`, 18
+      hints in the world frame, default window 0.5 m / 15 deg): position only,
+      0.10 m towards 45 deg, 0.25 m towards 180 and 90 deg, 0.50 m towards 0,
+      135 and 270 deg; heading only, +-5, +-10 and +-15 deg; combined, 0.10 m
+      towards 90 deg and +5 deg, 0.25 m towards 45 deg and +10 deg, 0.25 m
+      towards 225 deg and -10 deg, 0.50 m towards 0 deg and +15 deg, 0.50 m
+      towards 180 deg and -15 deg, 0.50 m towards 90 deg and -15 deg. All 18
+      accepted at scan 10 with the same init pose error, 0.0985 mm and 0.047
+      mrad, and the same tracking error (mean 0.466 mm, max 7.90 mm, rot mean
+      0.079 mrad, max 0.98) as the true hint. The TUMs are not byte-identical
+      (the aligner starts elsewhere), but their poses differ by at most 0.24
+      um from the true-hint run, so the tracking does not depend on the hint.
+      Beyond the window (by hand, the same run, one hint each): accepted at
+      0.75 m (x), 1.0 m (x, and y), +20 deg and +30 deg, with the same fit
+      (3.68 mm RMS, 99.9 %); rejected, `low_matched_fraction` and then
+      `waiting_for_pose` after the 3 windows, at 1.5 m (x; 74.3 %), +62 deg
+      (49.1 %) and +180 deg (90.8 %, 15.4 mm). So on this scene the basin is
+      wider than the 0.5 m / 15 deg contract, and the gate rejects what
+      Step 0b measured it to reject.
+    - **Bound** (Acceptance): run (a), after the init window, with the truth
+      map and the true or any perturbed hint inside the window: accepted at
+      scan 10 with no Lost scan and every scan matched; init pose error at most
+      1 mm (measured 0.10); mean position error at most 1.5 mm (0.47; 3 times);
+      max position error at most 12 mm (7.90; 1.5 times, the start-up
+      transient, which is the figure that moves with the compiler and CPU);
+      mean rotation error at most 0.3 mrad (0.08; about 4 times). The mean and
+      the init error have the large margins because they are what a regression
+      in the registration or the frame would move first; the maximum is a
+      single scan. For scale, the same bound's figures for mapping on this
+      scene are 2.3 mm and 22.9 mm (mean, max): a localization that is no
+      better than mapping has lost its map. This bounds the noise-free
+      simulator only: no range, intensity or IMU noise, a box world, a map
+      built from the exact poses; the real-data check is the cross-session
+      pairs of Step 4e, which have no truth. `test/localization_truth.py
+      --check` exits 1 outside it (checked with a tightened maximum).
+    - Not done: the grid is on one scene with one start; no noise (`--range-noise`,
+      `--imu-*`) was tried; (b) used only `mslam_sim.jsonc`; (e) is one
+      trajectory.
 - [ ] **Step 9, docs.**
   - readme: the strategy table, and a Localization section (making a map, the
     origin, the command line, the states, the REQ-005 exemption, the `GetMap`
@@ -1848,7 +1985,11 @@ Each step is one engineer task with its tests, reviewed before the next.
 - The runtime switch: mapping → localization → mapping in a replay shows no
   pose jump at either switch, the frozen map is not written while localizing,
   and the extended map contains it; the same over gRPC from the client.
-- Simulator error within a bound set by the first measurement.
+- Simulator error within a bound set by the first measurement (Step 8):
+  `test/localization_truth.py --check`, run (a), the truth map and the true
+  start: accepted at scan 10, no Lost scan, init pose error <= 1 mm, tracked
+  rows mean <= 1.5 mm and max <= 12 mm, mean rotation <= 0.3 mrad (measured
+  0.10, 0.47, 7.90 mm and 0.08 mrad). Noise-free simulator only.
 - Time per scan no more than odometry's on the same recording, and lower once
   Step 7 lands. Without the normal cache it only saves `map_insert`: 13.8 of
   1759 ms.

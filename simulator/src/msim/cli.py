@@ -125,9 +125,17 @@ def _cmd_check(a) -> int:
 
 
 def _cmd_compare(a) -> int:
-    from .compare import compare, load_bench_trajectory, load_gt
-    err = compare(load_gt(a.gt), load_bench_trajectory(a.estimate), a.offset_ns)
+    from .compare import compare, load_estimate, load_gt
+    err = compare(load_gt(a.gt), load_estimate(a.estimate), a.offset_ns, a.frame,
+                  load_gt(a.frame_of) if a.frame_of else None, a.after_init)
     print(err.summary())
+    return 0
+
+
+def _cmd_gt_to_tum(a) -> int:
+    from .compare import gt_to_tum
+    n = gt_to_tum(a.gt, a.output, a.frame)
+    print(f"wrote {a.output}: {n} rows, frame {a.frame}")
     return 0
 
 
@@ -172,10 +180,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--scans", type=int, help="stop after this many scans")
     p.add_argument("--imu-queue", type=int, default=1000)
     p.add_argument("--scan-queue", type=int, default=5)
-    p = sub.add_parser("compare", help="compare a bench_slam --trajectory CSV with the ground-truth log")
+    p = sub.add_parser("compare", help="compare a bench_slam --trajectory CSV or a TUM file with the ground-truth log")
     p.add_argument("gt")
-    p.add_argument("estimate")
-    p.add_argument("--offset-ns", type=int, default=47_995_000)
+    p.add_argument("estimate", help="bench_slam --trajectory CSV or TUM file (bench_slam --tum, mslam -t), by content")
+    p.add_argument("--offset-ns", type=int, default=None,
+                   help="estimate stamp + offset = ground-truth stamp; default 47995000 for the CSV (stamped with "
+                        "the first point), 0 for TUM (stamped with the last point, like the ground truth)")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--frame", choices=["first", "world"], default="first",
+                   help="first (default): ground truth re-anchored to its own first pose, for a mapping run; "
+                        "world: not re-anchored, for a localization run against a map in world coordinates")
+    g.add_argument("--frame-of", metavar="OTHER_GT.csv",
+                   help="ground truth expressed in the first-pose frame of ANOTHER ground-truth log: a "
+                        "localization run against a map that a mapping run of that trajectory built")
+    p.add_argument("--after-init", type=int, default=None, metavar="N",
+                   help="also report the rows from this estimate row on (0-based); default: the first row whose "
+                        "pose is tracked, found from the TUM header when it says so")
+    p = sub.add_parser("gt-to-tum", help="write a --gt-log CSV as a TUM trajectory (dense_cloud -t, evo)")
+    p.add_argument("gt")
+    p.add_argument("-o", "--output", required=True)
+    p.add_argument("--frame", choices=["world", "first"], default="world",
+                   help="world (default): the simulator's frame, floor at z = 0; first: re-anchored to the first "
+                        "pose like msim compare (mslam's mapping frame)")
     p = sub.add_parser("gen-pattern", help="measure the Mid360 scan pattern of a .pbscan recording")
     p.add_argument("recording", nargs="?", help="default: ../test/data/living_room_garden.pbscan")
     p.add_argument("-o", "--output", help="default: out/mid360_pattern.npz (what --pattern measured loads)")
@@ -185,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO, format="%(name)s: %(message)s")
     handlers = {"serve": _cmd_serve, "gen-scene": _cmd_gen_scene, "gen-trajectory": _cmd_gen_traj,
-                "check": _cmd_check, "compare": _cmd_compare, "gen-proto": _cmd_gen_proto,
+                "check": _cmd_check, "compare": _cmd_compare, "gt-to-tum": _cmd_gt_to_tum, "gen-proto": _cmd_gen_proto,
                 "gen-pattern": _cmd_gen_pattern}
     return handlers[a.cmd](a)
 

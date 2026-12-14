@@ -1,0 +1,41 @@
+// Simulator variant of mslam.jsonc (todo.md, localization Step 8): the same settings with
+// preprocessor.min_intensity 0 instead of 50 (tuned on real recordings). With 50 the
+// start view of two_rooms_relocalize keeps too few floor and ceiling returns (their
+// calibrated intensity falls at grazing angles): the window's translation information
+// is 0.025, under the aligner's 0.03 gate, and the start is rejected as degenerate.
+// Measured against the same truth map built with each value: 0.27 at min_intensity 0,
+// 0.28 at 20, 0.19 at 35, 0.025 at 50. A map for these runs must be built with the same
+// value (dense_cloud -c this file).
+// SLAM configuration scoped to the integration test. Pinned on purpose so the
+// regression assertion does not depend on config/mslam.jsonc, which is tuned
+// interactively. Values match the run used to calibrate the origin tolerance.
+{
+    "imu": true,
+    "lidar": true,
+    "camera": false,
+    "imu_acceleration_scale": 9.80665,
+    "log_level": "info", // trace || debug || info || warning || error
+    "map_type": "voxel",
+    "remote_scanner": "localhost:50051", // the integration test connects directly to its own replay server
+
+    "preprocessor": {
+        "voxel_size": 0.1,
+        "min_distance_to_center": 1.0,
+        "min_intensity": 0, // 50 in mslam.jsonc, see the note at the top
+        "downsample_filter": "voxel_hash",
+        "deskew": true,
+        "points_per_second": 200000
+    },
+    "map": {
+        "resolution": 0.1,
+        "max_points_per_voxel": 5,
+        "max_voxels": 0,
+        "max_range": 0
+    },
+
+    "slam": {
+        "optimizer_iterations": 3,
+        "reg_iterations": 3,
+        "max_correspondence_distance": 0.3
+    }
+}

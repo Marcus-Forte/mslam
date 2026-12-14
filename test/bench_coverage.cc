@@ -1,5 +1,5 @@
 // How much of each scan lies on a map, for a given trajectory. A diagnostic of
-// the localization work (todo.md, Step 4e), not a test.
+// the localization work (docs/localization_history.md, Step 4e), not a test.
 //
 //   bench_coverage -c <config.jsonc> -t <trajectory.tum|csv> -m <map.ply>
 //                  [--gate <m>] [--search-radius <voxels>] <recording.pbscan>

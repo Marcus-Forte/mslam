@@ -146,12 +146,13 @@ keys the sizes, steps and gates > 0, `init_max_refinements` >=
 `init_coarse_voxel` and the two information thresholds >= 0. The errors name
 `localization.<key>`.
 
-The initial-alignment defaults (`init_*`) were set from measurements (todo.md,
-"Step 0b"): the success rate per hint error, the gates and the search sizes. The
-**Lost and recovery values (`lost_*`, `recover_*`, `lost_timeout_s`) are untuned
-defaults**: they sit just outside the per-scan fit of the five mapping
-recordings, and the only real Lost case measured is `full-house-fast` in the
-`full-house` map, where the sensor leaves the mapped area (todo.md, Step 4e).
+The initial-alignment defaults (`init_*`) were set from measurements
+(docs/localization_history.md, "Step 0b"): the success rate per hint error, the
+gates and the search sizes. The **Lost and recovery values (`lost_*`,
+`recover_*`, `lost_timeout_s`) are untuned defaults**: they sit just outside the
+per-scan fit of the five mapping recordings, and the only real Lost case
+measured is `full-house-fast` in the `full-house` map, where the sensor leaves
+the mapped area (docs/localization_history.md, Step 4e).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -287,8 +288,8 @@ localization described under "Localization", "States".
 sensor is placed in it once, and every scan is then only registered against it.
 Nothing is added to the map and the pose is in the map's frame. This section is
 the user guide. The design is in `docs/arch.md` ("Localization", "Switching
-modes"); the measurements and the history are in `todo.md` ("Localization-only
-mode"). The configuration keys are in "Configuration", "Mode (`slam.mode`)".
+modes"); the measurements and the history are in `docs/localization_history.md`.
+The configuration keys are in "Configuration", "Mode (`slam.mode`)".
 
 ### Making a map
 
@@ -359,11 +360,12 @@ voxel size, `min_distance_to_center`, `deskew` and its translation, and
 it, and a scan filtered differently does not look like the map. On load the
 program compares those settings with the PLY's comments and logs one warning per
 difference (`min_intensity: the map was made with 50, the configuration has 0`);
-`points_per_second` is not compared. It also checks the floor: a warning when the
-dominant near-horizontal surface is more than 10 deg from +z, or when fewer than
-5 % of the planar voxels are near-horizontal. Both are warnings only. Measured
-effect of a mismatch (todo.md, Step 8): a map made with `min_intensity` 50 and a
-run with 0 ended `low_matched_fraction` (86.7 % matched).
+`points_per_second` is not compared. It also checks the floor: a warning when
+the dominant near-horizontal surface is more than 10 deg from +z, or when fewer
+than 5 % of the planar voxels are near-horizontal. Both are warnings only.
+Measured effect of a mismatch (docs/localization_history.md, Step 8): a map made
+with `min_intensity` 50 and a run with 0 ended `low_matched_fraction` (86.7 %
+matched).
 
 ### The origin and the map frame
 
@@ -383,17 +385,18 @@ The sensor does not know where it is in the map; you tell it, roughly:
   map's x axis (`atan2(R(1,0), R(0,0))`). It is not the `rz` of the pose that
   mslam prints, which is an Euler angle in `Rx * Ry * Rz`. Roll and pitch are never
   given: they come from the accelerometer.
-- `initial_position_sigma` (0.5 m) and `initial_heading_sigma` (0.26 rad, 15 deg)
-  are the window the alignment searches around the hint: a grid of candidate
-  headings (every `init_heading_step`, 30 deg; a sigma of pi or more is a full
-  sweep) and positions (every `init_position_step`, 1 m). Measured (todo.md, Step
-  0b, simulator and recordings, hints off in x and y and in heading only): with the default
-  window a hint within 0.5 m and 15 deg was found in 125 of 126 runs and within 1 m in
-  53 of 56; with a window of 1.5 m and pi every hint tried (up to 2 m and 180 deg)
-  was found in 713 of 714 runs. A wider window costs time (60 candidates took
-  0.8 s at 1 thread in the dev container, a single candidate about 0.1 s) and more than
-  `init_max_candidates` is refused. Give a heading you are sure of within 15 deg,
-  or widen the window.
+- `initial_position_sigma` (0.5 m) and `initial_heading_sigma` (0.26 rad, 15
+  deg) are the window the alignment searches around the hint: a grid of
+  candidate headings (every `init_heading_step`, 30 deg; a sigma of pi or more
+  is a full sweep) and positions (every `init_position_step`, 1 m). Measured
+  (docs/localization_history.md, Step 0b, simulator and recordings, hints off in
+  x and y and in heading only): with the default window a hint within 0.5 m and
+  15 deg was found in 125 of 126 runs and within 1 m in 53 of 56; with a window
+  of 1.5 m and pi every hint tried (up to 2 m and 180 deg) was found in 713 of
+  714 runs. A wider window costs time (60 candidates took 0.8 s at 1 thread in
+  the dev container, a single candidate about 0.1 s) and more than
+  `init_max_candidates` is refused. Give a heading you are sure of within 15
+  deg, or widen the window.
 - z is taken as given: the ICP refines it, but a z error was not measured
   (the hints of the measurements were in x, y and heading). The viewer cannot give
   a z, so `SetPose` without one keeps the current z.
@@ -596,17 +599,19 @@ There is no ground truth on the real recordings, so what is known is:
   on reference recordings with ground truth; this only bounds the noise-free
   simulator.
 - **Self-localization on a real recording.** `living_room_garden` in its own
-  pose-graph map: accepted at scan 10, confirmed at 11, 1119 tracked, 0 Lost. Its
-  rows deviate from the mapping run's by a median of 4.0 mm / 1.2 mrad, p99 28.6 mm
-  / 8.4 mrad, max 61.6 mm (todo.md, Steps 4d and 4e). That is not a localization
-  defect: the odometry and pose-graph mapping rows differ from each other by up to
-  28.6 mm, and both trajectories fit the frozen map equally well; the stretch is
-  loosely constrained.
-- **Another session, same house** (todo.md, Step 4e): in the `full-house` map,
-  `living-room-v2` is accepted at scan 10 (RMS 8.1 mm), tracks 1465 scans and ends
-  Tracking; `full-house-fast` is accepted at scan 10 and then leaves the mapped
-  area (Lost at scan 1001, never recovers, WaitingForPose after 10 s). `living_room_garden` in the `full-house` map is rejected in 3 windows
-  (`low_matched_fraction`), which is right: the two places do not overlap.
+  pose-graph map: accepted at scan 10, confirmed at 11, 1119 tracked, 0 Lost.
+  Its rows deviate from the mapping run's by a median of 4.0 mm / 1.2 mrad, p99
+  28.6 mm / 8.4 mrad, max 61.6 mm (docs/localization_history.md, Steps 4d and
+  4e). That is not a localization defect: the odometry and pose-graph mapping
+  rows differ from each other by up to 28.6 mm, and both trajectories fit the
+  frozen map equally well; the stretch is loosely constrained.
+- **Another session, same house** (docs/localization_history.md, Step 4e): in
+  the `full-house` map, `living-room-v2` is accepted at scan 10 (RMS 8.1 mm),
+  tracks 1465 scans and ends Tracking; `full-house-fast` is accepted at scan 10
+  and then leaves the mapped area (Lost at scan 1001, never recovers,
+  WaitingForPose after 10 s). `living_room_garden` in the `full-house` map is
+  rejected in 3 windows (`low_matched_fraction`), which is right: the two places
+  do not overlap.
 - **Gates.** Over a grid of 2040 alignments (10 recording pairs, 102 hints, 2
   windows) the defaults accepted no wrong pose; with the earlier gates (0.03 m,
   0.8) 31 simulator runs were accepted wrong. All of this is measured on the
@@ -622,11 +627,12 @@ There is no ground truth on the real recordings, so what is known is:
 
 - **The map frame must be z up** (see above): maps from a tilted start or another
   tool need a transform first.
-- **Changed scenes** (moved furniture, people): there is no robust loss, and only the
-  gate rejects outliers. A Huber or Cauchy loss was tried on the aligner: on the
-  recordings available, which have hardly any changed surface, it neither helped nor
-  hurt the accepted pose and it narrowed the RMS gap to the wrong results (todo.md,
-  Step 0b); it is off and not a config key.
+- **Changed scenes** (moved furniture, people): there is no robust loss, and
+  only the gate rejects outliers. A Huber or Cauchy loss was tried on the
+  aligner: on the recordings available, which have hardly any changed surface,
+  it neither helped nor hurt the accepted pose and it narrowed the RMS gap to
+  the wrong results (docs/localization_history.md, Step 0b); it is off and not a
+  config key.
 - **Unmapped areas** end in Lost and then WaitingForPose (`full-house-fast` above),
   and only `SetPose` brings the pose back.
 - **The sensor must be still** for the init window (about 0.5 s) and until the first
@@ -1269,7 +1275,7 @@ two trajectories of the same scans with it, not its level). To ask whether
 another session leaves a map, move that session's own mapping trajectory into
 the map's frame (the accepted pose of a localization run is the start) and run
 it on the moved TUM file. Used for the `full-house-fast` in `full-house` case of
-todo.md, Step 4e.
+docs/localization_history.md, Step 4e.
 
 ### `bench_align`: the localization start's initial alignment
 

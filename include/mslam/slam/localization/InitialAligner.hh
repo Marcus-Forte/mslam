@@ -39,8 +39,8 @@ struct SearchRadius {
 };
 SearchRadius searchRadiusForGate(double gate_m, double resolution_m);
 
-/// Every setting of the initial alignment (`localization.init_*`, todo.md
-/// "Localization-only mode", Step 4b). The defaults are those of
+/// Every setting of the initial alignment (`localization.init_*`,
+/// docs/localization_history.md, Step 4b). The defaults are those of
 /// LocalizationParameters.
 struct InitialAlignerParameters {
   // The coarse map (built by LocalizationMap, see coarseMapParameters()).

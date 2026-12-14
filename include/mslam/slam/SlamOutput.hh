@@ -76,11 +76,11 @@ public:
   virtual void clearMap() { reset(); }
 
   /// A new keyframe sequence starts (the pipeline switched to mapping with the
-  /// pose-graph strategy, todo.md "Switching modes at runtime"): the keyframes
-  /// sent so far and their pose table are stale, and the next addKeyframe() has
-  /// id 0 again. Unlike reset() the point map and its epoch stay: the points
-  /// already published remain valid (they are the background of the new
-  /// segment). The default ignores it.
+  /// pose-graph strategy, docs/localization_history.md "Switching modes at
+  /// runtime"): the keyframes sent so far and their pose table are stale, and
+  /// the next addKeyframe() has id 0 again. Unlike reset() the point map and
+  /// its epoch stay: the points already published remain valid (they are the
+  /// background of the new segment). The default ignores it.
   virtual void resetKeyframes() {}
 
   /// Pose-graph strategy: keyframe @p id (consecutive from 0 since the last

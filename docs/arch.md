@@ -610,7 +610,7 @@ the records, so no pose changes. Readme, "Trajectory export (TUM)".
 ## Localization
 
 `slam.mode` localization (user guide: readme, "Localization"; design history:
-todo.md, "Localization-only mode") runs the same `SlamPipeline` with a
+docs/localization_history.md) runs the same `SlamPipeline` with a
 `LocalizationStart` (the loaded `LocalizationMap`, its path and file hash, the
 hints, an optional aligner) and a `Localizer` (the state machine, no I/O). The
 loader (`loadLocalizationMap()`, library `slam_loader`, shared by `mslam`,
@@ -757,19 +757,19 @@ measured Lost case ends in WaitingForPose and needs a `SetPose`.
 ## Switching modes
 
 `SlamPipeline::setMode(SlamMode)` switches a running pipeline between mapping
-and localization (todo.md, "Switching modes at runtime"; the frames it moves
-between are in "Localization", "Frames"). It is called by the
-thread that owns the pipeline, between two scans, and is applied at once; it
-returns a `ModeChange` (switched, no-op when already in the mode, or refused
-with a reason, in which case nothing changed). It is refused with the IMU or
-the LiDAR off, to localization while the first `kInitScans` scans seed the map
-or when nothing was published, and to mapping unless the `Localizer` is in
-`Tracking` with its acceptance confirmed (Initializing, Lost and WaitingForPose
-have no trustworthy pose to map from). `updateMode()` is called at each switch;
-`modeSegments()` lists the stretches in order, each with the registration time
-of its first scan, and the TUM header says them in a `# modes =` line (written
-only when there is more than one, so an unswitched file is unchanged). Every
-row is a map-frame pose in all of them.
+and localization (docs/localization_history.md, "Switching modes at runtime";
+the frames it moves between are in "Localization", "Frames"). It is called by
+the thread that owns the pipeline, between two scans, and is applied at once;
+it returns a `ModeChange` (switched, no-op when already in the mode, or
+refused with a reason, in which case nothing changed). It is refused with the
+IMU or the LiDAR off, to localization while the first `kInitScans` scans seed
+the map or when nothing was published, and to mapping unless the `Localizer`
+is in `Tracking` with its acceptance confirmed (Initializing, Lost and
+WaitingForPose have no trustworthy pose to map from). `updateMode()` is called
+at each switch; `modeSegments()` lists the stretches in order, each with the
+registration time of its first scan, and the TUM header says them in a
+`# modes =` line (written only when there is more than one, so an unswitched
+file is unchanged). Every row is a map-frame pose in all of them.
 
 **Mapping to localization.** With the pose graph the back end is sealed and
 drained first, as `finish()` does, and its final result is applied (the map is

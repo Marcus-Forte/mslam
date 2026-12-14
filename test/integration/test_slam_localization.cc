@@ -1,6 +1,6 @@
-// End-to-end localization (todo.md, Step 4e): a map built by the pipeline
-// inside the test is frozen and the recording is localized in it, through the
-// same SlamPipeline that bench_slam and the live loop drive.
+// End-to-end localization (docs/localization_history.md, Step 4e): a map built
+// by the pipeline inside the test is frozen and the recording is localized in
+// it, through the same SlamPipeline that bench_slam and the live loop drive.
 //
 // Three suites, one CTest entry each (their tests share the replays):
 //
@@ -767,9 +767,10 @@ TEST_F(SlamLocalization, ItsOwnMapIsTrackedToTheEndWithoutALostScan) {
 // mm and 17.2 mrad, the fit is the noisiest of the recording (21 mm RMS, 8 to
 // 14 mm elsewhere), and a localization in the odometry's own map deviates from
 // the odometry rows by up to 34 mm in the same stretch. Both trajectories fit
-// the frozen map equally (todo.md, Step 4e, "Self-localization deviation"). The
-// bounds are about 1.3 times the measured maxima: they catch a frame, a
-// stamp or a map mix-up (centimetres to metres), not millimetres of accuracy.
+// the frozen map equally (docs/localization_history.md, Step 4e,
+// "Self-localization deviation"). The bounds are about 1.3 times the measured
+// maxima: they catch a frame, a stamp or a map mix-up (centimetres to metres),
+// not millimetres of accuracy.
 TEST_F(SlamLocalization, TheTrajectoryStaysNearTheMappingRun) {
   const Outcome &run = *localized_1_;
   const Deviation d = deviation(run.rows, mapping_->rows, 10);

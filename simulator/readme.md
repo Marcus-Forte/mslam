@@ -131,7 +131,7 @@ It prints the matched rows and position error (mean, rms, max, final) and rotati
 
 ### Localization against truth
 
-`test/localization_truth.py` (repo root; host, drives the dev container) builds the ground-truth map and measures the localization of Step 8 of `todo.md`:
+`test/localization_truth.py` (repo root; host, drives the dev container) builds the ground-truth map and measures the localization of Step 8 of `docs/localization_history.md`:
 
     uv run --project simulator python test/localization_truth.py [--container bold_lichterman] [--check] [--perturbed] [--record]
 

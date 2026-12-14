@@ -144,8 +144,8 @@ struct LocalizerCounters {
  * Pure: it holds the frozen map, the aligner and the parameters, takes the
  * scans' IMU samples, cloud and stamps and the fits, and says what happens.
  * It never touches Slam or the pipeline; the pipeline acts on its decisions
- * (todo.md, Step 4d). No clock, no thread, no randomness: time is the stamps it
- * is given, so a replay gives the same decisions.
+ * (docs/localization_history.md, Step 4d). No clock, no thread, no randomness:
+ * time is the stamps it is given, so a replay gives the same decisions.
  *
  * One scan, as the pipeline dispatches it:
  * @code

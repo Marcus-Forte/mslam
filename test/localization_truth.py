@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Localization against ground truth in the simulator (todo.md, localization Step 8).
+"""Localization against ground truth in the simulator (docs/localization_history.md, localization Step 8).
 
 Run it on the macOS host, from anywhere:
 
@@ -59,8 +59,8 @@ WORLD_START = (-1.0, -1.5, 1.2, math.radians(75.0))
 LOOP_START = (1.5, -1.5, 0.0, math.radians(75.0))
 LOOP_WORLD_START = (-2.5, 0.0, 1.2, 0.0)          # the loop's own start, for run (d)
 
-# "Simulator error within a bound" (todo.md, Acceptance): run (a), tracked scans after the init window, in the
-# ground-truth map, noise-free simulator. Set from the first measurement (todo.md, Step 8 result): 0.47 mm mean,
+# "Simulator error within a bound" (docs/localization_history.md, Acceptance): run (a), tracked scans after the init window, in the
+# ground-truth map, noise-free simulator. Set from the first measurement (docs/localization_history.md, Step 8 result): 0.47 mm mean,
 # 7.90 mm max, 0.08 mrad mean rotation, 0.10 mm init error; the bound is 3x, 1.5x, 4x and 10x of those.
 BOUND = {"pos_mean_mm": 1.5, "pos_max_mm": 12.0, "rot_mean_mrad": 0.3, "init_pos_mm": 1.0}
 

@@ -1,9 +1,10 @@
 #pragma once
 
-// What a localization run reports besides its poses (todo.md, Step 5): the
-// state, the outcome of the control requests (SetPose, SetMode) and the fits.
-// Light on purpose (no registration, no map, no moptim): the gRPC server
-// (slam_io) includes it through SlamOutput.hh.
+// What a localization run reports besides its poses
+// (docs/localization_history.md, Step 5): the state, the outcome of the control
+// requests (SetPose, SetMode) and the fits. Light on purpose (no registration,
+// no map, no moptim): the gRPC server (slam_io) includes it through
+// SlamOutput.hh.
 
 #include "mslam/config/IConfig.hh"
 
@@ -16,7 +17,7 @@
 
 namespace mslam {
 
-/// Where a localization run is (todo.md, "Localization-only mode", Behaviour).
+/// Where a localization run is (docs/localization_history.md, "Behaviour").
 enum class LocalizationState {
   Initializing,   ///< collecting a still window, aligning it against the map
   Tracking,       ///< registering against the frozen map
@@ -125,11 +126,11 @@ struct LocalizationStatus {
   double tracking_matched_fraction = 0.0;
   double tracking_rms_m = 0.0;
 
-  std::size_t map_points = 0;     ///< the frozen map's points and voxels
-  std::size_t map_voxels = 0;     ///< (0 in mapping)
-  std::size_t attempts = 0;       ///< windows aligned since the last hint
-  std::size_t lost_scans = 0;     ///< scans that ended in Lost, in total
-  std::size_t lost_runs = 0;      ///< entries into Lost
+  std::size_t map_points = 0; ///< the frozen map's points and voxels
+  std::size_t map_voxels = 0; ///< (0 in mapping)
+  std::size_t attempts = 0;   ///< windows aligned since the last hint
+  std::size_t lost_scans = 0; ///< scans that ended in Lost, in total
+  std::size_t lost_runs = 0;  ///< entries into Lost
   std::size_t longest_lost_run = 0;
 };
 

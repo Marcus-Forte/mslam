@@ -26,7 +26,7 @@ target_compile_definitions(test_slam_integration
   PRIVATE MSLAM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 # Localization: the recording localized in its own map, perturbed hints, the
-# runtime switch and the cross-session pairs (todo.md, Step 4e). A separate
+# runtime switch and the cross-session pairs (docs/localization_history.md, Step 4e). A separate
 # executable with the live-loop helpers of ReplayHarness.hh.
 if(MSLAM_INTEGRATION_TESTS)
   add_executable(test_slam_localization

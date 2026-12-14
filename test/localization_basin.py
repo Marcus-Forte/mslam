@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Basin-of-convergence probe for localizing a recording's first scans in a map.
 
-Step 0a of the localization-only plan (todo.md). It drives `register_scans`
+Step 0a of the localization-only plan (docs/localization_history.md). It drives `register_scans`
 (stdlib only, no numpy, so it runs in the dev container):
 
   sweep      the first N scans of a recording against the pose-graph map of the

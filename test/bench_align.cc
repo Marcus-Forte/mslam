@@ -1,6 +1,7 @@
-// Offline driver of the localization start's InitialAligner (todo.md,
-// "Localization-only mode", Step 4b): aligns the first scans of a recording
-// against a saved map, from a hint, and prints what the aligner found.
+// Offline driver of the localization start's InitialAligner
+// (docs/localization_history.md, Step 4b): aligns the first scans of a
+// recording against a saved map, from a hint, and prints what the aligner
+// found.
 //
 //   bench_align -c <mslam config> --map <map.ply> [--first-scans N]
 //               [--hint x,y,z,heading] [--position-sigma m]
@@ -38,7 +39,7 @@
 // the error of the result against it and the rank of the candidate nearest to
 // it among the candidates ordered by score (1 = refined first).
 //
-// Step 0b measurement options (todo.md):
+// Step 0b measurement options (docs/localization_history.md):
 //   --set init_xxx=value   overrides one `localization.init_*` setting of the
 //                          config (repeatable; any numeric init_* key)
 //   --loss huber|cauchy --loss-scale m   a robust loss (scale in metres) on

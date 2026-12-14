@@ -107,13 +107,14 @@ a server from before localization has no such part and the viewer then shows non
   sensor's z (a wall or the floor under a different z is not picked); one click callback serves the whole scene, so it
   does nothing unless Place is ticked. The heading is a slider, not a drag handle: viser's transform-control gizmo is
   there but was not used, since it moves in 3D and the request has no roll, pitch or z. The tool needs a browser to
-  click, so the click and the preview were exercised through the viewer's handlers (see todo.md), not by hand.
+  click, so the click and the preview were exercised through the viewer's handlers (see docs/localization_history.md),
+  not by hand.
 
 **Walk-through (a map, a start, a switch, a pose).** The user guide is the readme's section "Localization" (making a
 map, the origin, the states, the limits); this is the client side of it. Checked 2026-12-14 against `mslam` in the dev
 container, with the server port 50052 published and `playback_publisher` replaying `living_room_garden`: the `mslam`,
 replay and `tools/` commands below ran as written. The viewer itself was not driven in a browser for this walk-through
-(see "Viewer" above and todo.md, Step 6), so steps 3 and 4 describe what its handlers do.
+(see "Viewer" above and docs/localization_history.md, Step 6), so steps 3 and 4 describe what its handlers do.
 
 1. Make a map (readme, "Localization", "Making a map"), for example `build/gcc/mslam -c config/mslam.jsonc --save-map
    map.ply` while the replay runs, stopped with Ctrl-C.

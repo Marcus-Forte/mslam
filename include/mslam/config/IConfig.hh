@@ -26,7 +26,7 @@ enum class SlamStrategy { Odometry, PoseGraph };
 /// scan is only registered against it; the pose is in that map's frame. The
 /// config's `slam.mode` is the START mode; it is not a third strategy so that
 /// a later runtime switch can go either way and keep `SlamStrategy` as the
-/// mapping strategy (todo.md, "Localization-only mode").
+/// mapping strategy (docs/localization_history.md).
 enum class SlamMode { Mapping, Localization };
 
 inline constexpr std::string_view toString(spdlog::level::level_enum level) {
@@ -245,12 +245,13 @@ struct AlignmentHint {
  * @brief Localization against a frozen map (`slam.mode` localization; the
  * block is parsed and validated in every mode).
  *
- * The defaults were set from the Step 0b measurements (todo.md, "Step 0b
- * result"): cross-session pairs of the recordings in test/data and the
- * simulator, a grid of hint errors, no ground truth for the real pairs. The
- * sigmas follow the Step 0a probe, where a prior up to 0.5 m and 15 deg always
- * converged. Marked (0b) below: set by that step; "provisional": a first value
- * to revisit in Step 4e, when the Localizer runs on the live pipeline.
+ * The defaults were set from the Step 0b measurements
+ * (docs/localization_history.md, "Step 0b result"): cross-session pairs of the
+ * recordings in test/data and the simulator, a grid of hint errors, no ground
+ * truth for the real pairs. The sigmas follow the Step 0a probe, where a prior
+ * up to 0.5 m and 15 deg always converged. Marked (0b) below: set by that step;
+ * "provisional": a first value to revisit in Step 4e, when the Localizer runs
+ * on the live pipeline.
  */
 struct LocalizationParameters {
   /// PLY file of the map, in the frame of the mapping session that made it.

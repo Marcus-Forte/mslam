@@ -1,4 +1,4 @@
-// Simulator variant of mslam_pose_graph.jsonc (todo.md, localization Step 8): the same settings with
+// Simulator variant of mslam_pose_graph.jsonc (docs/localization_history.md, localization Step 8): the same settings with
 // preprocessor.min_intensity 0 instead of 50 (tuned on real recordings). With 50 the
 // start view of two_rooms_relocalize keeps too few floor and ceiling returns (their
 // calibrated intensity falls at grazing angles): the window's translation information

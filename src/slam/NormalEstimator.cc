@@ -23,8 +23,32 @@ constexpr std::size_t kNormalGrain = 16;
 
 void NormalEstimator::reset(const IMap &map) {
   map_ = &map;
+  version_ = map.contentVersion();
   cache_.clear();
   normals_.clear();
+}
+
+NormalEstimator::Begin NormalEstimator::begin(const IMap &map,
+                                              std::size_t max_cached_entries) {
+  const auto version = map.contentVersion();
+  if (map_ != &map || !version.has_value() || version != version_) {
+    reset(map);
+    return Begin::Reset;
+  }
+  if (cache_.size() > max_cached_entries) {
+    reset(map);
+    return Begin::ResetOverCap;
+  }
+  return Begin::Kept;
+}
+
+std::size_t NormalEstimator::memoryBytes() const {
+  // robin_map's bucket: the stored pair plus a 16-bit distance and a flag,
+  // padded to the pair's alignment (measured: 20 bytes for a 16-byte pair).
+  constexpr std::size_t kBucketBytes =
+      sizeof(std::pair<MapPointKey, std::uint32_t>) + sizeof(std::uint32_t);
+  return normals_.capacity() * sizeof(std::optional<Eigen::Vector3d>) +
+         cache_.bucket_count() * kBucketBytes;
 }
 
 NormalEstimator::MapPointKey NormalEstimator::keyOf(const Point &point) {

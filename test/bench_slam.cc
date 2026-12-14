@@ -101,6 +101,12 @@
 // output is unchanged. With switches the final line `modes:` lists the
 // segments. A localization start can switch to mapping and back as well.
 //
+// A run that localized (a localization start or any --switch) also prints a
+// `normal cache:` line: how often the tracking registrations kept their
+// surface-normal cache from one scan to the next (the map's content version
+// unchanged) and how often a new map or version, or the size cap, dropped it,
+// and the cache's entries and memory at the end. Mapping runs print nothing.
+//
 // --strategy overrides slam.strategy. With pose_graph the run ends with
 // SlamPipeline::finish() (the open keyframe joins the graph and the back end
 // drains), and extra lines follow the usual ones: the back end's counters and
@@ -246,6 +252,17 @@ void printLocalization(const mslam::SlamPipeline &pipeline,
                 alignment->rotation_information, alignment->times.total_ms,
                 alignment->times.coarse_ms, alignment->times.fine_ms);
   }
+}
+
+/// Localization: what the normal caches of the tracking registrations did over
+/// the run (the cache is kept while the map's content version is unchanged).
+/// entries / MB are the state at the end, the MB the capacity (the peak). The
+/// global aligner's workspaces are not included.
+void printNormalCache(const mslam::NormalCacheStatistics &cache) {
+  std::printf("  normal cache: begins=%zu kept=%zu reset=%zu over_cap=%zu | "
+              "entries=%zu bytes=%.2f MB\n",
+              cache.begins, cache.kept, cache.resets, cache.over_cap,
+              cache.entries, static_cast<double>(cache.bytes) / 1e6);
 }
 
 struct ModeSwitch {
@@ -846,6 +863,11 @@ static int runBench(int argc, char **argv) {
 
     if (pipeline.localizer() != nullptr) {
       printLocalization(pipeline, config);
+    }
+    // Only for a run that localized (a localization start or any --switch), so
+    // the stdout of a mapping run stays what it was.
+    if (pipeline.localizer() != nullptr || !switches.empty()) {
+      printNormalCache(slam.normalCacheStatistics());
     }
     if (!switches.empty()) {
       std::printf("  modes:");

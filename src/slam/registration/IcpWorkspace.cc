@@ -46,9 +46,27 @@ IcpWorkspace::IcpWorkspace(
 
 void IcpWorkspace::begin(const IMap &map, const PointCloud &scan,
                          const Eigen::Affine3d &initial_guess) {
-  normal_estimator_.reset(map);
+  ++cache_statistics_.begins;
+  switch (normal_estimator_.begin(map, max_cached_normals_)) {
+  case NormalEstimator::Begin::Kept:
+    ++cache_statistics_.kept;
+    break;
+  case NormalEstimator::Begin::Reset:
+    ++cache_statistics_.resets;
+    break;
+  case NormalEstimator::Begin::ResetOverCap:
+    ++cache_statistics_.over_cap;
+    break;
+  }
   scan_ = &scan;
   resetSource(initial_guess);
+}
+
+NormalCacheStatistics IcpWorkspace::normalCacheStatistics() const {
+  NormalCacheStatistics statistics = cache_statistics_;
+  statistics.entries = normal_estimator_.cachedCount();
+  statistics.bytes = normal_estimator_.memoryBytes();
+  return statistics;
 }
 
 void IcpWorkspace::moveSource(const Eigen::Affine3d &delta) {

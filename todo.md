@@ -1709,12 +1709,110 @@ Each step is one engineer task with its tests, reviewed before the next.
       disabled and the hint shown, back to `Mode: localization, Tracking`.
       Not seen: Lost and Waiting for pose live (unit-tested), and nothing
       was looked at in a browser.
-- [ ] **Step 7, normals across scans.**
+- [x] **Step 7, normals across scans.** (done 2026-12-14, result below)
   - `IcpWorkspace::begin` keeps the normal cache when the map pointer and
     `contentVersion()` are equal and not `nullopt`.
   - A size cap clears it in `begin()`; that stays neutral.
   - Bitwise neutral in every strategy (fact 7).
   - Measure the normals time and the cache memory on `living_room_garden`.
+  - **Result (2026-12-14).** The decision lives in `NormalEstimator::begin(map,
+    max_entries)` (`Kept`, `Reset`, `ResetOverCap`); `reset()` still always
+    drops (and records the version). `IcpWorkspace::begin` calls it with
+    `kMaxCachedNormals` = 2^18 (`setMaxCachedNormals()` for tests) and counts
+    the outcomes (`NormalCacheStatistics`: begins, kept, resets, over_cap, and
+    entries and bytes read live), summed by `Slam::normalCacheStatistics()`.
+    `bench_slam` prints a `normal cache:` line only for a run that localized (a
+    localization start or any `--switch`); the aligner's workspaces are not in
+    it.
+    - Audit. Every writer of a `VoxelHashMap` bumps the version when a search
+      could answer differently: `addScan` (only when it inserted; a full voxel
+      inserts nothing), `prune` (only when a voxel was erased), `clear` (only
+      when non-empty), `setNumAdjacentVoxelSearch` (only when the value
+      changes); `freeze`, `unfreeze` and the lazy `getPointCloudRepresentation`
+      rebuild change no search. The writers in the code are the pipeline
+      (`insertAndPublish`, `prune`, `reset`), `LocalizationMap` (build, then
+      freeze; `unfreeze` on the switch to mapping, then the pipeline writes),
+      `ScanSequenceRegistration` (`addScan` after its `Align`) and `main.cc`
+      (the radius, before the first scan); every one goes through those
+      methods. Search order depends only on content: ties go to the lowest
+      shift index (home voxel first, then `voxel_shifts_` order) and then to the
+      insertion order inside the voxel's chunk; neither the hash table's layout
+      (a rehash or `reserve` moves buckets, `find` is by key), the pool offsets
+      nor recycled chunks (a recycled voxel starts at count 0) enter. Users of
+      `IcpWorkspace`: `PointToPlaneRegistration` and `ImuRegistration` (Slam,
+      one workspace each), `PointToPointRegistration` (begins, uses no normals),
+      `ScanSequenceRegistration` (registration and `fit_`, separate
+      workspaces; its map grows after every step, so they reset each step),
+      `LoopCloser` (through it), `measureFit`, `InitialAligner` (coarse, fine
+      and `fit_`: three workspaces, the candidates of one alignment share the
+      fine and the coarse cache; the maps are frozen). None mutates a map
+      between two `begin()` calls without a version change. The one gap is
+      theoretical: `addScan` that throws `bad_alloc` half-way would have
+      inserted points without a bump (the process is lost anyway); not
+      changed. A pointer alone is not enough (a new map at the address of a
+      destroyed one), hence the version: tested with an
+      `std::optional<VoxelHashMap>` emplaced twice at one address.
+    - Bitwise neutrality, `cmp` on stdout (times normalised), `--tum` and
+      `--trajectory`, dev container aarch64 GCC 16: mapping `mslam.jsonc` and
+      `mslam_pose_graph.jsonc` on `living_room_garden` at 1 and 4 threads and
+      `register_scans` (`a`, `b`, `c`) against `build/baseline/`, all equal;
+      self-localization of `living_room_garden` with both configs at `--threads`
+      1, 4 and 0, the `--switch 800=localization,1000=mapping,1060=localization`
+      run with both configs at 1 and 4, the `full-house-fast` run against
+      `full-house_pg.ply` (Lost at 1001, 209 Lost scans) at 1 and 4 threads and
+      seven `bench_align` runs (one to three candidates, `--repeats`, two
+      `--grid` runs) against `build/pre-step7/`, all equal. Also with the cap at
+      2^12 (222 clears in the localization run), all equal.
+    - Tests (12 new, `test_normal_estimator` and `test_registration`): kept for
+      the same map and version (also frozen, also an `addScan` that inserts
+      nothing); dropped on an insert, a prune that erases, a radius change,
+      another map with equal content, a map without a version, a new map at the
+      same address, above the cap (and kept at the cap); `reset()` still drops;
+      a frozen-map sequence with a kept cache equals a fresh workspace per scan
+      bit for bit, constraints over several rounds and `Align` poses, at 1 and 4
+      threads. `ctest --preset gcc` 762 tests, 36.9 s; `ctest --preset
+      gcc-integration` 6 tests, 74.3 s (all pass).
+    - Time, minima of 3 interleaved runs, `bench_slam` (total / register /
+      normals ms), localization old -> new, against the mapping run of the
+      baseline binary: `living_room_garden` `mslam.jsonc` 1 thread 1958 / 1539 /
+      793 -> 1215 / 797 / 90 (odometry mapping 1769 / 1403 / 713); 4 threads
+      1023 / 607 / 248 -> 825 / 404 / 57 (mapping 965 / 563 / 230);
+      `mslam_pose_graph.jsonc` 1 thread 1923 / 1508 / 786 -> 1202 / 788 / 89
+      (mapping 2468, back end included); 4 threads 1018 / 611 / 251 -> 823 /
+      405 / 55 (mapping 1675). `full-house-fast` against `full-house_pg.ply`,
+      `mslam.jsonc` 1 thread 1972 / 1406 / 682 -> 1312 / 768 / 82 (odometry
+      mapping 2616 / 2070 / 1081); 4 threads 1121 / 571 / 219 -> 932 / 392 / 59
+      (mapping 1433 / 862 / 350). Per scan (all scans of the recording) at 1
+      thread: 1.73 -> 1.08 ms against odometry's 1.57 on `living_room_garden`,
+      1.05 -> 0.70 against 1.39 on `full-house-fast`; at 4 threads 0.91 -> 0.73
+      against 0.86 and 0.60 -> 0.50 against 0.76. The acceptance (localization
+      no slower than odometry per scan, lower once Step 7 lands) holds at both
+      thread counts. What is left of `normals` is the sequential slot
+      resolution (a hash lookup per correspondence and round); search is now the
+      largest part (513 of 797 ms at 1 thread). Mapping runs are unchanged
+      within the noise of this host (1797 against 1769 ms at 1 thread, 1011
+      against 965 at 4: one pair of runs; the pose-graph pairs differ by 0.1 %).
+    - Cache. Entries at the end of a localization run: `living_room_garden`
+      84633 (of 89492 fine-map points), `full-house-fast` 78549, `full-house`
+      108630, `outside` 126304, `outdside2` 131089, `living-room-v2` 68755;
+      one reset (the first `begin`), no cap clear. Memory 9.44 MB held (the
+      capacity, 18.87 MB for `outdside2`). A mapping run keeps the cache
+      almost never: `living_room_garden` 7 of 1119 `begin`s (the scans that
+      inserted nothing), `full-house-fast` odometry 24 of 1872, with 1647 to
+      2333 entries (0.29 MB) at the end. The switch run: 269 of 1119 kept.
+    - Cap. An entry measures 72 to 95 bytes: 32 for the normal
+      (`optional<Vector3d>`), 20 per robin_map bucket (checked with a counting
+      allocator), 2 to 4 buckets per entry by the load factor; `memoryBytes()`
+      agrees with the heap within 5 % (`mallinfo2` over 50k to 520k entries).
+      The vector and the table grow in powers of two: full at 2^18 entries they
+      hold 19 MB, one registration over the cap takes them to 38 MB, which is
+      the peak of one workspace. 2^19 would peak at 75 MB. An entry is a map
+      point, so only maps of 260k points or more visited in full can reach the
+      cap (the 500k-point `neighboorhood_pg.ply` could: it drops the cache
+      every 260k new entries and recomputes, as before; not run to the end, it
+      never initializes from its start: the sensor moves in the init window).
+      The aligner's three workspaces have a cache each, bounded the same way
+      and not counted by the `normal cache:` line.
 - [ ] **Step 8, ground truth and references.**
   - Simulator, on the macOS host:
     - a `two_rooms` map built from the ground truth (`--gt-log`, then TUM,

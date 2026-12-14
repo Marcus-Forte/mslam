@@ -95,6 +95,14 @@ public:
     return total;
   }
 
+  /// What the normal caches of both registrations did (kept across scans while
+  /// the map's content version does not change, else rebuilt), summed.
+  NormalCacheStatistics normalCacheStatistics() const {
+    NormalCacheStatistics total = registration_->normalCacheStatistics();
+    total += imu_registration_->normalCacheStatistics();
+    return total;
+  }
+
   /// The preintegrator of the scan in progress (what the next IMU-path
   /// Update() hands to the IMU factor).
   const ImuPreintegrator &preintegrator() const { return preintegrator_; }

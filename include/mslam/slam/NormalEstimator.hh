@@ -16,11 +16,17 @@ namespace mslam {
 
 /// Estimates surface normals for map points using PCA on KNN neighborhoods.
 ///
-/// Results are cached per map point for the lifetime of one registration
-/// (between two calls to reset()), so the repeated registration iterations of
-/// one scan do not recompute them. The cache is never carried across scans:
-/// the map changes in between. The estimator is meant to be a long-lived
-/// member of a registration; reset() keeps the allocated capacity.
+/// Results are cached per map point, so the repeated registration rounds of
+/// one scan do not recompute them. A normal is a pure function of the map
+/// content (and its search radius), the neighbour count and the query point,
+/// so the cache stays valid as long as the map's content does: begin() keeps
+/// it while the map is the same object with the same IMap::contentVersion()
+/// (a frozen map in localization, the candidates of one alignment), and drops
+/// it otherwise (in mapping every scan changes the map). reset() always drops
+/// it. Which slot a point gets is not observable (callers read normals through
+/// the slots estimateAll() returns, in correspondence order), so keeping the
+/// cache changes no result bit. The estimator is meant to be a long-lived
+/// member of a registration; dropping keeps the allocated capacity.
 class NormalEstimator {
 public:
   /// Largest supported neighborhood size.
@@ -28,9 +34,28 @@ public:
 
   explicit NormalEstimator(int num_neighbors = 5);
 
+  /// What begin() did with the cache.
+  enum class Begin {
+    Kept,         ///< same map object and content version: cache kept
+    Reset,        ///< another map or version, or no version: cache dropped
+    ResetOverCap, ///< same content, but more entries than allowed: dropped
+  };
+
   /// Start a new registration against `map`: drops all cached normals (but not
-  /// their storage). `map` must outlive the following estimate() calls.
+  /// their storage). `map` must outlive the following estimate() calls. It
+  /// records the map's content version for the next begin().
   void reset(const IMap &map);
+
+  /// Starts a registration against `map`, keeping the cache when it is still
+  /// valid: `map` is the same object as at the last begin()/reset() and its
+  /// contentVersion() has a value equal to the one recorded then. (The pointer
+  /// is only compared, never dereferenced, so a map destroyed in between is
+  /// safe: versions are never shared by two maps, a new map at the old address
+  /// has another one.) A map with no version is never kept. Above
+  /// @p max_cached_entries the cache is dropped even then: only here, never in
+  /// the middle of a registration, so the cap changes no result either.
+  /// `map` must outlive the following estimate() calls.
+  Begin begin(const IMap &map, std::size_t max_cached_entries);
 
   /// Returns the estimated surface normal for the given map point, or
   /// std::nullopt if it has fewer than 3 neighbors or they are degenerate.
@@ -59,6 +84,13 @@ public:
   /// Number of distinct map points currently cached.
   std::size_t cachedCount() const { return cache_.size(); }
 
+  /// An ESTIMATE of the memory the cache holds: the capacity of the normals
+  /// (an optional Vector3d each) plus the hash table's buckets (key, slot and
+  /// the table's own bookkeeping); the table's real layout is the library's.
+  /// Dropping entries does not give the capacity back, so this is the peak so
+  /// far, not the live entries.
+  std::size_t memoryBytes() const;
+
 private:
   /// The normal at @p query from its neighbourhood in the map. Reads only the
   /// map, so it may run on several threads at once.
@@ -86,6 +118,8 @@ private:
   static MapPointKey keyOf(const Point &point);
 
   const IMap *map_ = nullptr;
+  /// contentVersion() of map_ when the cache was last dropped or kept.
+  std::optional<std::uint64_t> version_;
   int num_neighbors_;
   /// Map point -> index into normals_. The normals live in a vector, not in
   /// the hash map, so a parallel phase can fill slots allocated beforehand

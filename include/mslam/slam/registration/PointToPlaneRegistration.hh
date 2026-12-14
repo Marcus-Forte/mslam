@@ -49,6 +49,9 @@ public:
 
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
+  NormalCacheStatistics normalCacheStatistics() const {
+    return icp_.normalCacheStatistics();
+  }
 
   PointToPlaneRegistration(const PointToPlaneRegistration &) = delete;
   PointToPlaneRegistration &

@@ -419,6 +419,150 @@ per run and `--trajectory` plus `test/plot_imu_fusion.py` compare two runs;
 the first-round correction (how far the prior was from the registered pose) is
 recorded for both.
 
+## Confidence
+
+Every registration leaves a `RegistrationConfidence`
+(`include/mslam/slam/registration/RegistrationConfidence.hh`;
+`Slam::lastConfidence()`, filled on the IMU, dead-reckoning and LiDAR-only
+paths). It is computed after the solve and changes nothing in it (the poses are
+bit-identical with and without it): from the last round's point-to-plane
+constraints moved to the final pose, the same ones `lastFit()` evaluates
+(`IcpWorkspace::informationAfter()`, next to `fitAfter()`, accumulated
+sequentially in constraint order so it does not depend on the thread count),
+and, on the IMU path, from a fresh copy of the IMU factor evaluated at the final
+state (`linearizeImuFactor()`; the factor inside the solver is not touched).
+It costs about 20 us per scan (`living_room_garden`, integration config, IMU
+path) and about 76 us with a 0.05 m preprocessing voxel (it is linear in the
+constraint count), timed in its own bucket (`RegistrationTimings::confidence`).
+
+The math works on a list of named residual groups (`GroupInformation`: name,
+`information` = J^T J, chi2, residual count; `confidence(groups, pose)`), at the
+final state, with the weights of the cost. The registrations supply `lidar`
+(point-to-plane, m_L rows, touching the 6 pose columns, unit weight; from
+`IcpWorkspace::informationAfter`, already sensor-centred), `imu` (the 15
+preintegration rows) and `imu_prior` (the 9 rows of the prior on
+`v_i, bg_i, ba_i`), both whitened and times `kImuWeight`
+(`imuGroups()`, `fromResiduals()`). The tangent comes from the groups: 24 on
+the IMU path (`[pose_j | v_j bg_j ba_j | v_i bg_i ba_i]`), 6 otherwise; a
+pose-only group may be 6 x 6 and is embedded; other sizes throw.
+
+```
+H_s     = J_s^T J_s,  H = sum_s H_s     (undamped)
+share_s = tr(H^-1 H_s)                  sum = rank of H (24, or 6 when H_L is full rank)
+pose_s  = sum_{i<6} (H^-1 H_s)_ii       pose share: sum = 6 (the pose's rank part when degenerate)
+nu_s    = m_s - share_s                 sum = total redundancy (m_L on the IMU path)
+sigma0^2 = sum chi2_s / sum nu_s        variance factor, about the final RMS^2
+c_s     = (chi2_s / nu_s) / sigma0^2    consistency (0 when nu_s or sigma0 is 0)
+P_pose  = sigma0^2 [H^-1]_pose          the pose block of the inverse: the marginal
+```
+
+- **Frames.** The optimizer's pose step is the left increment
+  `T <- se3Exp([rho, omega]) T`, which turns about the map origin, so the
+  sensor moves by `rho + omega x t`. `pose_covariance` is in that tangent; far
+  from the origin (`neighboorhood` goes about 200 m out) its rho block is the
+  lever arm. Everything that is printed is sensor-centred and in the sensor's
+  axes: `P_s = B A P_pose A^T B^T` with `A = [[I, -[t]x], [0, I]]` and
+  `B = diag(R^T, R^T)` for the final pose (R, t) (`sensor_covariance`). The
+  code builds H in the sensor-centred step: the LiDAR rows directly as
+  `[n, (q - t) x n]` (`GroupFrame::CentredAtPose`: centred at the pose, map
+  axes), which keeps them well
+  conditioned far from the origin, and every other group in information form
+  as `H_c = B^T H B` with B the identity except the pose block
+  `[[I, [t]x], [0, I]]` (the same as the jacobian's omega columns
+  `J_rho [t]x + J_omega`). Shares, pose shares, redundancies, consistencies
+  and sigma0 do not depend on the choice.
+- **Printed figures.** `sigma_t` / `sigma_r`: square root of the largest
+  eigenvalue of the translation / rotation block of `P_s` (mm / mrad), with its
+  axis in the sensor frame. Per group: share, pose share (`pose_share / 6` is
+  the fraction of the pose it determines; exact, since the pose shares sum to
+  6; the LiDAR's equals its share, at most 6), consistency, and its own
+  information: the eigenvalues and directions of the translation and rotation
+  blocks of its sensor-centred `H_s` in sensor axes, absolute (cost units after
+  whitening), i.e. which directions that sensor sees on its own with the rest
+  of the state held fixed. sigma0. Localizability `loc_t` / `loc_r`: the smallest eigenvalue of the
+  translation / rotation block of the sensor-centred `H_L` over m_L, the same
+  definition as `InitialAlignment::translation_information` /
+  `rotation_information` (dimensionless, at most 1/3 for unit normals; m^2),
+  with the weakest direction in the sensor frame.
+- **Degenerate.** On the 6-dimensional paths `H_L` can be singular (a floor
+  alone: x, y and yaw; a corridor: its axis). H is then decomposed with a
+  symmetric eigen solver, an eigenvalue at or below 1e-12 of the largest is a
+  null direction, the covariances hold the observable part (pseudo-inverse),
+  `degenerate` is set and the sigma of a block a null direction touches is
+  +infinity. On the IMU path H is full rank through I and P (Cholesky, with the
+  eigen solver as fallback). Invalid when the last round found no constraints
+  (as `lastFit()`), or when no redundancy is left.
+- **What it means.** A scan-to-map covariance: conditional on the map, which is
+  taken as exact, and on the previous pose (fixed in the IMU problem). In
+  mapping it says how well this scan was placed against the map built so far,
+  not how far the map has drifted; against a frozen map (localization,
+  Tracking) it is the uncertainty of the pose in that map. It is **not
+  calibrated** (todo.md, Step 3) and optimistic: point residuals are
+  correlated (shared map normals, a map from the same sensor), so `H_L` is too
+  large. On the IMU path the IMU groups have almost no redundancy per scan
+  (`nu_I + nu_P = share_L <= 6`), so `c_I` and `c_P` of one scan are noise; `c_L`
+  is well determined. With range noise (along the ray) a residual's variance
+  is `sigma^2 cos^2` of the incidence, which differs from point to point, while
+  `sigma0^2 H^-1` assumes one variance: in the Monte Carlo test's scene it
+  over-reports the floor's z variance about 2.3 times; with noise along the
+  normals the sample covariance is 0.82 to 1.19 times the reported one.
+- **Where it shows.** `SlamPipeline` hands each registered scan's confidence
+  (mapping: every scan but the seeds; localization: Tracking scans only) to a
+  `ConfidenceMonitor` (`include/mslam/slam/ConfidenceMonitor.hh`), which logs it
+  (a startup line, one debug line per scan, an info summary every 20 scans)
+  and warns, edge-triggered, when at least 3 of the last 5 registered scans
+  localize weakly: the LiDAR localizability below either gate of the
+  localization start (`localization.init_min_translation_information` /
+  `init_min_rotation_information`, 0.03 and 0.1 m^2 by default, in every
+  mode), or no constraints at all; an info line follows when none of the last
+  5 is weak. The localizability is absolute and per point, unlike the LiDAR
+  share, which falls whenever another group gains weight: the share is logged
+  for information only. The monitor's memory does not depend on the run's
+  length: a ring of 20 samples for the window and fixed run statistics (exact
+  counts, minima and maxima; log-binned histograms, 50 bins per decade, for
+  the run medians, so `mslam`'s exit summary has its medians within about
+  2.3 %, and pose shares in bins of 0.005). `bench_slam` collects every scan's
+  status through its output and prints the exact `confidence:` line with
+  `summarize()`, and writes the per-scan columns into `--trajectory`. Readme,
+  "Confidence".
+- **Adding a sensor.** (1) Add its cost to the registration's
+  `moptim::FusedCost` (`ImuRegistration`'s `Solver`), with its state, if it
+  has any, after the pose in the tangent. (2) After the solve, build its
+  `GroupInformation` from the same model at the final state, with a name of
+  its own: `fromResiduals(name, r, J)` from the model's residual and jacobian
+  (left increment, pose first), or the information directly for a pose-only
+  group (6 x 6). A body-frame (right-increment, sensor-axes) jacobian must be
+  converted to the left increment first: `GroupFrame::CentredAtPose` means
+  centred at the pose but in the MAP's axes. (3) Pass it to `confidence()`
+  with the others. The per-scan proto (`ScanConfidence.groups`), the window
+  (`ConfidenceWindow.groups`: pose share median and minimum, consistency
+  median), the log (debug line, window and run statistics, the pose-share
+  medians) and the viewer (a bar segment and a consistency per group, a
+  fallback colour for an unknown name) pick it up by name; the LiDAR-specific
+  parts (the localizability, its warning and the viewer's LED) stay the
+  LiDAR's. **The weight must be the same in both
+  places:** the group's residuals must be whitened and weighted exactly as in
+  the cost, or its shares and the covariance describe another problem than
+  the one solved. `ConfidenceGroups.AnExtraPoseOnlyGroupFillsTheCorridorsFreeDirection`
+  (a one-residual relative-pose measurement of x in a corridor) is the
+  example.
+- **Status.** For every scan it hands the monitor, `SlamPipeline` also calls
+  `ISlamOutput::updateConfidence(const ConfidenceStatus &)` (default no-op;
+  `ConfidenceStatus.hh`: the scan, the last completed window, both optional)
+  on the SLAM thread, and once with both parts empty at a reset. The pose
+  covariance it hands out is in the frame of the published pose:
+  `transformPoseCovariance(T_map_odom, P)` = `Ad P Ad^T` with
+  `Ad = [[R, [t]x R], [0, R]]` (`leftIncrementAdjoint`, since
+  `T exp(d) X = exp(Ad d) T X`) once the pose graph corrected, the odom-frame
+  one otherwise (in localization the loaded map's frame); the sensor-centred
+  covariance needs no transform. `SlamServer` copies the status into an
+  immutable `shared_ptr<const ConfidenceStatus>` outside its status lock and
+  only swaps the pointer under it; `GetStatus` copies the pointer and converts
+  outside the lock (`SlamStatus.confidence` and `confidence_window`, with the
+  window's groups, the two gates and the weak count); `reset()` drops it. A status field rather than a
+  stream (the owner's choice, 2026-12-14): a 1 Hz poll shows one scan in about
+  20, which is why the window travels with it.
+
 ## Threads and control
 
 - The SLAM thread runs `SlamRunner::run`. It is the only thread that touches

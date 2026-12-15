@@ -26,6 +26,8 @@ from typing import Any
 
 import grpc
 
+from confidence_status import ConfidenceView
+from confidence_status import view_from_status as confidence_view_from_status
 from connection import led_row_html
 from localization_status import LocalizationView, view_from_status
 
@@ -117,11 +119,14 @@ class SensorStatusMonitor:
         rpc_timeout: float = RPC_TIMEOUT_SEC,
         on_graph: Callable[[GraphInfo], None] | None = None,
         on_localization: Callable[[LocalizationView], None] | None = None,
+        on_confidence: Callable[[ConfidenceView], None] | None = None,
     ) -> None:
         """`on_graph(info)` (optional) is called from the polling thread when the pose-graph part of the status
         changes, and once at start with the default (odometry) info. `on_localization(view)` (optional) likewise
         for the localization part: the default (absent) view at start, and again whenever it changes, also back to
-        the default when the SLAM server cannot be reached."""
+        the default when the SLAM server cannot be reached. `on_confidence(view)` (optional) likewise for the
+        confidence part (`confidence_status.py`), which changes with every registered scan, so about once per
+        poll while the server runs."""
         self._stub = stub
         self._on_change = on_change
         self._on_graph = on_graph
@@ -130,6 +135,9 @@ class SensorStatusMonitor:
         self._on_localization = on_localization
         self._localization = LocalizationView()
         self._latest_localization = LocalizationView()
+        self._on_confidence = on_confidence
+        self._confidence = ConfidenceView()
+        self._latest_confidence = ConfidenceView()
         self._poll_interval = poll_interval
         self._rpc_timeout = rpc_timeout
         self._state = SensorState.UNKNOWN
@@ -145,11 +153,13 @@ class SensorStatusMonitor:
             status = self._stub.GetStatus(slam_pb2.Empty(), timeout=self._rpc_timeout)
         except grpc.RpcError as exc:
             self._latest_localization = LocalizationView()
+            self._latest_confidence = ConfidenceView()
             if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
                 return SensorState.SERVER_TOO_OLD, ""
             return SensorState.SERVER_UNREACHABLE, ""
         self._latest_graph = graph_info_from_status(status)
         self._latest_localization = view_from_status(status)
+        self._latest_confidence = confidence_view_from_status(status)
         return state_from_status(status), status.sensor_address
 
     def start(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:
@@ -159,6 +169,8 @@ class SensorStatusMonitor:
             self._on_graph(self._graph)
         if self._on_localization is not None:
             self._on_localization(self._localization)
+        if self._on_confidence is not None:
+            self._on_confidence(self._confidence)
         self._thread = threading.Thread(target=self._loop, args=(should_stop, wait), daemon=True)
         self._thread.start()
 
@@ -175,6 +187,9 @@ class SensorStatusMonitor:
             if self._on_localization is not None and self._latest_localization != self._localization:
                 self._localization = self._latest_localization
                 self._on_localization(self._localization)
+            if self._on_confidence is not None and self._latest_confidence != self._confidence:
+                self._confidence = self._latest_confidence
+                self._on_confidence(self._confidence)
             if wait(self._poll_interval):
                 return
 

@@ -87,6 +87,7 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
 
   first_round_ = {};
   fit_ = {};
+  confidence_ = {};
   auto total_T = toAffine(current);
   icp_.begin(map, scan, total_T);
 
@@ -111,6 +112,9 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
   prev_state_vec.segment<3>(Factor::kPoseStorageDim + 6) =
       prev_state.accel_bias;
   bool factor_is_current = false;
+  // One factor for the solver and the confidence, so both see the same
+  // weights by construction (the solver keeps its own copy).
+  const ImuPreintegrationFactor factor(preintegrator, kImuWeight);
 
   // The pose the round that built the constraints in the workspace started
   // from (none if the last round found no constraints).
@@ -134,17 +138,14 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
     const Eigen::Affine3d pose_before = total_T;
     constraints_pose = pose_before;
     if (!solver_) {
-      solver_ = std::make_unique<Solver>(
-          manifold_, icp_, pose_before,
-          ImuPreintegrationFactor(preintegrator, kImuWeight));
+      solver_ = std::make_unique<Solver>(manifold_, icp_, pose_before, factor);
     } else {
       solver_->plane->setData(icp_.planeInputs().front().data(),
                               icp_.planeOffsets().data(),
                               icp_.planeOffsets().size());
       solver_->plane->setModel(Point3PlaneDistance(pose_before));
       if (!factor_is_current) {
-        solver_->imu->setModel(
-            ImuPreintegrationFactor(preintegrator, kImuWeight));
+        solver_->imu->setModel(factor);
       }
     }
     if (!factor_is_current) {
@@ -178,7 +179,18 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
   }
 
   if (constraints_pose.has_value()) {
-    fit_ = icp_.fitAfter(total_T * constraints_pose->inverse());
+    const Eigen::Affine3d delta = total_T * constraints_pose->inverse();
+    fit_ = icp_.fitAfter(delta);
+    // Read only, after the solve: the factor the solver was given (the
+    // solver's copy stays untouched), linearized at the final state.
+    const auto confidence_start = std::chrono::steady_clock::now();
+    const Eigen::Vector3d sensor = total_T.translation();
+    confidence_ = imuConfidence(
+        icp_.informationAfter(delta, sensor),
+        linearizeImuFactor(factor, state.data(), prev_state_vec.data()),
+        total_T);
+    icp_.timings().confidence +=
+        std::chrono::steady_clock::now() - confidence_start;
   }
 
   SlamState result;

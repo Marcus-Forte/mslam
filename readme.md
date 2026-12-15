@@ -722,6 +722,98 @@ with the analytical jacobian with respect to a left se(3) increment, through
 `SE3Manifold` (a moptim manifold). Point-to-point still uses numerical
 differentiation.
 
+## Confidence
+
+Each registered scan gets a confidence: how well the registration determined the
+pose (design and formulas: `docs/arch.md`, "Confidence"). It is computed after
+the solve and changes no pose. Read it as a **scan-to-map** covariance: relative
+to the map, which is taken as exact (in mapping, the map built so far; in
+localization, the frozen map), and to the previous pose. It is **not
+calibrated** yet and optimistic (correlated point residuals); use it to compare
+scans and places, not as an absolute error.
+
+The figures, all about the sensor itself (sensor-centred, sensor frame):
+
+- `sigma_t` / `sigma_r`: the largest standard deviation of the sensor position
+  (mm) and rotation (mrad) in `sigma0^2 [H^-1]_pose`.
+- Per residual group (`lidar`, `imu` for the preintegration, `imu_prior` for
+  its prior on the previous velocity and biases; a new sensor brings its own):
+  its share of the state (`tr(H^-1 H_s)`; the shares sum to 24 on the IMU
+  path, 6 on a LiDAR-only scan), its pose share (the part in the 6 pose
+  dimensions; the pose shares sum to 6, so `pose_share / 6` is the fraction
+  of the pose the group determines), its consistency with the whole fit
+  (about 1 when the weights agree with the data; `c_L` for the LiDAR), and
+  its own information per direction. The LiDAR's share is at most 6. It is
+  relative (it falls whenever another group gains weight), so it is logged
+  for information and does not drive the warning.
+- `sigma0`: the variance factor's square root, about the final point-to-plane
+  RMS (mm).
+- `loc_t` / `loc_r`: LiDAR localizability, the smallest eigenvalue of the
+  translation / rotation information per point (the definition of the
+  localization start's `translation_information` / `rotation_information`; 0
+  means a direction the scene does not constrain: a corridor's axis, a bare
+  floor's x, y and yaw). A scan is weak when either is below the localization
+  start's gates (`localization.init_min_translation_information`, default
+  0.03, and `init_min_rotation_information`, default 0.1 m^2, read in every
+  mode), or when it has no constraints at all.
+
+In the `mslam` log:
+
+- at startup, one info line saying what the number is;
+- at debug, one line per registered scan: `Confidence scan <n> @ <stamp>:
+  sigma_t .. mm sigma_r .. mrad | lidar 5.494 (pose 5.49) c 0.94, imu ...
+  (pose ..) c .., imu_prior ... | sigma0 .. mm | loc_t .. loc_r .. m^2` (every
+  group as `name share (pose pose_share) c consistency`; `| degenerate` when
+  the LiDAR alone leaves a direction free);
+- at info, every 20 registered scans (counted in scans, so a replay logs the
+  same lines): `Confidence scans <a>-<b>: n=.. valid=.. degenerate=.. | sigma_t
+  median/p90/max .. mm | sigma_r median/p90/max .. mrad | lidar share
+  median/min .. | c_L median .. | sigma0 median .. mm | loc_t min .. (scan ..)
+  | loc_r min .. m^2 (scan ..) | weak localizability (loc_t < 0.03 or loc_r <
+  0.1): <count> | pose share median: lidar .. imu .. imu_prior ..` (the LiDAR
+  figures are the `lidar` group's);
+- a warning when at least 3 of the last 5 registered scans are weak, once per
+  episode, naming the weakest LiDAR translation direction and rotation axis
+  in the sensor frame, and an info line when none of the last 5 is weak any
+  more;
+- at exit, the same summary over the whole run (`Confidence, whole run: ...`),
+  with its medians and 90th percentiles at histogram resolution (within about
+  2.3 %, pose shares within 0.0025; the counts, minima and maxima exact): the
+  monitor's memory does not grow with the run. `bench_slam`'s `confidence:`
+  line is exact.
+  The summaries end with each group's median pose share
+  (`| pose share median: lidar 5.532 imu 0.468 imu_prior 0.000` on
+  `living_room_garden`).
+
+The seed scans have no confidence, nor have the localization's Initializing
+window and Lost scans.
+
+Over gRPC, `GetStatus` carries the latest registered scan's confidence
+(`SlamStatus.confidence`, a `ScanConfidence`) and the last completed window of
+20 scans (`confidence_window`, the one the info line logs); both are absent
+until the first registered scan and again after a reset (`grpc/slam.proto`
+documents every field with its units and frame). The window has the sigma,
+sigma0 and localizability statistics, one `GroupWindow` per group (pose share
+median and minimum, consistency median), the two gates and the number of weak
+scans. `ScanConfidence` has the
+figures above in SI units, one `GroupConfidence` per group (`groups`: name,
+residuals, share, pose share, redundancy, consistency, own information), the localizability eigenvalues with their
+directions, `sensor_covariance` (36 values, row-major, `[position, rotation]`,
+sensor-centred, sensor frame) and `pose_covariance` (row-major, `[rho, omega]`
+of the left increment of the published pose, in that pose's frame: the odom
+frame for odometry, the loaded map's in localization, with the pose graph the
+map frame, `Ad(T_map_odom) P Ad^T`). The Python viewer shows it
+in a **Confidence** folder with a covariance ellipsoid at the pose
+(`client/README.md`, "Confidence").
+
+`bench_slam` prints the run summary as a `confidence:` line after
+`register split:`, with the time the confidence took (in total and per
+registered scan), and `--trajectory` appends its per-scan figures as the last
+columns: `sigma_t_max_mm, sigma_r_max_mrad, lidar_share, imu_share,
+lidar_consistency, sigma0_mm, loc_t_min, loc_r_min` (empty when the scan has
+no valid confidence, `inf` for a sigma along a direction the LiDAR leaves free
+on a LiDAR-only scan).
+
 ## Timing
 
 The runtime now logs timings for several parts of the SLAM pipeline, including:
@@ -1046,6 +1138,49 @@ build/gcc/mslam -c config/mslam.jsonc -t run.tum    # written when the run stops
   path is to record the sensor (`remote_recorder`, see "Recording") and run
   `bench_slam --tum` on the recording, which is deterministic.
 
+## Static analysis (clang-tidy)
+
+With the CMake option `MSLAM_CLANG_TIDY` on (`cmake/clang_tidy.cmake`), the
+build runs clang-tidy on every mslam source while it compiles it. The option is
+off by default, and the `gcc` preset sets it to `OFF`, so turn it on when you
+configure:
+
+```bash
+cmake --preset gcc -DMSLAM_CLANG_TIDY=ON
+cmake --build --preset build-gcc
+```
+
+Every `cmake --preset gcc` passes `OFF` again, so repeat the `-D` each time
+you configure; `cmake --build` on its own keeps the value. clang-tidy is in the
+dev container; if it is missing, CMake warns and builds without it. The
+findings appear in the build output as warnings ending in `[check-name]`. They
+never fail the build, but a clang parse error in a file does. Only mslam's own
+sources and headers are checked: not `third_party/`, and not the protobuf code
+generated under `build/`.
+
+The checks are in `.clang-tidy`. They cover bugs and performance only:
+`bugprone-*`, `concurrency-*`, `performance-*`, uninitialised members and
+variables, public non-virtual destructors in polymorphic classes, missing
+`override` and redundant expressions. The style families and the static
+analyzer are off; the file says why. `test/.clang-tidy` also turns off
+`bugprone-unchecked-optional-access` in the tests: it does not see gtest's
+`ASSERT_TRUE(x.has_value())`. clangd reads the same file, so the editor shows
+the same warnings.
+
+Without the option, or to see every warning (Ninja shows a file's warnings
+only when it recompiles that file), run clang-tidy over the compile database
+of a `gcc` build, for all sources or a single file:
+
+```bash
+run-clang-tidy -p build/gcc -quiet '^/workspaces/mslam/(src|test)/'
+clang-tidy -p build/gcc src/slam/SlamPipeline.cc
+```
+
+With the option on, a clean build takes about twice as long: 362 s against
+172 s without it, in the dev container on 11 threads. An incremental build only
+re-checks the files it recompiles. To silence one finding, put
+`// NOLINT(<check-name>)` with a reason on its line.
+
 ## Inspecting generated SIMD instructions
 
 The project compiles with `-march=native` (x86) / `-mcpu=native` (ARM) by default, set via the `MSLAM_CPU` cache variable (the `pi5` preset and the Docker image use `cortex-a76`). This allows the compiler to emit
@@ -1104,7 +1239,9 @@ the header gap between scans minus the previous scan's
 `points / points_per_second`, min / max and how many are more than 0.1 ms off)
 and the deskew counters (`deskew:`: translation on or off, scans translated /
 rotation-only because the velocity was not valid / without an IMU sample,
-velocity clamps, points selected and deskewed). The pose is identical from run to run, so a change
+velocity clamps, points selected and deskewed), the register split by part
+(`register split:`) and the confidence over the registered scans
+(`confidence:`, see "Confidence"). The pose is identical from run to run, so a change
 that must not alter the result can be checked by comparing it; the machine is
 noisy, so compare the minimum over several runs, alternating old and new
 binaries. It is not part of CTest.
@@ -1138,9 +1275,11 @@ gives the old rotation-only path); `on` is refused when the config has
 run only; opened before the first run like `--save-map`): the scan timestamp
 (ns), the pose after it (`x y z roll pitch yaw`), the velocity, the gyro and
 accel biases, the first registration round's correction in mm and mrad
-(empty when that round found no correspondences) and, last, the final
-point-to-plane RMS in mm and the matched fraction (`final_rms_mm`,
-`matched_fraction`; empty when no round found constraints). The first 10 scans only seed
+(empty when that round found no correspondences), the final point-to-plane
+RMS in mm and the matched fraction (`final_rms_mm`, `matched_fraction`; empty
+when no round found constraints) and, last, the confidence columns (see
+"Confidence"; the readers, `dense_cloud`, `test/plot_imu_fusion.py` and
+`msim compare`, take the columns by name). The first 10 scans only seed
 the map (they are put in at the identity pose and not registered), so they have
 no row. `dense_cloud` reads this file.
 

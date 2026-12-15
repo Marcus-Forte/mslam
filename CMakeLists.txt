@@ -54,6 +54,8 @@ add_compile_definitions(MSENSOR_NO_LEGACY_NAMES)
 add_subdirectory(grpc)
 link_libraries(msensor::msensor)
 
+include(cmake/clang_tidy.cmake)
+
 add_subdirectory(src/map)
 add_subdirectory(src/config)
 add_subdirectory(src/slam)

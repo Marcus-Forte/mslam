@@ -6,6 +6,7 @@
 #include "mslam/map/IMap.hh"
 #include "mslam/slam/ICorrespondenceFinder.hh"
 #include "mslam/slam/NormalEstimator.hh"
+#include "mslam/slam/registration/RegistrationConfidence.hh"
 #include "mslam/utils/Parallel.hh"
 
 #include "moptim/ExecutionContext.hh"
@@ -33,18 +34,22 @@ struct IcpParameters {
 /// (bench_slam prints it). search: the 1-NN correspondence search; normals: the
 /// normal estimation of the matched map points; assembly: building the
 /// point-to-plane constraints; solve: building the costs and the optimizer
-/// runs. Reading the clock a few times per round costs nothing measurable.
+/// runs; confidence: the RegistrationConfidence after the last round (read
+/// only, outside the solve). Reading the clock a few times per round costs
+/// nothing measurable.
 struct RegistrationTimings {
   std::chrono::nanoseconds search{0};
   std::chrono::nanoseconds normals{0};
   std::chrono::nanoseconds assembly{0};
   std::chrono::nanoseconds solve{0};
+  std::chrono::nanoseconds confidence{0};
 
   RegistrationTimings &operator+=(const RegistrationTimings &other) {
     search += other.search;
     normals += other.normals;
     assembly += other.assembly;
     solve += other.solve;
+    confidence += other.confidence;
     return *this;
   }
 };
@@ -202,6 +207,17 @@ public:
   /// after moving the source cloud by @p delta, applied on the left (the pose
   /// the round ended on times the inverse of the one it started from).
   RegistrationFit fitAfter(const Eigen::Affine3d &delta) const;
+
+  /// The information of the same constraints moved by the same @p delta as
+  /// fitAfter(), so it describes the fit fitAfter() reports: the J^T J of the
+  /// point-to-plane residuals, their chi2 and count (PlaneInformation; rows
+  /// [n, (q - @p centre) x n] with q the moved source point, accumulated
+  /// sequentially in constraint order, so the result does not depend on the
+  /// thread count). @p centre 0 gives the left increment [rho, omega]; the
+  /// registrations pass the final sensor position (sensor-centred).
+  PlaneInformation informationAfter(
+      const Eigen::Affine3d &delta,
+      const Eigen::Vector3d &centre = Eigen::Vector3d::Zero()) const;
 
   /// Forwards the optimizer telemetry to the logger, but only when debug
   /// logging is enabled: with no observer attached the optimizer neither reads

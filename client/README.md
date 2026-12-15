@@ -136,6 +136,46 @@ replay and `tools/` commands below ran as written. The viewer itself was not dri
    applied; a second `mapping` says `no-op`). Switching to mapping extends the loaded map from the current pose; it is
    refused unless the state is Tracking.
 
+## Confidence
+
+Needs a SLAM server with the confidence (`SlamStatus.confidence` and `confidence_window`; meaning and formulas in the
+readme and `../docs/arch.md`, "Confidence"). The status poll (`sensor_status.py`, once a second) reads them; against an
+older server, before the first registered scan and after a reset they are absent and the viewer shows none of what
+follows. Everything shown is **scan-to-map and not calibrated**: relative to the map (taken as exact), optimistic.
+
+- `confidence_status.py` is the model (no viser): the status becomes a `ConfidenceView`; the LED, the HTML rows,
+  the "pose determined by" split, the plot history and the ellipsoid geometry are functions of it.
+  `tests/test_confidence_status.py` covers it, the absent case and the monitor's callback.
+- `confidence_panel.py` is the viser glue: a **Confidence** folder, hidden until the status carries a confidence.
+  - **LED**: red when the latest scan is invalid (no constraints) or degenerate (the LiDAR leaves a direction free),
+    or when the last window had any such scan (the 1 Hz poll sees about one scan in 20, the window all of them; the
+    reason names the counts); amber when the last window's smallest translation or rotation localizability is
+    below the server's gates (`ConfidenceWindow.translation_localizability_gate` / `rotation_localizability_gate`,
+    the configured `localization.init_min_*_information`; for an older server that does not send them, the
+    defaults 0.03 and 0.1 m², `TRANSLATION_LOCALIZABILITY_GATE` and `ROTATION_LOCALIZABILITY_GATE`); green
+    otherwise. The row says why.
+  - **Numbers** of the latest scan: the largest sigma of the sensor position (mm) with its axis in the sensor frame,
+    of the rotation (mrad), sigma0 (mm), and the consistency of every residual group.
+  - **Pose determined by**: a bar with one segment per residual group of `ScanConfidence.groups`, `pose_share / 6`,
+    and a legend with names and percentages (`pose_segments()`). The pose shares of all groups sum to 6, so the
+    split is exact for any number of groups; a degenerate scan leaves a grey "not determined" segment. Known names
+    have fixed colours (`lidar` blue, `imu` purple, `imu_prior` pink); any other name (a new sensor, e.g.
+    `wheel_odometry`) takes the next colour of a fallback palette and is shown without a code change. On a
+    LiDAR-only scan the LiDAR fills the bar.
+  - **Localizability**: the smallest translation and rotation information per point with the weakest direction,
+    green or amber against the two gates.
+  - **Last window** (20 registered scans): max sigma, the number of weak scans (below the gates; the server warns
+    when 3 of the last 5 are), and each group's minimum pose share and median consistency (`ConfidenceWindow.groups`,
+    any name; none from an older server).
+  - **Plot** (viser's `add_uplot`): per poll over the last 2 minutes, the window's max sigma of the position (mm)
+    and the `lidar` group's minimum pose share (0 to 6; a gap when the window has no such group).
+  - **Covariance ellipsoid** (checkbox, default on): the 3-sigma ellipsoid of the position block of the sensor
+    covariance, drawn in the sensor frame as a child of the pose axes, so it follows the pose at the 30 Hz pose redraw
+    while its shape changes with the status (1 Hz). Semi-transparent orange. Sigma is about a millimetre, so the
+    radii are multiplied by **Ellipsoid scale (x)** (1 to 1000, default 100: a 1 mm sigma is drawn with a 0.3 m
+    radius). Hidden for a degenerate scan or an infinite position sigma (`ellipsoid_for()`): the covariance the
+    server sends is then the observable part only, flat along the free direction.
+
 ## Map stream
 
 The viewer builds its map from `StreamMap` (contract in `../grpc/slam.proto` and the "Map stream" section of
@@ -187,7 +227,7 @@ Resume and reset:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (standard library `unittest`, no server or browser needed), from this directory:
+Tests (standard library `unittest`, no server or browser needed; 158 on 2026-12-16), from this directory:
 
 ```bash
 uv run python -m unittest

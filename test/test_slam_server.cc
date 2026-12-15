@@ -815,6 +815,156 @@ TEST(SlamServerStatus, IsServedOverTheWire) {
   EXPECT_EQ(get().sensor_link(), sensors::SENSOR_LINK_DISCONNECTED);
 }
 
+// The confidence of the latest scan and the last window, over the wire: absent
+// before the first scan, the fields as stored (covariances row-major), and
+// absent again after a reset.
+TEST(SlamServerStatus, CarriesTheConfidenceOverTheWire) {
+  RunningServer rs;
+  const auto get = [&] {
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + 5s);
+    sensors::SlamStatus status;
+    EXPECT_TRUE(rs.stub->GetStatus(&context, sensors::Empty{}, &status).ok());
+    return status;
+  };
+  EXPECT_FALSE(get().has_confidence());
+  EXPECT_FALSE(get().has_confidence_window());
+
+  mslam::ConfidenceStatus status;
+  mslam::ScanConfidenceStatus &scan = status.scan.emplace();
+  scan.scan = 42;
+  scan.stamp_ns = 1'700'000'000'123'456'789;
+  mslam::RegistrationConfidence &c = scan.confidence;
+  c.valid = true;
+  c.dimension = 24;
+  const auto group = [](std::string name, std::size_t residuals, double share,
+                        double pose_share, double consistency) {
+    mslam::ConfidenceGroup g;
+    g.name = std::move(name);
+    g.residuals = residuals;
+    g.share = share;
+    g.pose_share = pose_share;
+    g.redundancy = static_cast<double>(residuals) - share;
+    g.consistency = consistency;
+    return g;
+  };
+  c.groups = {group("lidar", 1000, 5.5, 5.5, 1.02),
+              group("imu", 15, 15.0, 0.4, 0.9),
+              group("imu_prior", 9, 3.5, 0.1, 1.1),
+              group("wheel_odometry", 3, 2.0, 1.5, 0.7)};
+  c.groups[0].translation_information = Eigen::Vector3d(50.0, 100.0, 300.0);
+  c.groups[0].rotation_directions << 0.0, 1.0, 0.0, //
+      1.0, 0.0, 0.0,                                //
+      0.0, 0.0, 1.0;
+  c.variance_factor = 1e-4; // sigma0 0.01 m
+  c.sigma_translation_max = 0.0012;
+  c.sigma_translation_axis = Eigen::Vector3d(1.0, 0.0, 0.0);
+  c.sigma_rotation_max = 4e-4;
+  c.sigma_rotation_axis = Eigen::Vector3d(0.0, 0.0, 1.0);
+  c.translation_information = Eigen::Vector3d(0.05, 0.1, 0.3);
+  c.translation_directions = Eigen::Matrix3d::Identity();
+  c.rotation_information = Eigen::Vector3d(0.2, 0.5, 1.0);
+  c.rotation_directions << 0.0, 1.0, 0.0, //
+      1.0, 0.0, 0.0,                      //
+      0.0, 0.0, 1.0;
+  for (int r = 0; r < 6; ++r) {
+    for (int k = 0; k < 6; ++k) {
+      c.sensor_covariance(r, k) = 10.0 * r + k;
+      scan.published_pose_covariance(r, k) = 100.0 * r + k;
+    }
+  }
+  status.window = mslam::ConfidenceWindow{21, 40, {}};
+  status.window->summary.scans = 20;
+  status.window->summary.valid = 19;
+  status.window->summary.sigma_t_max_mm = 2.5;
+  status.window->summary.loc_t_min = 0.02;
+  status.window->summary.loc_t_min_scan = 33;
+  status.window->summary.weak_scans = 3;
+  status.window->summary.gates = {0.04, 0.2};
+  status.window->summary.groups = {{"lidar", 5.5, 4.2, 1.01},
+                                   {"imu", 0.45, 0.1, 0.9},
+                                   {"wheel_odometry", 1.0, 0.8, 0.7}};
+  rs.server.updateConfidence(status);
+
+  const sensors::SlamStatus got = get();
+  ASSERT_TRUE(got.has_confidence());
+  const auto &wire = got.confidence();
+  EXPECT_EQ(wire.scan(), 42U);
+  EXPECT_EQ(wire.stamp_ns(), 1'700'000'000'123'456'789);
+  EXPECT_TRUE(wire.valid());
+  EXPECT_FALSE(wire.degenerate());
+  EXPECT_DOUBLE_EQ(wire.sigma_position_m(), 0.0012);
+  ASSERT_EQ(wire.sigma_position_axis_size(), 3);
+  EXPECT_DOUBLE_EQ(wire.sigma_position_axis(0), 1.0);
+  EXPECT_DOUBLE_EQ(wire.sigma_rotation_rad(), 4e-4);
+  EXPECT_DOUBLE_EQ(wire.sigma_rotation_axis(2), 1.0);
+  ASSERT_EQ(wire.groups_size(), 4);
+  EXPECT_EQ(wire.groups(0).name(), "lidar");
+  EXPECT_EQ(wire.groups(0).residuals(), 1000U);
+  EXPECT_DOUBLE_EQ(wire.groups(0).share(), 5.5);
+  EXPECT_DOUBLE_EQ(wire.groups(0).pose_share(), 5.5);
+  EXPECT_DOUBLE_EQ(wire.groups(0).redundancy(), 994.5);
+  EXPECT_DOUBLE_EQ(wire.groups(0).consistency(), 1.02);
+  ASSERT_EQ(wire.groups(0).translation_information_size(), 3);
+  EXPECT_DOUBLE_EQ(wire.groups(0).translation_information(2), 300.0);
+  ASSERT_EQ(wire.groups(0).rotation_directions_size(), 9);
+  EXPECT_DOUBLE_EQ(wire.groups(0).rotation_directions(1), 1.0); // (0, 1, 0)
+  EXPECT_EQ(wire.groups(1).name(), "imu");
+  EXPECT_DOUBLE_EQ(wire.groups(1).pose_share(), 0.4);
+  EXPECT_EQ(wire.groups(2).name(), "imu_prior");
+  // A group name the server knows nothing about goes out as it is.
+  EXPECT_EQ(wire.groups(3).name(), "wheel_odometry");
+  EXPECT_DOUBLE_EQ(wire.groups(3).consistency(), 0.7);
+  EXPECT_DOUBLE_EQ(wire.sigma0_m(), 0.01);
+  ASSERT_EQ(wire.translation_information_size(), 3);
+  EXPECT_DOUBLE_EQ(wire.translation_information(0), 0.05);
+  ASSERT_EQ(wire.rotation_directions_size(), 9);
+  // Direction 0 (the first column) is (0, 1, 0).
+  EXPECT_DOUBLE_EQ(wire.rotation_directions(0), 0.0);
+  EXPECT_DOUBLE_EQ(wire.rotation_directions(1), 1.0);
+  EXPECT_DOUBLE_EQ(wire.rotation_directions(2), 0.0);
+  ASSERT_EQ(wire.sensor_covariance_size(), 36);
+  ASSERT_EQ(wire.pose_covariance_size(), 36);
+  // Row-major: element (1, 2) is entry 8.
+  EXPECT_DOUBLE_EQ(wire.sensor_covariance(8), 12.0);
+  EXPECT_DOUBLE_EQ(wire.pose_covariance(8), 102.0);
+  EXPECT_DOUBLE_EQ(wire.pose_covariance(35), 505.0);
+
+  ASSERT_TRUE(got.has_confidence_window());
+  const auto &window = got.confidence_window();
+  EXPECT_EQ(window.first_scan(), 21U);
+  EXPECT_EQ(window.last_scan(), 40U);
+  EXPECT_EQ(window.scans(), 20U);
+  EXPECT_EQ(window.valid(), 19U);
+  EXPECT_DOUBLE_EQ(window.sigma_position_max_m(), 0.0025);
+  EXPECT_DOUBLE_EQ(window.translation_localizability_min(), 0.02);
+  EXPECT_EQ(window.translation_localizability_min_scan(), 33U);
+  EXPECT_EQ(window.weak_localizability_scans(), 3U);
+  EXPECT_DOUBLE_EQ(window.translation_localizability_gate(), 0.04);
+  EXPECT_DOUBLE_EQ(window.rotation_localizability_gate(), 0.2);
+  ASSERT_EQ(window.groups_size(), 3);
+  EXPECT_EQ(window.groups(0).name(), "lidar");
+  EXPECT_DOUBLE_EQ(window.groups(0).pose_share_median(), 5.5);
+  EXPECT_DOUBLE_EQ(window.groups(0).pose_share_min(), 4.2);
+  EXPECT_DOUBLE_EQ(window.groups(0).consistency_median(), 1.01);
+  EXPECT_EQ(window.groups(1).name(), "imu");
+  // Any group name goes out as it is.
+  EXPECT_EQ(window.groups(2).name(), "wheel_odometry");
+  EXPECT_DOUBLE_EQ(window.groups(2).consistency_median(), 0.7);
+
+  // An invalid scan carries its identity only.
+  status.scan->confidence.valid = false;
+  rs.server.updateConfidence(status);
+  const auto invalid = get().confidence();
+  EXPECT_FALSE(invalid.valid());
+  EXPECT_EQ(invalid.scan(), 42U);
+  EXPECT_EQ(invalid.sensor_covariance_size(), 0);
+
+  rs.server.reset();
+  EXPECT_FALSE(get().has_confidence());
+  EXPECT_FALSE(get().has_confidence_window());
+}
+
 // ---------------------------------------------------------------------------
 // SetPose, SetMode and the localization status, over the wire.
 

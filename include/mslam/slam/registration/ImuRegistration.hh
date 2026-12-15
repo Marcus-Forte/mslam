@@ -49,6 +49,11 @@ public:
   /// The fit of the last Align()'s final pose to its last round's constraints.
   const RegistrationFit &lastFit() const { return fit_; }
 
+  /// The confidence of the last Align()'s final state (24 dimensions: the
+  /// point-to-plane constraints lastFit() evaluates, and a fresh copy of the
+  /// IMU factor at the final state); invalid when lastFit() is.
+  const RegistrationConfidence &lastConfidence() const { return confidence_; }
+
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
   NormalCacheStatistics normalCacheStatistics() const {
@@ -70,6 +75,7 @@ private:
   std::shared_ptr<const moptim::IManifold<double>> manifold_;
   FirstRoundIncrement first_round_;
   RegistrationFit fit_;
+  RegistrationConfidence confidence_;
 };
 
 } // namespace mslam

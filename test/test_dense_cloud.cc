@@ -405,7 +405,9 @@ TEST(GlobalVoxelFilter, DropsPointsWhoseVoxelDoesNotFitAnInt) {
 TEST(GlobalVoxelFilter, RejectsABadVoxelSize) {
   EXPECT_THROW(mslam::GlobalVoxelFilter(0.0F), std::invalid_argument);
   EXPECT_THROW(mslam::GlobalVoxelFilter(-1.0F), std::invalid_argument);
-  EXPECT_THROW(mslam::GlobalVoxelFilter(std::numeric_limits<float>::infinity()),
+  // Braces, not parentheses: clang parses the parenthesised form as a
+  // declaration of std::numeric_limits<float>::infinity and rejects it.
+  EXPECT_THROW(mslam::GlobalVoxelFilter{std::numeric_limits<float>::infinity()},
                std::invalid_argument);
 }
 

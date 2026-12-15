@@ -252,6 +252,150 @@ message SlamStatus {
 	// Absent from a server from before localization and until the pipeline has
 	// published its first status; its state is then UNKNOWN.
 	LocalizationStatus localization = 10;
+	// The confidence of the latest registered scan (mapping: every scan but
+	// the seeds; localization: scans that end in Tracking) and the last
+	// completed window of 20 such scans. Absent from a server from before the
+	// confidence, until the first registered scan (the window until the first
+	// 20 scans), and again after a reset.
+	ScanConfidence confidence = 11;
+	ConfidenceWindow confidence_window = 12;
+}
+
+// One registered scan's confidence (readme and docs/arch.md, "Confidence"):
+// how well the scan-to-map registration determined the pose. Relative to the
+// map, which is taken as exact (in mapping, the map built so far), and to the
+// previous pose; not calibrated, and optimistic (correlated point residuals).
+// "Sensor-centred, sensor frame" below: the position and rotation errors of
+// the sensor itself, in the sensor's axes ([R^T (rho + omega x t), R^T omega]
+// for the registered pose (R, t)). Units: m and rad.
+message ScanConfidence {
+	uint64 scan = 1;     // the pipeline's scan number (1 = first scan processed)
+	int64 stamp_ns = 2;  // registration time: the scan's last point
+	// False when the registration's last round found no constraints; then
+	// nothing below is set.
+	bool valid = 3;
+	// H is rank-deficient: the groups together leave a direction free (with
+	// today's groups only on LiDAR-only scans: a bare floor, a corridor); the
+	// sigma of a block that direction touches is +infinity, and the
+	// covariances hold the determined part.
+	bool degenerate = 4;
+	// The largest standard deviation of the sensor position (m) and rotation
+	// (rad), and its axis (unit, sensor frame, largest component positive).
+	double sigma_position_m = 5;
+	repeated double sigma_position_axis = 6;  // 3 values: x, y, z
+	double sigma_rotation_rad = 7;
+	repeated double sigma_rotation_axis = 8;  // 3 values
+	// Replaced by `groups` before any release (the per-sensor figures).
+	reserved 9, 10, 11;
+	reserved "lidar_share", "imu_share", "lidar_consistency";
+	// The square root of the variance factor (about the final point-to-plane
+	// RMS), m.
+	double sigma0_m = 12;
+	// LiDAR localizability: the eigenvalues of the translation and rotation
+	// blocks of the sensor-centred point-to-plane information, per point,
+	// ascending (translation dimensionless, at most 1/3 for unit normals;
+	// rotation m^2), and their directions: 9 values each, three unit vectors
+	// (x, y, z) one after the other, in the order of the values, sensor frame.
+	repeated double translation_information = 13;
+	repeated double translation_directions = 14;
+	repeated double rotation_information = 15;
+	repeated double rotation_directions = 16;
+	// Sensor-centred, sensor frame: 36 values, row-major,
+	// [position(3), rotation(3)], m^2 / m rad / rad^2.
+	repeated double sensor_covariance = 17;
+	// 36 values, row-major, in [rho, omega] of the left increment
+	// T <- exp([rho, omega]) T of the published pose, in the frame of that
+	// pose (GetPose): the odom frame for odometry, the loaded map's frame in
+	// localization, the map frame for the pose graph once a loop corrected it
+	// (Ad(T_map_odom) P Ad^T). Its rho block contains the lever arm about the frame's origin;
+	// use sensor_covariance for the sensor's own uncertainty.
+	repeated double pose_covariance = 18;
+	// One per residual group of the registration, in its order: "lidar",
+	// "imu" (preintegration), "imu_prior" (the prior on the previous state's
+	// velocity and biases), or whatever group a newer server brings (show
+	// unknown names as they are).
+	repeated GroupConfidence groups = 19;
+}
+
+// What one residual group (one sensor, or one part of a sensor's model)
+// contributes to a scan's registration (docs/arch.md, "Confidence").
+message GroupConfidence {
+	string name = 1;
+	uint64 residuals = 2;
+	// How many of the state's dimensions it determines, tr(H^-1 H_s): the
+	// shares of all groups sum to the state's dimension (24 on the IMU path, 6
+	// on a LiDAR-only scan, the rank when degenerate).
+	double share = 3;
+	// The part of the share in the 6 pose dimensions: the pose shares of all
+	// groups sum to 6 (the rank's part when degenerate); pose_share / 6 is the
+	// fraction of the pose this group determines. Equal to share for a group
+	// that constrains only the pose (the LiDAR).
+	double pose_share = 4;
+	// residuals - share, and its chi2 / redundancy over the variance factor
+	// (about 1 when the weights agree with the data; 0 without redundancy).
+	double redundancy = 5;
+	double consistency = 6;
+	// The group's own information about the sensor pose, with the rest of the
+	// state held fixed: the eigenvalues, ascending, of the translation and
+	// rotation blocks of its sensor-centred information in sensor axes, and
+	// their directions (9 values each: three unit vectors x, y, z one after
+	// the other, in the order of the values, sensor frame), the layout of the
+	// LiDAR localizability above. Absolute (cost units after whitening and
+	// weighting: translation 1/m^2, rotation 1/rad^2), not per residual: they
+	// say which directions this sensor sees on its own.
+	repeated double translation_information = 7;
+	repeated double translation_directions = 8;
+	repeated double rotation_information = 9;
+	repeated double rotation_directions = 10;
+}
+
+// Statistics of a completed window of 20 registered scans (the ones the
+// server's log prints), over its valid scans; medians and the 90th percentile
+// are order statistics. Units: m and rad.
+message ConfidenceWindow {
+	uint64 first_scan = 1;  // pipeline scan numbers
+	uint64 last_scan = 2;
+	uint32 scans = 3;
+	uint32 valid = 4;
+	uint32 degenerate = 5;
+	double sigma_position_median_m = 6;
+	double sigma_position_p90_m = 7;
+	double sigma_position_max_m = 8;
+	double sigma_rotation_median_rad = 9;
+	double sigma_rotation_p90_rad = 10;
+	double sigma_rotation_max_rad = 11;
+	// Replaced by `groups` before any release.
+	reserved 12, 13, 14;
+	reserved "lidar_share_median", "lidar_share_min", "lidar_consistency_median";
+	double sigma0_median_m = 15;
+	// The smallest LiDAR localizability of the window's valid scans (per point,
+	// as in ScanConfidence) and the scan it was seen in.
+	double translation_localizability_min = 16;
+	uint64 translation_localizability_min_scan = 17;
+	double rotation_localizability_min = 18;  // m^2
+	uint64 rotation_localizability_min_scan = 19;
+	// Replaced by weak_localizability_scans before any release (the warning
+	// is keyed on the localizability, not the LiDAR share).
+	reserved 20;
+	reserved "low_lidar_share_scans";
+	// Per residual group, in the order the groups first appeared (any name).
+	repeated GroupWindow groups = 21;
+	// The gates a scan is weak below: the localization start's
+	// init_min_translation_information (per point) and
+	// init_min_rotation_information (m^2 per point), as configured.
+	double translation_localizability_gate = 22;
+	double rotation_localizability_gate = 23;
+	// Scans of the window below either gate, invalid ones (no constraints)
+	// included. The server warns when 3 of the last 5 scans are.
+	uint32 weak_localizability_scans = 24;
+}
+
+// One residual group's statistics over a window's valid scans that had it.
+message GroupWindow {
+	string name = 1;
+	double pose_share_median = 2;
+	double pose_share_min = 3;
+	double consistency_median = 4;
 }
 
 // Where the sensor is, as the config's hint is: position and heading in the

@@ -66,6 +66,12 @@ target_link_libraries(test_imu_math slam GTest::gtest_main)
 
 gtest_discover_tests(test_imu_math)
 
+add_executable(test_registration_confidence
+test_registration_confidence.cc)
+target_link_libraries(test_registration_confidence slam maps GTest::gtest_main)
+
+gtest_discover_tests(test_registration_confidence)
+
 add_executable(test_slam
 test_slam.cc)
 target_link_libraries(test_slam slam GTest::gtest_main)

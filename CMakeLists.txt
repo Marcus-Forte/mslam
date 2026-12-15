@@ -54,6 +54,9 @@ add_compile_definitions(MSENSOR_NO_LEGACY_NAMES)
 add_subdirectory(grpc)
 link_libraries(msensor::msensor)
 
+# clang-tidy while compiling (MSLAM_CLANG_TIDY): from here on, so only mslam's own targets.
+include(cmake/clang_tidy.cmake)
+
 add_subdirectory(src/map)
 add_subdirectory(src/config)
 add_subdirectory(src/slam)

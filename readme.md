@@ -736,12 +736,15 @@ The figures, all about the sensor itself (sensor-centred, sensor frame):
 
 - `sigma_t` / `sigma_r`: the largest standard deviation of the sensor position
   (mm) and rotation (mrad) in `sigma0^2 [H^-1]_pose`.
-- LiDAR share and IMU share: how many of the state's dimensions each sensor
-  determines (`tr(H^-1 H_s)`; the shares sum to 24 on the IMU path, 6 on a
-  LiDAR-only scan; the LiDAR's is at most 6). Below 5 the LiDAR constrains the
-  pose weakly and the IMU carries the rest.
-- `c_L`: the LiDAR residuals' consistency with the whole fit (about 1 when the
-  weights agree with the data).
+- Per residual group (`lidar`, `imu` for the preintegration, `imu_prior` for
+  its prior on the previous velocity and biases; a new sensor brings its own):
+  its share of the state (`tr(H^-1 H_s)`; the shares sum to 24 on the IMU
+  path, 6 on a LiDAR-only scan), its pose share (the part in the 6 pose
+  dimensions; the pose shares sum to 6, so `pose_share / 6` is the fraction
+  of the pose the group determines), its consistency with the whole fit
+  (about 1 when the weights agree with the data; `c_L` for the LiDAR), and
+  its own information per direction. The LiDAR's share is at most 6; below 5
+  the LiDAR constrains the pose weakly and the IMU carries the rest.
 - `sigma0`: the variance factor's square root, about the final point-to-plane
   RMS (mm).
 - `loc_t` / `loc_r`: LiDAR localizability, the smallest eigenvalue of the
@@ -754,9 +757,10 @@ In the `mslam` log:
 
 - at startup, one info line saying what the number is;
 - at debug, one line per registered scan: `Confidence scan <n> @ <stamp>:
-  sigma_t .. mm sigma_r .. mrad | share lidar .. imu .. | c_L .. | sigma0 .. mm
-  | loc_t .. loc_r .. m^2` (and `| degenerate` when the LiDAR alone leaves a
-  direction free);
+  sigma_t .. mm sigma_r .. mrad | lidar 5.494 (pose 5.49) c 0.94, imu ...
+  (pose ..) c .., imu_prior ... | sigma0 .. mm | loc_t .. loc_r .. m^2` (every
+  group as `name share (pose pose_share) c consistency`; `| degenerate` when
+  the LiDAR alone leaves a direction free);
 - at info, every 20 registered scans (counted in scans, so a replay logs the
   same lines): `Confidence scans <a>-<b>: n=.. valid=.. degenerate=.. | sigma_t
   median/p90/max .. mm | sigma_r median/p90/max .. mrad | lidar share
@@ -766,6 +770,9 @@ In the `mslam` log:
   weakest LiDAR translation direction and rotation axis in the sensor frame,
   and an info line when it is back above 5.25;
 - at exit, the same summary over the whole run (`Confidence, whole run: ...`).
+  The summaries end with each group's median pose share
+  (`| pose share median: lidar 5.532 imu 0.468 imu_prior 0.000` on
+  `living_room_garden`).
 
 The seed scans have no confidence, nor have the localization's Initializing
 window and Lost scans.
@@ -775,7 +782,8 @@ Over gRPC, `GetStatus` carries the latest registered scan's confidence
 20 scans (`confidence_window`, the one the info line logs); both are absent
 until the first registered scan and again after a reset (`grpc/slam.proto`
 documents every field with its units and frame). `ScanConfidence` has the
-figures above in SI units, the localizability eigenvalues with their
+figures above in SI units, one `GroupConfidence` per group (`groups`: name,
+residuals, share, pose share, redundancy, consistency, own information), the localizability eigenvalues with their
 directions, `sensor_covariance` (36 values, row-major, `[position, rotation]`,
 sensor-centred, sensor frame) and `pose_covariance` (row-major, `[rho, omega]`
 of the left increment of the published pose, in that pose's frame: with the

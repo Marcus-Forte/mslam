@@ -19,7 +19,8 @@
         "MSLAM_INTEGRATION_TESTS": "ON",
         "MSLAM_INSTALL_REPLAY_SERVER": "ON",
         "MSLAM_INSTALL_REMOTE_RECORDER": "ON",
-        "MSLAM_WITH_TBB": "ON"
+        "MSLAM_WITH_TBB": "ON",
+        "MSLAM_CLANG_TIDY": "ON"
       }
     },
     {

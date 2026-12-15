@@ -1,0 +1,30 @@
+# clang-tidy for mslam's own code. The build runs it on every mslam source while compiling it
+# (MSLAM_CLANG_TIDY, ON in the gcc preset; cmake/clang_tidy.cmake); its findings are warnings and
+# do not fail the build. clangd reads this file too, so the editor shows the same warnings.
+#
+# The set is kept to checks that find bugs and performance problems, so that the build output stays
+# readable. With the style families on (modernize-*, readability-*, cppcoreguidelines-*, misc-*) the
+# code base had about 7300 distinct findings on 2026-12-15, mostly magic numbers, include-cleaner,
+# trailing return types and identifier length. Add a check here once the code is clean for it.
+#
+# clang-analyzer-* (the static analyzer) is left out: it found nothing in mslam on 2026-12-15 and
+# made clang-tidy 10 times slower than g++ on the large tests (test_slam_pipeline.cc 128 s against
+# 12.7 s; 15 s without it). Run it by hand when wanted:
+#   run-clang-tidy -p build/gcc -checks='-*,clang-analyzer-*' '^/workspaces/mslam/(src|test)/'
+Checks: '-*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  concurrency-*,
+  performance-*,
+  -performance-enum-size,
+  -performance-avoid-endl,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-pro-type-member-init,
+  cppcoreguidelines-virtual-class-destructor,
+  misc-redundant-expression,
+  modernize-use-override'
+
+# Diagnostics in mslam's own headers (include/, src/, test/), never in the submodules or in the
+# generated protobuf code under build/. System headers (Eigen, spdlog, gRPC) are skipped anyway.
+HeaderFilterRegex: '.*'
+ExcludeHeaderFilterRegex: '/(third_party|build)/'

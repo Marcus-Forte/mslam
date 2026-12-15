@@ -1,0 +1,5 @@
+# Tests use the repository's checks except the optional-access analysis: it does not follow gtest's
+# ASSERT_TRUE(x.has_value()), so it reported every x-> after such a guard (about 230 false
+# positives on 2026-12-15).
+InheritParentConfig: true
+Checks: '-bugprone-unchecked-optional-access'

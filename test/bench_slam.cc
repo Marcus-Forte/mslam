@@ -42,10 +42,11 @@
 // (points per scan and the gap between scan stamps against the previous scan's
 // points / points_per_second: the packet-loss and clock audit), `deskew:`
 // (the Preprocessor counters) and `confidence:` (Slam::lastConfidence() over
-// the registered scans, ConfidenceMonitor: the median / p90 / max of the
-// largest sensor position and rotation sigma, the LiDAR share, c_L, sigma0,
-// the smallest LiDAR localizability and its scan, the scans with a LiDAR
-// share below 5, and the time the confidence took).
+// the registered scans, exact, from the samples the output collects: the
+// median / p90 / max of the largest sensor position and rotation sigma, the
+// LiDAR share, c_L, sigma0, the smallest LiDAR localizability and its scan,
+// the scans below the localizability gates, each group's median pose share,
+// and the time the confidence took).
 //
 // --trajectory writes a CSV with one row per registered scan (last run only,
 // opened before the first run like --save-map; the first
@@ -166,20 +167,49 @@ double toMs(std::chrono::nanoseconds duration) {
 /// Keeps every map increment, in order (what SlamServer::map_history_ holds).
 /// The chunks are moved in, so the per-scan cost does not depend on the map
 /// size. Pose and transformed scan are ignored.
-class MapCollector final : public mslam::ISlamOutput {
+/// The run's output: the published map increments (only with --save-map)
+/// and every registered scan's confidence sample, from which the `confidence:`
+/// line is computed exactly (the pipeline's monitor keeps bounded statistics
+/// only).
+class BenchOutput final : public mslam::ISlamOutput {
 public:
+  BenchOutput(bool collect_map, const mslam::LocalizabilityGates &gates)
+      : collect_map_(collect_map), gates_(gates) {}
+
   void updatePose(const mslam::Pose3D &) override {}
   void updateTransformedScan(mslam::PointCloud) override {}
-  using mslam::ISlamOutput::updateMapIncrement;
   void updateMapIncrement(mslam::PointCloud increment) override {
-    chunks_.push_back(std::move(increment));
+    if (collect_map_) {
+      chunks_.push_back(std::move(increment));
+    }
   }
+  void updateMapIncrement(
+      std::shared_ptr<const mslam::PointCloud> increment) override {
+    if (collect_map_) {
+      chunks_.push_back(*increment);
+    }
+  }
+  void updateConfidence(const mslam::ConfidenceStatus &status) override {
+    if (status.scan) {
+      samples_.push_back(
+          mslam::toConfidenceSample(status.scan->scan, status.scan->stamp_ns,
+                                    status.scan->confidence, gates_, ids_));
+    }
+  }
+  /// The map only: the confidence covers the whole run, as the monitor's.
   void reset() override { chunks_.clear(); }
 
   std::span<const mslam::PointCloud> chunks() const { return chunks_; }
+  mslam::ConfidenceSummary confidenceSummary() const {
+    return mslam::summarize(samples_, ids_.names(), gates_);
+  }
 
 private:
+  bool collect_map_;
+  mslam::LocalizabilityGates gates_;
   std::vector<mslam::PointCloud> chunks_;
+  mslam::ConfidenceGroupIds ids_;
+  std::vector<mslam::ConfidenceSample> samples_;
 };
 
 const char *const k_trajectory_header =
@@ -187,6 +217,18 @@ const char *const k_trajectory_header =
     "first_round_mm,first_round_mrad,final_rms_mm,matched_fraction,"
     "sigma_t_max_mm,sigma_r_max_mrad,lidar_share,imu_share,lidar_consistency,"
     "sigma0_mm,loc_t_min,loc_r_min\n";
+
+/// The shares of the IMU groups together (the CSV's imu_share column).
+double imuShare(const mslam::RegistrationConfidence &c) {
+  double share = 0.0;
+  for (const std::string_view name :
+       {mslam::kImuGroup, mslam::kImuPriorGroup}) {
+    if (const mslam::ConfidenceGroup *g = c.group(name)) {
+      share += g->share;
+    }
+  }
+  return share;
+}
 
 /// Appends the state after a scan and the first-round correction of that scan.
 void appendTrajectoryRow(std::string &out, std::uint64_t timestamp_ns,
@@ -217,7 +259,7 @@ void appendTrajectoryRow(std::string &out, std::uint64_t timestamp_ns,
     out += fmt::format(
         "{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6g},{:.6g}\n",
         1e3 * c.sigma_translation_max, 1e3 * c.sigma_rotation_max,
-        c.lidar().share, c.imuShare(), c.lidar().consistency, 1e3 * c.sigma0(),
+        c.lidar().share, imuShare(c), c.lidar().consistency, 1e3 * c.sigma0(),
         c.translationLocalizability(), c.rotationLocalizability());
   } else {
     out += ",,,,,,,\n";
@@ -739,11 +781,10 @@ static int runBench(int argc, char **argv) {
       map = std::move(voxel_map);
     }
     mslam::Slam slam(logger, config, map);
-    mslam::NullSlamOutput null_output;
-    MapCollector collector;
-    mslam::ISlamOutput &output =
-        save_map ? static_cast<mslam::ISlamOutput &>(collector)
-                 : static_cast<mslam::ISlamOutput &>(null_output);
+    BenchOutput output(save_map,
+                       mslam::LocalizabilityGates{
+                           config.localization.init_min_translation_information,
+                           config.localization.init_min_rotation_information});
     mslam::SlamPipeline pipeline(slam, config, logger, output,
                                  std::move(localization_start));
     msensor::ScanPlayer player{std::filesystem::path(recording_path)};
@@ -888,8 +929,7 @@ static int runBench(int argc, char **argv) {
           stats.imu_scans + stats.dead_reckoning_scans + stats.lidar_only_scans;
       std::printf(
           "  confidence: %s | time %.1f ms (%.1f us per scan)\n",
-          mslam::formatConfidenceSummary(pipeline.confidenceMonitor().summary())
-              .c_str(),
+          mslam::formatConfidenceSummary(output.confidenceSummary()).c_str(),
           toMs(split.confidence),
           updates == 0
               ? 0.0
@@ -959,12 +999,12 @@ static int runBench(int argc, char **argv) {
 
     if (save_map && run == repeats - 1) {
       std::size_t points = 0;
-      for (const auto &chunk : collector.chunks()) {
+      for (const auto &chunk : output.chunks()) {
         points += chunk.size();
       }
       try {
         const auto bytes = mslam::writePlyPointCloud(
-            map_file, collector.chunks(),
+            map_file, output.chunks(),
             mslam::mapProvenanceComments(config, recording_path,
                                          positional[0]));
         map_file.close();

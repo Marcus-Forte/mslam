@@ -61,7 +61,7 @@ class ConfidencePanel:
                 series=(
                     uplot.Series(label="s"),
                     uplot.Series(label="window max σ (mm)", stroke="#f76707", width=2, scale="mm"),
-                    uplot.Series(label="window min LiDAR share", stroke=LIDAR_COLOR, width=2, scale="share"),
+                    uplot.Series(label="window min LiDAR pose share", stroke=LIDAR_COLOR, width=2, scale="share"),
                 ),
                 scales={
                     "x": uplot.Scale(time=False, auto=False, range=(-HISTORY_SECONDS, 0.0)),

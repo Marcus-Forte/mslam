@@ -877,10 +877,13 @@ TEST(SlamServerStatus, CarriesTheConfidenceOverTheWire) {
   status.window->summary.scans = 20;
   status.window->summary.valid = 19;
   status.window->summary.sigma_t_max_mm = 2.5;
-  status.window->summary.lidar_share_min = 4.2;
   status.window->summary.loc_t_min = 0.02;
   status.window->summary.loc_t_min_scan = 33;
-  status.window->summary.low_lidar_share = 3;
+  status.window->summary.weak_scans = 3;
+  status.window->summary.gates = {0.04, 0.2};
+  status.window->summary.groups = {{"lidar", 5.5, 4.2, 1.01},
+                                   {"imu", 0.45, 0.1, 0.9},
+                                   {"wheel_odometry", 1.0, 0.8, 0.7}};
   rs.server.updateConfidence(status);
 
   const sensors::SlamStatus got = get();
@@ -934,10 +937,20 @@ TEST(SlamServerStatus, CarriesTheConfidenceOverTheWire) {
   EXPECT_EQ(window.scans(), 20U);
   EXPECT_EQ(window.valid(), 19U);
   EXPECT_DOUBLE_EQ(window.sigma_position_max_m(), 0.0025);
-  EXPECT_DOUBLE_EQ(window.lidar_share_min(), 4.2);
   EXPECT_DOUBLE_EQ(window.translation_localizability_min(), 0.02);
   EXPECT_EQ(window.translation_localizability_min_scan(), 33U);
-  EXPECT_EQ(window.low_lidar_share_scans(), 3U);
+  EXPECT_EQ(window.weak_localizability_scans(), 3U);
+  EXPECT_DOUBLE_EQ(window.translation_localizability_gate(), 0.04);
+  EXPECT_DOUBLE_EQ(window.rotation_localizability_gate(), 0.2);
+  ASSERT_EQ(window.groups_size(), 3);
+  EXPECT_EQ(window.groups(0).name(), "lidar");
+  EXPECT_DOUBLE_EQ(window.groups(0).pose_share_median(), 5.5);
+  EXPECT_DOUBLE_EQ(window.groups(0).pose_share_min(), 4.2);
+  EXPECT_DOUBLE_EQ(window.groups(0).consistency_median(), 1.01);
+  EXPECT_EQ(window.groups(1).name(), "imu");
+  // Any group name goes out as it is.
+  EXPECT_EQ(window.groups(2).name(), "wheel_odometry");
+  EXPECT_DOUBLE_EQ(window.groups(2).consistency_median(), 0.7);
 
   // An invalid scan carries its identity only.
   status.scan->confidence.valid = false;

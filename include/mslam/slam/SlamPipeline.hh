@@ -323,11 +323,14 @@ public:
   /// Scans dropped before that step (LiDAR off) have none.
   const std::vector<ScanRecord> &scanRecords() const { return records_; }
 
-  /// The confidence of every registered scan so far (Slam::lastConfidence()
-  /// after each Update; mapping: every scan but the seeds; localization: the
-  /// scans that end in Tracking, not the Initializing window or Lost scans),
-  /// which also logs it (ConfidenceMonitor). Never cleared, not even by
-  /// reset(): the run summary covers the whole run.
+  /// The monitor of the confidence of the registered scans
+  /// (Slam::lastConfidence() after each Update; mapping: every scan but the
+  /// seeds; localization: the scans that end in Tracking, not the Initializing
+  /// window or Lost scans), which logs it and keeps bounded run statistics
+  /// (ConfidenceMonitor). Never cleared, not even by reset(): the run summary
+  /// covers the whole run. Every scan's full status goes to the output
+  /// (ISlamOutput::updateConfidence), which is where a caller that needs all
+  /// of them (bench_slam, tests) collects them.
   const ConfidenceMonitor &confidenceMonitor() const {
     return confidence_monitor_;
   }
@@ -412,7 +415,13 @@ private:
   StageTimings timings_;
   std::vector<ScanRecord> records_;
   bool last_scan_tracked_ = false;
-  ConfidenceMonitor confidence_monitor_{logger_};
+  /// The warning's and the window's localizability gates are the localization
+  /// start's (config `localization.init_min_*_information`, their defaults
+  /// when the block is absent), in every mode.
+  ConfidenceMonitor confidence_monitor_{
+      logger_,
+      LocalizabilityGates{config_.localization.init_min_translation_information,
+                          config_.localization.init_min_rotation_information}};
   /// What updateConfidence() was last given (both parts empty after a reset).
   ConfidenceStatus confidence_status_;
 

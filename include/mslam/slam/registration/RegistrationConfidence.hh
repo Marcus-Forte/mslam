@@ -60,12 +60,17 @@ inline constexpr std::string_view kImuPriorGroup = "imu_prior";
 /// How the columns of a GroupInformation's pose block are parametrised.
 enum class GroupFrame {
   /// The optimizer's left increment [rho, omega] (T <- se3Exp(d) T), turning
-  /// about the map origin: what a model's jacobian gives.
+  /// about the map origin: what a model's jacobian in the optimizer's step
+  /// gives. A body-frame jacobian (a right increment, sensor axes, as a wheel
+  /// odometry model naturally has) must be converted to this first: it is not
+  /// CentredAtPose, which keeps the map axes.
   LeftIncrement,
-  /// Already sensor-centred, [u, omega] with u = rho + omega x t, map axes
-  /// (IcpWorkspace::informationAfter with the sensor as centre). Kept as is,
-  /// which stays well conditioned far from the origin.
-  SensorCentred,
+  /// Centred at the pose given to confidence(), in the MAP's axes: [u, omega]
+  /// with u = rho + omega x t, t = pose.translation() (what
+  /// IcpWorkspace::informationAfter gives with that centre). Taken as is,
+  /// which stays well conditioned far from the origin. The centre is implicit:
+  /// information centred elsewhere is silently wrong.
+  CentredAtPose,
 };
 
 /// One residual group of a registration in information form, which is all the
@@ -210,16 +215,6 @@ struct RegistrationConfidence {
     static const ConfidenceGroup kNone{};
     const ConfidenceGroup *g = group(kLidarGroup);
     return g != nullptr ? *g : kNone;
-  }
-  /// The shares of the IMU groups (kImuGroup and kImuPriorGroup) together.
-  double imuShare() const {
-    double share = 0.0;
-    for (const std::string_view name : {kImuGroup, kImuPriorGroup}) {
-      if (const ConfidenceGroup *g = group(name)) {
-        share += g->share;
-      }
-    }
-    return share;
   }
   /// sqrt(variance_factor), m.
   double sigma0() const { return std::sqrt(variance_factor); }

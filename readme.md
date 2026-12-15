@@ -743,15 +743,19 @@ The figures, all about the sensor itself (sensor-centred, sensor frame):
   dimensions; the pose shares sum to 6, so `pose_share / 6` is the fraction
   of the pose the group determines), its consistency with the whole fit
   (about 1 when the weights agree with the data; `c_L` for the LiDAR), and
-  its own information per direction. The LiDAR's share is at most 6; below 5
-  the LiDAR constrains the pose weakly and the IMU carries the rest.
+  its own information per direction. The LiDAR's share is at most 6. It is
+  relative (it falls whenever another group gains weight), so it is logged
+  for information and does not drive the warning.
 - `sigma0`: the variance factor's square root, about the final point-to-plane
   RMS (mm).
 - `loc_t` / `loc_r`: LiDAR localizability, the smallest eigenvalue of the
   translation / rotation information per point (the definition of the
   localization start's `translation_information` / `rotation_information`; 0
   means a direction the scene does not constrain: a corridor's axis, a bare
-  floor's x, y and yaw).
+  floor's x, y and yaw). A scan is weak when either is below the localization
+  start's gates (`localization.init_min_translation_information`, default
+  0.03, and `init_min_rotation_information`, default 0.1 m^2, read in every
+  mode), or when it has no constraints at all.
 
 In the `mslam` log:
 
@@ -765,11 +769,18 @@ In the `mslam` log:
   same lines): `Confidence scans <a>-<b>: n=.. valid=.. degenerate=.. | sigma_t
   median/p90/max .. mm | sigma_r median/p90/max .. mrad | lidar share
   median/min .. | c_L median .. | sigma0 median .. mm | loc_t min .. (scan ..)
-  | loc_r min .. m^2 (scan ..) | lidar share < 5: <count>`;
-- a warning when the LiDAR share drops below 5, once per episode, naming the
-  weakest LiDAR translation direction and rotation axis in the sensor frame,
-  and an info line when it is back above 5.25;
-- at exit, the same summary over the whole run (`Confidence, whole run: ...`).
+  | loc_r min .. m^2 (scan ..) | weak localizability (loc_t < 0.03 or loc_r <
+  0.1): <count> | pose share median: lidar .. imu .. imu_prior ..` (the LiDAR
+  figures are the `lidar` group's);
+- a warning when at least 3 of the last 5 registered scans are weak, once per
+  episode, naming the weakest LiDAR translation direction and rotation axis
+  in the sensor frame, and an info line when none of the last 5 is weak any
+  more;
+- at exit, the same summary over the whole run (`Confidence, whole run: ...`),
+  with its medians and 90th percentiles at histogram resolution (within about
+  2.3 %, pose shares within 0.0025; the counts, minima and maxima exact): the
+  monitor's memory does not grow with the run. `bench_slam`'s `confidence:`
+  line is exact.
   The summaries end with each group's median pose share
   (`| pose share median: lidar 5.532 imu 0.468 imu_prior 0.000` on
   `living_room_garden`).
@@ -781,13 +792,17 @@ Over gRPC, `GetStatus` carries the latest registered scan's confidence
 (`SlamStatus.confidence`, a `ScanConfidence`) and the last completed window of
 20 scans (`confidence_window`, the one the info line logs); both are absent
 until the first registered scan and again after a reset (`grpc/slam.proto`
-documents every field with its units and frame). `ScanConfidence` has the
+documents every field with its units and frame). The window has the sigma,
+sigma0 and localizability statistics, one `GroupWindow` per group (pose share
+median and minimum, consistency median), the two gates and the number of weak
+scans. `ScanConfidence` has the
 figures above in SI units, one `GroupConfidence` per group (`groups`: name,
 residuals, share, pose share, redundancy, consistency, own information), the localizability eigenvalues with their
 directions, `sensor_covariance` (36 values, row-major, `[position, rotation]`,
 sensor-centred, sensor frame) and `pose_covariance` (row-major, `[rho, omega]`
-of the left increment of the published pose, in that pose's frame: with the
-pose graph the map frame, `Ad(T_map_odom) P Ad^T`). The Python viewer shows it
+of the left increment of the published pose, in that pose's frame: the odom
+frame for odometry, the loaded map's in localization, with the pose graph the
+map frame, `Ad(T_map_odom) P Ad^T`). The Python viewer shows it
 in a **Confidence** folder with a covariance ellipsoid at the pose
 (`client/README.md`, "Confidence").
 

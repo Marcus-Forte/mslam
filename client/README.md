@@ -147,10 +147,13 @@ follows. Everything shown is **scan-to-map and not calibrated**: relative to the
   the "pose determined by" split, the plot history and the ellipsoid geometry are functions of it.
   `tests/test_confidence_status.py` covers it, the absent case and the monitor's callback.
 - `confidence_panel.py` is the viser glue: a **Confidence** folder, hidden until the status carries a confidence.
-  - **LED**: red when the latest scan is invalid (no constraints) or degenerate (the LiDAR leaves a direction free);
-    amber when the last window's smallest translation localizability is below 0.03 or its smallest rotation
-    localizability below 0.1 m² (the localization start's default gates, `TRANSLATION_LOCALIZABILITY_GATE` and
-    `ROTATION_LOCALIZABILITY_GATE`); green otherwise. The row says why.
+  - **LED**: red when the latest scan is invalid (no constraints) or degenerate (the LiDAR leaves a direction free),
+    or when the last window had any such scan (the 1 Hz poll sees about one scan in 20, the window all of them; the
+    reason names the counts); amber when the last window's smallest translation or rotation localizability is
+    below the server's gates (`ConfidenceWindow.translation_localizability_gate` / `rotation_localizability_gate`,
+    the configured `localization.init_min_*_information`; for an older server that does not send them, the
+    defaults 0.03 and 0.1 m², `TRANSLATION_LOCALIZABILITY_GATE` and `ROTATION_LOCALIZABILITY_GATE`); green
+    otherwise. The row says why.
   - **Numbers** of the latest scan: the largest sigma of the sensor position (mm) with its axis in the sensor frame,
     of the rotation (mrad), sigma0 (mm), and the consistency of every residual group.
   - **Pose determined by**: a bar with one segment per residual group of `ScanConfidence.groups`, `pose_share / 6`,
@@ -161,9 +164,11 @@ follows. Everything shown is **scan-to-map and not calibrated**: relative to the
     LiDAR-only scan the LiDAR fills the bar.
   - **Localizability**: the smallest translation and rotation information per point with the weakest direction,
     green or amber against the two gates.
-  - **Last window** (20 registered scans): max sigma, min LiDAR share, scans below 5.
+  - **Last window** (20 registered scans): max sigma, the number of weak scans (below the gates; the server warns
+    when 3 of the last 5 are), and each group's minimum pose share and median consistency (`ConfidenceWindow.groups`,
+    any name; none from an older server).
   - **Plot** (viser's `add_uplot`): per poll over the last 2 minutes, the window's max sigma of the position (mm)
-    and its min LiDAR share (0 to 6).
+    and the `lidar` group's minimum pose share (0 to 6; a gap when the window has no such group).
   - **Covariance ellipsoid** (checkbox, default on): the 3-sigma ellipsoid of the position block of the sensor
     covariance, drawn in the sensor frame as a child of the pose axes, so it follows the pose at the 30 Hz pose redraw
     while its shape changes with the status (1 Hz). Semi-transparent orange. Sigma is about a millimetre, so the
@@ -222,7 +227,7 @@ Resume and reset:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (standard library `unittest`, no server or browser needed; 153 on 2026-12-15), from this directory:
+Tests (standard library `unittest`, no server or browser needed; 158 on 2026-12-16), from this directory:
 
 ```bash
 uv run python -m unittest

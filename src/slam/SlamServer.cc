@@ -138,8 +138,13 @@ void SlamServer::updateGraphStatus(const GraphStatus &status) {
 void SlamServer::updateMode(SlamMode mode) { mode_.store(mode); }
 
 void SlamServer::updateConfidence(const ConfidenceStatus &status) {
+  // The copy (it allocates: groups, names) is made outside the lock; only the
+  // pointer swap is under it.
+  auto snapshot = std::make_shared<const ConfidenceStatus>(status);
   std::scoped_lock lock(graph_status_mutex_);
-  confidence_status_ = status;
+  confidence_status_.swap(snapshot);
+  // The previous snapshot is released after the lock, by `snapshot`'s
+  // destructor (or by the last GetStatus still holding it).
 }
 
 namespace {
@@ -297,15 +302,22 @@ void fill(sensors::ConfidenceWindow *out, const ConfidenceWindow &window) {
   out->set_sigma_rotation_median_rad(1e-3 * s.sigma_r_median_mrad);
   out->set_sigma_rotation_p90_rad(1e-3 * s.sigma_r_p90_mrad);
   out->set_sigma_rotation_max_rad(1e-3 * s.sigma_r_max_mrad);
-  out->set_lidar_share_median(s.lidar_share_median);
-  out->set_lidar_share_min(s.lidar_share_min);
-  out->set_lidar_consistency_median(s.lidar_consistency_median);
   out->set_sigma0_median_m(1e-3 * s.sigma0_median_mm);
   out->set_translation_localizability_min(s.loc_t_min);
   out->set_translation_localizability_min_scan(s.loc_t_min_scan);
   out->set_rotation_localizability_min(s.loc_r_min);
   out->set_rotation_localizability_min_scan(s.loc_r_min_scan);
-  out->set_low_lidar_share_scans(static_cast<uint32_t>(s.low_lidar_share));
+  out->mutable_groups()->Reserve(static_cast<int>(s.groups.size()));
+  for (const ConfidenceGroupStats &g : s.groups) {
+    sensors::GroupWindow *group = out->add_groups();
+    group->set_name(g.name);
+    group->set_pose_share_median(g.pose_share_median);
+    group->set_pose_share_min(g.pose_share_min);
+    group->set_consistency_median(g.consistency_median);
+  }
+  out->set_translation_localizability_gate(s.gates.translation);
+  out->set_rotation_localizability_gate(s.gates.rotation);
+  out->set_weak_localizability_scans(static_cast<uint32_t>(s.weak_scans));
 }
 
 void fill(sensors::LocalizationStatus *out, const LocalizationStatus &status) {
@@ -431,8 +443,9 @@ void SlamServer::resetKeyframes() {
 
 void SlamServer::reset() {
   {
+    std::shared_ptr<const ConfidenceStatus> released;
     std::scoped_lock lock(graph_status_mutex_);
-    confidence_status_ = {};
+    confidence_status_.swap(released); // freed after the lock
   }
   resetKeyframes();
   clearMap();
@@ -962,18 +975,18 @@ grpc::Status SlamServer::GetStatus(grpc::ServerContext *,
   response->set_scan_age_ms(ageMs(status.scan_age));
   response->set_imu_age_ms(ageMs(status.imu_age));
   GraphStatus graph;
-  ConfidenceStatus confidence;
+  std::shared_ptr<const ConfidenceStatus> confidence;
   {
     std::lock_guard lock(graph_status_mutex_);
     graph = graph_status_;
-    confidence = confidence_status_;
+    confidence = confidence_status_; // the pointer only
   }
-  // Converted outside the lock.
-  if (confidence.scan) {
-    fill(response->mutable_confidence(), *confidence.scan);
+  // Converted outside the lock, from the immutable snapshot.
+  if (confidence && confidence->scan) {
+    fill(response->mutable_confidence(), *confidence->scan);
   }
-  if (confidence.window) {
-    fill(response->mutable_confidence_window(), *confidence.window);
+  if (confidence && confidence->window) {
+    fill(response->mutable_confidence_window(), *confidence->window);
   }
   response->set_mode(mode_.load() == SlamMode::Localization
                          ? sensors::SLAM_MODE_LOCALIZATION

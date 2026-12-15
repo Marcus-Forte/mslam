@@ -68,6 +68,7 @@ constexpr double k_max_origin_offset_m = 0.1;
 // wait) are in ReplayHarness.hh, shared with the localization suites.
 using mslam::integration::CountingOutput;
 using mslam::integration::runLiveLoop;
+using mslam::integration::sameConfidence;
 
 /// Pose-graph strategy: where the corrected (map frame) trajectory ended.
 struct PoseGraphOutcome {
@@ -104,31 +105,10 @@ struct ReplayResult {
   mslam::ImuSyncStats sync;
   std::size_t scans = 0; ///< scans the pipeline processed
   mslam::Preprocessor::Stats preprocess;
-  /// One per registered scan (SlamPipeline::confidenceMonitor()).
-  std::vector<mslam::ConfidenceSample> confidence;
+  /// Every registered scan's published confidence, in order (collected
+  /// through the output, ISlamOutput::updateConfidence).
+  std::vector<mslam::ScanConfidenceStatus> confidence;
 };
-
-/// Bit equality of two confidence sequences (field by field).
-bool sameConfidence(const std::vector<mslam::ConfidenceSample> &a,
-                    const std::vector<mslam::ConfidenceSample> &b) {
-  if (a.size() != b.size()) {
-    return false;
-  }
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    const auto &x = a[i];
-    const auto &y = b[i];
-    if (x.scan != y.scan || x.stamp_ns != y.stamp_ns || x.valid != y.valid ||
-        x.degenerate != y.degenerate || x.sigma_t_mm != y.sigma_t_mm ||
-        x.sigma_r_mrad != y.sigma_r_mrad || x.lidar_share != y.lidar_share ||
-        x.imu_share != y.imu_share ||
-        x.lidar_consistency != y.lidar_consistency ||
-        x.sigma0_mm != y.sigma0_mm || x.loc_t != y.loc_t ||
-        x.loc_r != y.loc_r) {
-      return false;
-    }
-  }
-  return true;
-}
 
 std::shared_ptr<mslam::VoxelHashMap>
 makeMap(const mslam::SlamConfiguration &config) {
@@ -140,12 +120,12 @@ makeMap(const mslam::SlamConfiguration &config) {
 }
 
 ReplayResult resultOf(const mslam::Slam &slam,
-                      const mslam::SlamPipeline &pipeline) {
+                      const mslam::SlamPipeline &pipeline,
+                      std::vector<mslam::ScanConfidenceStatus> confidence) {
   ReplayResult result{slam.getPose(),           std::nullopt,
                       slam.registrationStats(), pipeline.syncStats(),
-                      pipeline.timings().scans, pipeline.preprocessStats()};
-  const auto samples = pipeline.confidenceMonitor().samples();
-  result.confidence.assign(samples.begin(), samples.end());
+                      pipeline.timings().scans, pipeline.preprocessStats(),
+                      std::move(confidence)};
   if (const auto graph = pipeline.backendResult()) {
     const Eigen::Affine3d map = pipeline.mapFromOdom() * slam.getTransform();
     const Eigen::Matrix3d rotation = map.linear();
@@ -200,7 +180,7 @@ ReplayResult replaySynchronously(const mslam::SlamConfiguration &config,
                                  const std::shared_ptr<spdlog::logger> &logger,
                                  const std::filesystem::path &recording) {
   mslam::Slam slam(logger, config, makeMap(config));
-  mslam::NullSlamOutput output;
+  mslam::integration::ConfidenceOutput output;
   mslam::SlamPipeline pipeline(slam, config, logger, output);
   msensor::ScanPlayer player{recording};
 
@@ -228,7 +208,7 @@ ReplayResult replaySynchronously(const mslam::SlamConfiguration &config,
   }
   drain(true);
   pipeline.finish(); // pose graph: seal the last keyframe (no-op otherwise)
-  return resultOf(slam, pipeline);
+  return resultOf(slam, pipeline, output.confidence());
 }
 
 /// A live run and what it observed besides the result.
@@ -251,7 +231,7 @@ LiveRun replayThroughTheLiveLoop(const mslam::SlamConfiguration &config,
                   [&output] { return output.processedScans(); });
 
   LiveRun run;
-  run.result = resultOf(slam, pipeline);
+  run.result = resultOf(slam, pipeline, output.confidence());
   run.emitted_scans = outcome.emitted_scans;
   run.dropped_scans = outcome.dropped_scans;
   run.imu_wait_timeouts = outcome.imu_wait_timeouts;
@@ -438,23 +418,43 @@ TEST_F(SlamIntegration, EveryRegisteredScanHasAFiniteConfidence) {
   std::size_t invalid = 0;
   std::size_t not_finite = 0;
   std::size_t degenerate = 0;
-  for (const auto &c : sync.confidence) {
+  for (const auto &status : sync.confidence) {
+    const auto &c = status.confidence;
     invalid += c.valid ? 0U : 1U;
     degenerate += c.degenerate ? 1U : 0U;
-    const bool finite =
-        std::isfinite(c.sigma_t_mm) && std::isfinite(c.sigma_r_mrad) &&
-        std::isfinite(c.lidar_share) && std::isfinite(c.imu_share) &&
-        std::isfinite(c.lidar_consistency) && std::isfinite(c.sigma0_mm) &&
-        std::isfinite(c.loc_t) && std::isfinite(c.loc_r);
+    bool finite = std::isfinite(c.sigma_translation_max) &&
+                  std::isfinite(c.sigma_rotation_max) &&
+                  std::isfinite(c.variance_factor) &&
+                  c.sensor_covariance.allFinite() &&
+                  c.pose_covariance.allFinite() &&
+                  status.published_pose_covariance.allFinite() &&
+                  c.translation_information.allFinite() &&
+                  c.rotation_information.allFinite();
+    for (const auto &g : c.groups) {
+      finite = finite && std::isfinite(g.share) &&
+               std::isfinite(g.pose_share) && std::isfinite(g.consistency) &&
+               g.translation_information.allFinite() &&
+               g.rotation_information.allFinite();
+    }
     not_finite += finite ? 0U : 1U;
   }
   EXPECT_EQ(invalid, 0U);
   EXPECT_EQ(not_finite, 0U);
   EXPECT_EQ(degenerate, 0U);
-  // IMU path: the shares of the 24 dimensions.
-  for (const auto &c : sync.confidence) {
-    EXPECT_NEAR(c.lidar_share + c.imu_share, 24.0, 1e-6) << "scan " << c.scan;
-    EXPECT_GT(c.sigma_t_mm, 0.0) << "scan " << c.scan;
+  // IMU path: the three groups; the shares of the 24 dimensions, the pose
+  // shares of the 6 pose dimensions.
+  for (const auto &status : sync.confidence) {
+    const auto &c = status.confidence;
+    ASSERT_EQ(c.groups.size(), 3U) << "scan " << status.scan;
+    double shares = 0.0;
+    double pose_shares = 0.0;
+    for (const auto &g : c.groups) {
+      shares += g.share;
+      pose_shares += g.pose_share;
+    }
+    EXPECT_NEAR(shares, 24.0, 1e-6) << "scan " << status.scan;
+    EXPECT_NEAR(pose_shares, 6.0, 1e-6) << "scan " << status.scan;
+    EXPECT_GT(c.sigma_translation_max, 0.0) << "scan " << status.scan;
   }
 }
 

@@ -49,8 +49,11 @@ public:
 
   /// The confidence of the last Align()'s final pose (6 dimensions, the LiDAR
   /// group only), from the constraints lastFit() evaluates; invalid when it is.
-  /// It describes the plain least squares: a robust loss's weights are not in
-  /// it.
+  /// Not computed, so always invalid, while a robust loss is attached
+  /// (setRobustLoss): the confidence needs the residuals weighted exactly as in
+  /// the cost, and a loss's iteratively reweighted residuals are not what it
+  /// models. (Only the localization aligner sets one, and it does not read the
+  /// confidence.)
   const RegistrationConfidence &lastConfidence() const { return confidence_; }
 
   /// Time spent in the parts of every Align so far.

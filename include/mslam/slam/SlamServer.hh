@@ -54,8 +54,9 @@ public:
   /// state. Not reset by reset() (the pipeline publishes a fresh one).
   void updateLocalizationStatus(const LocalizationStatus &status) override;
   /// Thread-safe: GetStatus reports it (SlamStatus.confidence and
-  /// confidence_window). A fixed-size copy under the status lock. Cleared by
-  /// reset().
+  /// confidence_window). The status is copied into an immutable shared
+  /// snapshot outside the status lock; under it only the pointer is swapped
+  /// (GetStatus copies the pointer and converts outside). Cleared by reset().
   void updateConfidence(const ConfidenceStatus &status) override;
   void updateTransformedScan(PointCloud scan) override;
   /// Full reset: drops the map (see clearMap()) and the keyframes, and starts
@@ -167,7 +168,8 @@ private:
   // The status lock: the graph status and the confidence.
   mutable std::mutex graph_status_mutex_;
   GraphStatus graph_status_;
-  ConfidenceStatus confidence_status_;
+  /// The latest confidence; null until the first one and after reset().
+  std::shared_ptr<const ConfidenceStatus> confidence_status_;
   std::atomic<SlamMode> mode_{SlamMode::Mapping};
   // The last localization status; the state the poses are stamped with is
   // kept apart in an atomic so that GetPose never takes the status lock.

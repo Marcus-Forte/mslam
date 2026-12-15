@@ -356,7 +356,7 @@ class GroupConfidence(_message.Message):
     def __init__(self, name: _Optional[str] = ..., residuals: _Optional[int] = ..., share: _Optional[float] = ..., pose_share: _Optional[float] = ..., redundancy: _Optional[float] = ..., consistency: _Optional[float] = ..., translation_information: _Optional[_Iterable[float]] = ..., translation_directions: _Optional[_Iterable[float]] = ..., rotation_information: _Optional[_Iterable[float]] = ..., rotation_directions: _Optional[_Iterable[float]] = ...) -> None: ...
 
 class ConfidenceWindow(_message.Message):
-    __slots__ = ("first_scan", "last_scan", "scans", "valid", "degenerate", "sigma_position_median_m", "sigma_position_p90_m", "sigma_position_max_m", "sigma_rotation_median_rad", "sigma_rotation_p90_rad", "sigma_rotation_max_rad", "lidar_share_median", "lidar_share_min", "lidar_consistency_median", "sigma0_median_m", "translation_localizability_min", "translation_localizability_min_scan", "rotation_localizability_min", "rotation_localizability_min_scan", "low_lidar_share_scans")
+    __slots__ = ("first_scan", "last_scan", "scans", "valid", "degenerate", "sigma_position_median_m", "sigma_position_p90_m", "sigma_position_max_m", "sigma_rotation_median_rad", "sigma_rotation_p90_rad", "sigma_rotation_max_rad", "sigma0_median_m", "translation_localizability_min", "translation_localizability_min_scan", "rotation_localizability_min", "rotation_localizability_min_scan", "groups", "translation_localizability_gate", "rotation_localizability_gate", "weak_localizability_scans")
     FIRST_SCAN_FIELD_NUMBER: _ClassVar[int]
     LAST_SCAN_FIELD_NUMBER: _ClassVar[int]
     SCANS_FIELD_NUMBER: _ClassVar[int]
@@ -368,15 +368,15 @@ class ConfidenceWindow(_message.Message):
     SIGMA_ROTATION_MEDIAN_RAD_FIELD_NUMBER: _ClassVar[int]
     SIGMA_ROTATION_P90_RAD_FIELD_NUMBER: _ClassVar[int]
     SIGMA_ROTATION_MAX_RAD_FIELD_NUMBER: _ClassVar[int]
-    LIDAR_SHARE_MEDIAN_FIELD_NUMBER: _ClassVar[int]
-    LIDAR_SHARE_MIN_FIELD_NUMBER: _ClassVar[int]
-    LIDAR_CONSISTENCY_MEDIAN_FIELD_NUMBER: _ClassVar[int]
     SIGMA0_MEDIAN_M_FIELD_NUMBER: _ClassVar[int]
     TRANSLATION_LOCALIZABILITY_MIN_FIELD_NUMBER: _ClassVar[int]
     TRANSLATION_LOCALIZABILITY_MIN_SCAN_FIELD_NUMBER: _ClassVar[int]
     ROTATION_LOCALIZABILITY_MIN_FIELD_NUMBER: _ClassVar[int]
     ROTATION_LOCALIZABILITY_MIN_SCAN_FIELD_NUMBER: _ClassVar[int]
-    LOW_LIDAR_SHARE_SCANS_FIELD_NUMBER: _ClassVar[int]
+    GROUPS_FIELD_NUMBER: _ClassVar[int]
+    TRANSLATION_LOCALIZABILITY_GATE_FIELD_NUMBER: _ClassVar[int]
+    ROTATION_LOCALIZABILITY_GATE_FIELD_NUMBER: _ClassVar[int]
+    WEAK_LOCALIZABILITY_SCANS_FIELD_NUMBER: _ClassVar[int]
     first_scan: int
     last_scan: int
     scans: int
@@ -388,16 +388,28 @@ class ConfidenceWindow(_message.Message):
     sigma_rotation_median_rad: float
     sigma_rotation_p90_rad: float
     sigma_rotation_max_rad: float
-    lidar_share_median: float
-    lidar_share_min: float
-    lidar_consistency_median: float
     sigma0_median_m: float
     translation_localizability_min: float
     translation_localizability_min_scan: int
     rotation_localizability_min: float
     rotation_localizability_min_scan: int
-    low_lidar_share_scans: int
-    def __init__(self, first_scan: _Optional[int] = ..., last_scan: _Optional[int] = ..., scans: _Optional[int] = ..., valid: _Optional[int] = ..., degenerate: _Optional[int] = ..., sigma_position_median_m: _Optional[float] = ..., sigma_position_p90_m: _Optional[float] = ..., sigma_position_max_m: _Optional[float] = ..., sigma_rotation_median_rad: _Optional[float] = ..., sigma_rotation_p90_rad: _Optional[float] = ..., sigma_rotation_max_rad: _Optional[float] = ..., lidar_share_median: _Optional[float] = ..., lidar_share_min: _Optional[float] = ..., lidar_consistency_median: _Optional[float] = ..., sigma0_median_m: _Optional[float] = ..., translation_localizability_min: _Optional[float] = ..., translation_localizability_min_scan: _Optional[int] = ..., rotation_localizability_min: _Optional[float] = ..., rotation_localizability_min_scan: _Optional[int] = ..., low_lidar_share_scans: _Optional[int] = ...) -> None: ...
+    groups: _containers.RepeatedCompositeFieldContainer[GroupWindow]
+    translation_localizability_gate: float
+    rotation_localizability_gate: float
+    weak_localizability_scans: int
+    def __init__(self, first_scan: _Optional[int] = ..., last_scan: _Optional[int] = ..., scans: _Optional[int] = ..., valid: _Optional[int] = ..., degenerate: _Optional[int] = ..., sigma_position_median_m: _Optional[float] = ..., sigma_position_p90_m: _Optional[float] = ..., sigma_position_max_m: _Optional[float] = ..., sigma_rotation_median_rad: _Optional[float] = ..., sigma_rotation_p90_rad: _Optional[float] = ..., sigma_rotation_max_rad: _Optional[float] = ..., sigma0_median_m: _Optional[float] = ..., translation_localizability_min: _Optional[float] = ..., translation_localizability_min_scan: _Optional[int] = ..., rotation_localizability_min: _Optional[float] = ..., rotation_localizability_min_scan: _Optional[int] = ..., groups: _Optional[_Iterable[_Union[GroupWindow, _Mapping]]] = ..., translation_localizability_gate: _Optional[float] = ..., rotation_localizability_gate: _Optional[float] = ..., weak_localizability_scans: _Optional[int] = ...) -> None: ...
+
+class GroupWindow(_message.Message):
+    __slots__ = ("name", "pose_share_median", "pose_share_min", "consistency_median")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    POSE_SHARE_MEDIAN_FIELD_NUMBER: _ClassVar[int]
+    POSE_SHARE_MIN_FIELD_NUMBER: _ClassVar[int]
+    CONSISTENCY_MEDIAN_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    pose_share_median: float
+    pose_share_min: float
+    consistency_median: float
+    def __init__(self, name: _Optional[str] = ..., pose_share_median: _Optional[float] = ..., pose_share_min: _Optional[float] = ..., consistency_median: _Optional[float] = ...) -> None: ...
 
 class SetPoseRequest(_message.Message):
     __slots__ = ("x", "y", "z", "heading", "position_sigma_m", "heading_sigma_rad")

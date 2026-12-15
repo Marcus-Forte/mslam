@@ -20,6 +20,7 @@ from confidence_status import (  # noqa: E402
     FALLBACK_COLORS,
     GROUP_COLORS,
     GroupView,
+    GroupWindowView,
     ScanView,
     WindowView,
     bar_html,
@@ -78,12 +79,15 @@ def full_status() -> slam_pb2.SlamStatus:
     w.first_scan, w.last_scan, w.scans, w.valid = 21, 40, 20, 20
     w.sigma_position_max_m = 0.0025
     w.sigma_rotation_max_rad = 9e-4
-    w.lidar_share_min = 4.6
     w.translation_localizability_min = 0.05
     w.translation_localizability_min_scan = 33
     w.rotation_localizability_min = 0.3
     w.rotation_localizability_min_scan = 35
-    w.low_lidar_share_scans = 2
+    w.translation_localizability_gate = 0.03
+    w.rotation_localizability_gate = 0.1
+    w.weak_localizability_scans = 2
+    w.groups.add(name="lidar", pose_share_median=5.5, pose_share_min=4.6, consistency_median=1.0)
+    w.groups.add(name="imu", pose_share_median=0.45, pose_share_min=0.1, consistency_median=1.1)
     return status
 
 
@@ -115,7 +119,10 @@ class ViewTest(unittest.TestCase):
         self.assertEqual(matrix.shape, (6, 6))
         self.assertEqual(matrix[1, 2], 12.0)  # row-major on the wire
         self.assertEqual(view.window.first_scan, 21)
-        self.assertEqual(view.window.low_lidar_share_scans, 2)
+        self.assertEqual(view.window.weak_scans, 2)
+        self.assertEqual(view.window.gates(), (0.03, 0.1))
+        self.assertEqual(view.window.group("lidar").pose_share_min, 4.6)
+        self.assertEqual([g.name for g in view.window.groups], ["lidar", "imu"])
 
     def test_a_status_with_a_scan_but_no_window_yet(self) -> None:
         status = full_status()
@@ -181,6 +188,60 @@ class LedTest(unittest.TestCase):
         )
         self.assertIs(led_state(ConfidenceView(self.scan, at))[0], Led.GREEN)
 
+    def test_the_gates_come_from_the_server(self) -> None:
+        # 0.1 is above the default gate (green) but below a configured 0.2 (amber).
+        configured = WindowView(
+            translation_localizability_min=0.1,
+            rotation_localizability_min=0.5,
+            translation_gate=0.2,
+            rotation_gate=0.1,
+        )
+        led, reason = led_state(ConfidenceView(self.scan, configured))
+        self.assertIs(led, Led.AMBER)
+        self.assertIn("< 0.2", reason)
+
+    def test_red_for_an_invalid_scan_in_the_window_while_the_polled_one_is_valid(self) -> None:
+        window = WindowView(
+            first_scan=1,
+            last_scan=20,
+            scans=20,
+            valid=18,
+            translation_localizability_min=0.1,
+            rotation_localizability_min=0.5,
+        )
+        led, reason = led_state(ConfidenceView(self.scan, window))
+        self.assertIs(led, Led.RED)
+        self.assertIn("2 of 20 without constraints", reason)
+
+    def test_red_for_a_degenerate_scan_in_the_window(self) -> None:
+        window = WindowView(
+            first_scan=1,
+            last_scan=20,
+            scans=20,
+            valid=20,
+            degenerate=1,
+            translation_localizability_min=0.1,
+            rotation_localizability_min=0.5,
+        )
+        led, reason = led_state(ConfidenceView(self.scan, window))
+        self.assertIs(led, Led.RED)
+        self.assertIn("1 of 20 degenerate", reason)
+
+    def test_an_older_server_without_window_groups_or_gates(self) -> None:
+        status = full_status()
+        w = status.confidence_window
+        w.ClearField("groups")
+        w.ClearField("translation_localizability_gate")
+        w.ClearField("rotation_localizability_gate")
+        view = view_from_status(status)
+        self.assertEqual(view.window.groups, ())
+        self.assertEqual(view.window.gates(), (TRANSLATION_LOCALIZABILITY_GATE, ROTATION_LOCALIZABILITY_GATE))
+        self.assertIsNotNone(led_state(view))
+        self.assertIn("2 weak", window_html(view))
+        history = ConfidenceHistory()
+        history.add(0.0, view)
+        self.assertTrue(math.isnan(history.arrays(0.0)[2][0]))
+
 
 class SplitAndHtmlTest(unittest.TestCase):
     def test_one_segment_per_group_from_the_pose_share(self) -> None:
@@ -204,6 +265,13 @@ class SplitAndHtmlTest(unittest.TestCase):
         segments = pose_segments(scan)
         self.assertEqual(segments[-1].name, "not determined")
         self.assertAlmostEqual(segments[-1].fraction, 1.0 / 6)
+
+    def test_an_unknown_group_in_the_window_is_shown(self) -> None:
+        status = full_status()
+        status.confidence_window.groups.add(name="wheel_odometry", pose_share_min=0.9, consistency_median=0.8)
+        view = view_from_status(status)
+        self.assertEqual(view.window.groups[-1].name, "wheel_odometry")
+        self.assertIn("wheel_odometry 0.90 (c 0.80)", window_html(view))
 
     def test_an_unknown_group_renders_without_a_code_change(self) -> None:
         status = full_status()
@@ -244,7 +312,8 @@ class SplitAndHtmlTest(unittest.TestCase):
         window = window_html(view)
         self.assertIn("21-40", window)
         self.assertIn("2.50 mm", window)
-        self.assertIn("2 below 5", window)
+        self.assertIn("2 weak", window)
+        self.assertIn("lidar 4.60", window)
 
     def test_an_infinite_sigma_is_shown_as_infinity(self) -> None:
         view = ConfidenceView(ScanView(valid=True, degenerate=True, sigma_position_m=math.inf), None)
@@ -254,7 +323,7 @@ class SplitAndHtmlTest(unittest.TestCase):
 class HistoryTest(unittest.TestCase):
     def test_keeps_the_last_seconds_of_windows(self) -> None:
         history = ConfidenceHistory(seconds=10.0)
-        window = WindowView(sigma_position_max_m=0.002, lidar_share_min=5.5)
+        window = WindowView(sigma_position_max_m=0.002, groups=(GroupWindowView(name="lidar", pose_share_min=5.5),))
         history.add(0.0, ConfidenceView(ScanView(valid=True), None))  # no window: nothing
         for t in range(0, 15):
             history.add(float(t), ConfidenceView(ScanView(valid=True), window))

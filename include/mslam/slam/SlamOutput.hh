@@ -70,8 +70,10 @@ public:
   /// The confidence (docs/arch.md, "Confidence"): once per scan the pipeline
   /// hands to its ConfidenceMonitor (registered mapping scans, localization
   /// scans that end in Tracking), with that scan and the last completed
-  /// window, and once with both parts empty at a reset. A small fixed-size
-  /// copy; keep the call cheap. The default ignores it.
+  /// window, and once with both parts empty at a reset. The status holds a
+  /// few groups (short vectors and names): an implementation that keeps it
+  /// copies a little and allocates, so keep that off any lock it shares (as
+  /// SlamServer does). The default ignores it.
   virtual void updateConfidence(const ConfidenceStatus & /*status*/) {}
 
   /// The SLAM state was reset: anything accumulated from earlier increments

@@ -207,8 +207,9 @@ Facts the design rests on [computed]:
 - [x] `mslam` log (`ConfidenceMonitor`, `include/mslam/slam/ConfidenceMonitor.hh`,
   owned by `SlamPipeline`): a startup info line saying what the number is,
   one debug line per registered scan, an info summary every 20 registered
-  scans, an edge-triggered warning when the LiDAR share drops below 5 (cleared
-  above 5.25) and the run summary at exit (`src/main.cc`).
+  scans, an edge-triggered warning (since 2026-12-16 on the localizability,
+  Step 1c; first on the LiDAR share below 5) and the run summary at exit
+  (`src/main.cc`).
 - [x] `bench_slam`:
   - a `confidence:` line: median and p90 of the `P_pose` σ along the worst
     translation and rotation axes (mm / mrad), the LiDAR share, ĉ_L, the
@@ -345,6 +346,27 @@ below 5.
   confidence column equal to 4cd226f's in every row at the printed precision;
   poses bit-identical. The median pose shares there: lidar 5.532, imu 0.468,
   imu_prior 0.000 (the prior moves the pose by almost nothing).
+
+### Step 1c: review of PR #5 (done 2026-12-16)
+
+- [x] The warning is keyed on the LiDAR localizability, not the LiDAR share
+  (the owner's decision on the review's finding 5): it fires, edge-triggered,
+  when at least 3 of the last 5 registered scans are below either gate of the
+  localization start (`localization.init_min_translation_information` /
+  `init_min_rotation_information`, 0.03 / 0.1 m² by default, read in every
+  mode) or have no constraints, and clears when none of the last 5 is. The
+  share stays in the log as information. `living_room_garden`: 11 weak scans
+  (`mslam.jsonc`), against 89 scans with a LiDAR share below 5 before.
+- [x] `ConfidenceWindow` per group (`GroupWindow`, field 21), the gates (22,
+  23) and the weak count (24); 12, 13, 14 and 20 reserved. The viewer's LED
+  uses the gates from the status.
+- [x] Bounded `ConfidenceMonitor` (a ring of 20 samples, fixed run
+  statistics, histogram medians in `mslam`'s exit line; `bench_slam` exact
+  through its output), the server's immutable status snapshot,
+  `GroupFrame::CentredAtPose`, one IMU factor object for the solver and the
+  confidence, no confidence with a robust loss, golden values instead of the
+  frozen legacy math, the viewer's LED red on invalid or degenerate scans in
+  the window.
 
 ### Step 2: user-assigned confidence (opt-in; changes poses only when set)
 

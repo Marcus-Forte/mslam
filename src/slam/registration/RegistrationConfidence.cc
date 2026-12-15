@@ -177,7 +177,7 @@ Eigen::MatrixXd sensorCentred(const GroupInformation &group, Eigen::Index n,
                               const Eigen::Vector3d &t) {
   const Eigen::Index m = group.information.rows();
   Eigen::MatrixXd centred = Eigen::MatrixXd::Zero(n, n);
-  if (group.frame == GroupFrame::SensorCentred) {
+  if (group.frame == GroupFrame::CentredAtPose) {
     centred.topLeftCorner(m, m) = group.information;
     return centred;
   }
@@ -310,7 +310,7 @@ GroupInformation lidarGroup(const PlaneInformation &lidar) {
   group.information = lidar.information;
   group.chi2 = lidar.chi2;
   group.residuals = lidar.count;
-  group.frame = GroupFrame::SensorCentred;
+  group.frame = GroupFrame::CentredAtPose;
   return group;
 }
 

@@ -464,7 +464,8 @@ P_pose  = sigma0^2 [H^-1]_pose          the pose block of the inverse: the margi
   axes: `P_s = B A P_pose A^T B^T` with `A = [[I, -[t]x], [0, I]]` and
   `B = diag(R^T, R^T)` for the final pose (R, t) (`sensor_covariance`). The
   code builds H in the sensor-centred step: the LiDAR rows directly as
-  `[n, (q - t) x n]` (`GroupFrame::SensorCentred`), which keeps them well
+  `[n, (q - t) x n]` (`GroupFrame::CentredAtPose`: centred at the pose, map
+  axes), which keeps them well
   conditioned far from the origin, and every other group in information form
   as `H_c = B^T H B` with B the identity except the pose block
   `[[I, [t]x], [0, I]]` (the same as the jacobian's omega columns
@@ -508,21 +509,38 @@ P_pose  = sigma0^2 [H^-1]_pose          the pose block of the inverse: the margi
 - **Where it shows.** `SlamPipeline` hands each registered scan's confidence
   (mapping: every scan but the seeds; localization: Tracking scans only) to a
   `ConfidenceMonitor` (`include/mslam/slam/ConfidenceMonitor.hh`), which logs it
-  (a startup line, one debug line per scan, an info summary every 20 scans, an
-  edge-triggered warning when the LiDAR share drops below 5 and an info line
-  when it is back above 5.25) and keeps one sample per scan for the run summary
-  (`mslam` logs it at exit; `bench_slam` prints it as `confidence:` and writes
-  the per-scan columns into `--trajectory`). Readme, "Confidence".
+  (a startup line, one debug line per scan, an info summary every 20 scans)
+  and warns, edge-triggered, when at least 3 of the last 5 registered scans
+  localize weakly: the LiDAR localizability below either gate of the
+  localization start (`localization.init_min_translation_information` /
+  `init_min_rotation_information`, 0.03 and 0.1 m^2 by default, in every
+  mode), or no constraints at all; an info line follows when none of the last
+  5 is weak. The localizability is absolute and per point, unlike the LiDAR
+  share, which falls whenever another group gains weight: the share is logged
+  for information only. The monitor's memory does not depend on the run's
+  length: a ring of 20 samples for the window and fixed run statistics (exact
+  counts, minima and maxima; log-binned histograms, 50 bins per decade, for
+  the run medians, so `mslam`'s exit summary has its medians within about
+  2.3 %, and pose shares in bins of 0.005). `bench_slam` collects every scan's
+  status through its output and prints the exact `confidence:` line with
+  `summarize()`, and writes the per-scan columns into `--trajectory`. Readme,
+  "Confidence".
 - **Adding a sensor.** (1) Add its cost to the registration's
   `moptim::FusedCost` (`ImuRegistration`'s `Solver`), with its state, if it
   has any, after the pose in the tangent. (2) After the solve, build its
   `GroupInformation` from the same model at the final state, with a name of
   its own: `fromResiduals(name, r, J)` from the model's residual and jacobian
   (left increment, pose first), or the information directly for a pose-only
-  group (6 x 6). (3) Pass it to `confidence()` with the others. The proto
-  (`GroupConfidence`), the log (debug line, run medians) and the viewer (a bar
-  segment and a consistency per group, a fallback colour for an unknown name)
-  pick it up by name, with no change. **The weight must be the same in both
+  group (6 x 6). A body-frame (right-increment, sensor-axes) jacobian must be
+  converted to the left increment first: `GroupFrame::CentredAtPose` means
+  centred at the pose but in the MAP's axes. (3) Pass it to `confidence()`
+  with the others. The per-scan proto (`ScanConfidence.groups`), the window
+  (`ConfidenceWindow.groups`: pose share median and minimum, consistency
+  median), the log (debug line, window and run statistics, the pose-share
+  medians) and the viewer (a bar segment and a consistency per group, a
+  fallback colour for an unknown name) pick it up by name; the LiDAR-specific
+  parts (the localizability, its warning and the viewer's LED) stay the
+  LiDAR's. **The weight must be the same in both
   places:** the group's residuals must be whitened and weighted exactly as in
   the cost, or its shares and the covariance describe another problem than
   the one solved. `ConfidenceGroups.AnExtraPoseOnlyGroupFillsTheCorridorsFreeDirection`
@@ -536,10 +554,12 @@ P_pose  = sigma0^2 [H^-1]_pose          the pose block of the inverse: the margi
   `transformPoseCovariance(T_map_odom, P)` = `Ad P Ad^T` with
   `Ad = [[R, [t]x R], [0, R]]` (`leftIncrementAdjoint`, since
   `T exp(d) X = exp(Ad d) T X`) once the pose graph corrected, the odom-frame
-  one otherwise; the sensor-centred covariance needs no transform. `SlamServer`
-  keeps the latest under its status lock (a fixed-size copy, nothing grows) and
-  `GetStatus` converts it outside the lock (`SlamStatus.confidence` and
-  `confidence_window`); `reset()` clears it. A status field rather than a
+  one otherwise (in localization the loaded map's frame); the sensor-centred
+  covariance needs no transform. `SlamServer` copies the status into an
+  immutable `shared_ptr<const ConfidenceStatus>` outside its status lock and
+  only swaps the pointer under it; `GetStatus` copies the pointer and converts
+  outside the lock (`SlamStatus.confidence` and `confidence_window`, with the
+  window's groups, the two gates and the weak count); `reset()` drops it. A status field rather than a
   stream (the owner's choice, 2026-12-14): a 1 Hz poll shows one scan in about
   20, which is why the window travels with it.
 

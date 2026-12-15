@@ -22,12 +22,10 @@ from connection import led_row_html
 from placement import matrix_to_wxyz
 
 TRANSLATION_LOCALIZABILITY_GATE = 0.03
-"""Below this smallest translation information per point the LED turns amber: the localization start's default
-`init_min_translation_information` (dimensionless, at most 1/3)."""
+"""Fallback only: the server sends its gates in the window (`translation_localizability_gate`, the configured
+`init_min_translation_information`). This mirrors that setting's default, for an older server that does not send it."""
 ROTATION_LOCALIZABILITY_GATE = 0.1
-"""Likewise for the rotation information per point, m^2: the default `init_min_rotation_information`."""
-LOW_LIDAR_SHARE = 5.0
-"""The server's warning threshold (ConfidenceMonitor::kLowLidarShare); the window counts scans below it."""
+"""Fallback only, likewise: the default `init_min_rotation_information` (m^2 per point)."""
 POSE_DIMENSIONS = 6
 ELLIPSOID_SIGMAS = 3.0
 """The ellipsoid is drawn at this many standard deviations."""
@@ -117,6 +115,16 @@ class ScanView:
 
 
 @dataclass(frozen=True)
+class GroupWindowView:
+    """One group's statistics over the window (`ConfidenceWindow.groups`); any name."""
+
+    name: str = ""
+    pose_share_median: float = 0.0
+    pose_share_min: float = 0.0
+    consistency_median: float = 0.0
+
+
+@dataclass(frozen=True)
 class WindowView:
     """`SlamStatus.confidence_window`: the last completed window of 20 registered scans."""
 
@@ -128,15 +136,26 @@ class WindowView:
     sigma_position_median_m: float = 0.0
     sigma_position_max_m: float = 0.0
     sigma_rotation_max_rad: float = 0.0
-    lidar_share_min: float = 0.0
-    lidar_share_median: float = 0.0
-    lidar_consistency_median: float = 0.0
     sigma0_median_m: float = 0.0
     translation_localizability_min: float = 0.0
     translation_localizability_min_scan: int = 0
     rotation_localizability_min: float = 0.0
     rotation_localizability_min_scan: int = 0
-    low_lidar_share_scans: int = 0
+    groups: tuple[GroupWindowView, ...] = ()
+    translation_gate: float = 0.0
+    """The server's gates; 0 from an older server that does not send them (see `gates()`)."""
+    rotation_gate: float = 0.0
+    weak_scans: int = 0
+    """Scans below either gate, invalid ones included (the server warns at 3 of the last 5)."""
+
+    def gates(self) -> tuple[float, float]:
+        """The server's localizability gates, or the default ones for a server that does not send them."""
+        translation = self.translation_gate if self.translation_gate > 0.0 else TRANSLATION_LOCALIZABILITY_GATE
+        rotation = self.rotation_gate if self.rotation_gate > 0.0 else ROTATION_LOCALIZABILITY_GATE
+        return translation, rotation
+
+    def group(self, name: str) -> GroupWindowView | None:
+        return next((g for g in self.groups if g.name == name), None)
 
 
 @dataclass(frozen=True)
@@ -198,15 +217,23 @@ def view_from_status(status: Any) -> ConfidenceView:
             sigma_position_median_m=w.sigma_position_median_m,
             sigma_position_max_m=w.sigma_position_max_m,
             sigma_rotation_max_rad=w.sigma_rotation_max_rad,
-            lidar_share_min=w.lidar_share_min,
-            lidar_share_median=w.lidar_share_median,
-            lidar_consistency_median=w.lidar_consistency_median,
             sigma0_median_m=w.sigma0_median_m,
             translation_localizability_min=w.translation_localizability_min,
             translation_localizability_min_scan=w.translation_localizability_min_scan,
             rotation_localizability_min=w.rotation_localizability_min,
             rotation_localizability_min_scan=w.rotation_localizability_min_scan,
-            low_lidar_share_scans=w.low_lidar_share_scans,
+            groups=tuple(
+                GroupWindowView(
+                    name=g.name,
+                    pose_share_median=g.pose_share_median,
+                    pose_share_min=g.pose_share_min,
+                    consistency_median=g.consistency_median,
+                )
+                for g in w.groups
+            ),
+            translation_gate=w.translation_localizability_gate,
+            rotation_gate=w.rotation_localizability_gate,
+            weak_scans=w.weak_localizability_scans,
         )
     return ConfidenceView(scan, window)
 
@@ -222,9 +249,24 @@ class Led(Enum):
         return self.value
 
 
+def _gates(view: ConfidenceView) -> tuple[float, float]:
+    return (
+        view.window.gates()
+        if view.window is not None
+        else (
+            TRANSLATION_LOCALIZABILITY_GATE,
+            ROTATION_LOCALIZABILITY_GATE,
+        )
+    )
+
+
 def led_state(view: ConfidenceView) -> tuple[Led, str]:
-    """The LED and why: red when the latest scan is invalid or degenerate, amber when the last window's smallest
-    translation or rotation localizability is below the start alignment's gate, green otherwise."""
+    """The LED and why.
+
+    Red when the latest scan is invalid or degenerate, or when the last window had any invalid or degenerate scan
+    (the poll sees about one scan in 20, so the window catches the others). Amber when the window's smallest
+    translation or rotation localizability is below the server's gate. Green otherwise.
+    """
     if view.scan is None:
         return Led.GREY, "no registered scan yet"
     if not view.scan.valid:
@@ -232,22 +274,31 @@ def led_state(view: ConfidenceView) -> tuple[Led, str]:
     if view.scan.degenerate:
         return Led.RED, f"scan {view.scan.scan}: degenerate, the LiDAR leaves a direction free"
     window = view.window
-    if window is not None:
-        weak = []
-        if window.translation_localizability_min < TRANSLATION_LOCALIZABILITY_GATE:
-            weak.append(
-                f"translation localizability {window.translation_localizability_min:.3f} < "
-                f"{TRANSLATION_LOCALIZABILITY_GATE} (scan {window.translation_localizability_min_scan})"
-            )
-        if window.rotation_localizability_min < ROTATION_LOCALIZABILITY_GATE:
-            weak.append(
-                f"rotation localizability {window.rotation_localizability_min:.3f} m² < "
-                f"{ROTATION_LOCALIZABILITY_GATE} (scan {window.rotation_localizability_min_scan})"
-            )
-        if weak:
-            return Led.AMBER, f"weak in scans {window.first_scan}-{window.last_scan}: " + "; ".join(weak)
-        return Led.GREEN, f"well constrained in scans {window.first_scan}-{window.last_scan}"
-    return Led.GREEN, "well constrained (no full window yet)"
+    if window is None:
+        return Led.GREEN, "well constrained (no full window yet)"
+    span = f"scans {window.first_scan}-{window.last_scan}"
+    bad = []
+    if window.valid < window.scans:
+        bad.append(f"{window.scans - window.valid} of {window.scans} without constraints")
+    if window.degenerate > 0:
+        bad.append(f"{window.degenerate} of {window.scans} degenerate")
+    if bad:
+        return Led.RED, f"{span}: " + ", ".join(bad)
+    translation_gate, rotation_gate = window.gates()
+    weak = []
+    if window.translation_localizability_min < translation_gate:
+        weak.append(
+            f"translation localizability {window.translation_localizability_min:.3f} < {translation_gate:g} "
+            f"(scan {window.translation_localizability_min_scan})"
+        )
+    if window.rotation_localizability_min < rotation_gate:
+        weak.append(
+            f"rotation localizability {window.rotation_localizability_min:.3f} m² < {rotation_gate:g} "
+            f"(scan {window.rotation_localizability_min_scan})"
+        )
+    if weak:
+        return Led.AMBER, f"weak in {span}: " + "; ".join(weak)
+    return Led.GREEN, f"well constrained in {span}"
 
 
 @dataclass(frozen=True)
@@ -355,8 +406,9 @@ def localizability_html(view: ConfidenceView) -> str:
     if scan is None or not scan.valid:
         return ""
     t, r = scan.translation_information[0], scan.rotation_information[0]
-    t_color = GREEN if t >= TRANSLATION_LOCALIZABILITY_GATE else AMBER
-    r_color = GREEN if r >= ROTATION_LOCALIZABILITY_GATE else AMBER
+    translation_gate, rotation_gate = _gates(view)
+    t_color = GREEN if t >= translation_gate else AMBER
+    r_color = GREEN if r >= rotation_gate else AMBER
     return _row(
         f'Localizability: translation <span style="color:{t_color}">{t:.3f}</span> along '
         f"{_axis(scan.translation_directions[0])}, rotation "
@@ -368,16 +420,22 @@ def window_html(view: ConfidenceView) -> str:
     window = view.window
     if window is None:
         return _row("Last window: none yet (20 scans)", GREY)
-    low_color = AMBER if window.low_lidar_share_scans else "inherit"
+    translation_gate, rotation_gate = window.gates()
+    weak_color = AMBER if window.weak_scans else "inherit"
+    groups = ", ".join(
+        f"{html.escape(g.name)} {g.pose_share_min:.2f} (c {g.consistency_median:.2f})" for g in window.groups
+    )
     return _row(
         f"Scans {window.first_scan}-{window.last_scan}: max σ {_fmt(window.sigma_position_max_m, 1e3, 2)} mm / "
-        f"{_fmt(window.sigma_rotation_max_rad, 1e3, 3)} mrad, min LiDAR share {window.lidar_share_min:.2f}, "
-        f'<span style="color:{low_color}">{window.low_lidar_share_scans} below {LOW_LIDAR_SHARE:.0f}</span>'
-    )
+        f"{_fmt(window.sigma_rotation_max_rad, 1e3, 3)} mrad, "
+        f'<span style="color:{weak_color}">{window.weak_scans} weak</span> '
+        f"(localizability below {translation_gate:g} / {rotation_gate:g} m²)"
+    ) + (_row(f"min pose share: {groups}") if groups else "")
 
 
 class ConfidenceHistory:
-    """Per poll, the last window's max sigma position (mm) and min LiDAR share, over the last `seconds`."""
+    """Per poll, the last window's max sigma position (mm) and the `lidar` group's min pose share (NaN when the
+    window has no such group), over the last `seconds`."""
 
     def __init__(self, seconds: float = HISTORY_SECONDS) -> None:
         self._seconds = seconds
@@ -386,7 +444,9 @@ class ConfidenceHistory:
     def add(self, now: float, view: ConfidenceView) -> None:
         if view.window is not None:
             sigma = view.window.sigma_position_max_m * 1e3
-            self._samples.append((now, sigma if math.isfinite(sigma) else math.nan, view.window.lidar_share_min))
+            lidar = view.window.group("lidar")
+            share = lidar.pose_share_min if lidar is not None else math.nan
+            self._samples.append((now, sigma if math.isfinite(sigma) else math.nan, share))
         while self._samples and now - self._samples[0][0] > self._seconds:
             self._samples.popleft()
 

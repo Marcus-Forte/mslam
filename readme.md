@@ -1123,6 +1123,40 @@ build/gcc/mslam -c config/mslam.jsonc -t run.tum    # written when the run stops
   path is to record the sensor (`remote_recorder`, see "Recording") and run
   `bench_slam --tum` on the recording, which is deterministic.
 
+## Static analysis (clang-tidy)
+
+The `gcc` preset runs clang-tidy on every mslam source while it compiles it
+(CMake option `MSLAM_CLANG_TIDY`, `cmake/clang_tidy.cmake`). The option is off
+by default and in the `pi5` preset, so the Docker image is built without it.
+clang-tidy is in the dev container; if it is missing, CMake warns and builds
+without it. The findings appear in the build output as warnings ending in
+`[check-name]`. They never fail the build, but a clang parse error in a file
+does. Only mslam's own sources and headers are checked: not `third_party/`,
+and not the protobuf code generated under `build/`.
+
+The checks are in `.clang-tidy`. They cover bugs and performance only:
+`bugprone-*`, `concurrency-*`, `performance-*`, uninitialised members and
+variables, public non-virtual destructors in polymorphic classes, missing
+`override` and redundant expressions. The style families and the static
+analyzer are off; the file says why. `test/.clang-tidy` also turns off
+`bugprone-unchecked-optional-access` in the tests: it does not see gtest's
+`ASSERT_TRUE(x.has_value())`. clangd reads the same file, so the editor shows
+the same warnings.
+
+Ninja shows a file's warnings only when it recompiles that file. To list them
+all without rebuilding, or to check a single file:
+
+```bash
+run-clang-tidy -p build/gcc -quiet '^/workspaces/mslam/(src|test)/'
+clang-tidy -p build/gcc src/slam/SlamPipeline.cc
+```
+
+It doubles the time of a clean build: 362 s against 172 s without it, in the
+dev container on 11 threads. An incremental build only re-checks the files it
+recompiles. To build without it, configure with
+`cmake --preset gcc -DMSLAM_CLANG_TIDY=OFF`. To silence one finding, put
+`// NOLINT(<check-name>)` with a reason on its line.
+
 ## Inspecting generated SIMD instructions
 
 The project compiles with `-march=native` (x86) / `-mcpu=native` (ARM) by default, set via the `MSLAM_CPU` cache variable (the `pi5` preset and the Docker image use `cortex-a76`). This allows the compiler to emit

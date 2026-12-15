@@ -1,8 +1,13 @@
 #pragma once
 
 #include <Eigen/Dense>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace mslam {
 
@@ -46,25 +51,87 @@ struct ImuFactorLinearization {
 ImuFactorLinearization linearizeImuFactor(const ImuPreintegrationFactor &factor,
                                           const double *x, const double *input);
 
+/// The names of the groups the registrations build. A new sensor brings its own
+/// name; nothing downstream (proto, log, viewer) needs to know it.
+inline constexpr std::string_view kLidarGroup = "lidar";
+inline constexpr std::string_view kImuGroup = "imu";
+inline constexpr std::string_view kImuPriorGroup = "imu_prior";
+
+/// How the columns of a GroupInformation's pose block are parametrised.
+enum class GroupFrame {
+  /// The optimizer's left increment [rho, omega] (T <- se3Exp(d) T), turning
+  /// about the map origin: what a model's jacobian gives.
+  LeftIncrement,
+  /// Already sensor-centred, [u, omega] with u = rho + omega x t, map axes
+  /// (IcpWorkspace::informationAfter with the sensor as centre). Kept as is,
+  /// which stays well conditioned far from the origin.
+  SensorCentred,
+};
+
+/// One residual group of a registration in information form, which is all the
+/// confidence needs (docs/arch.md, "Confidence", "Adding a sensor"):
+/// information = J^T J of its residuals, whitened and weighted exactly as in
+/// the cost, over the registration's tangent with the pose first ([rho, omega]
+/// then whatever the state has after it); chi2 = |r|^2 with the same weights.
+/// A pose-only group may give a 6 x 6 information, which is embedded.
+struct GroupInformation {
+  std::string name;
+  Eigen::MatrixXd information;
+  double chi2 = 0.0;
+  std::size_t residuals = 0;
+  GroupFrame frame = GroupFrame::LeftIncrement;
+};
+
+/// A group from its residual vector @p r and jacobian @p J (rows: residuals,
+/// columns: the tangent, pose first, left increment): J^T J and |r|^2.
+GroupInformation fromResiduals(std::string name,
+                               const Eigen::Ref<const Eigen::VectorXd> &r,
+                               const Eigen::Ref<const Eigen::MatrixXd> &J);
+
+/// The LiDAR group (kLidarGroup, sensor-centred) of a PlaneInformation that
+/// IcpWorkspace::informationAfter() gave with the sensor as centre.
+GroupInformation lidarGroup(const PlaneInformation &lidar);
+
+/// The IMU groups of a linearized factor: kImuGroup (the 15 preintegration
+/// rows) and kImuPriorGroup (the 9 prior rows on v_i, bg_i, ba_i).
+std::array<GroupInformation, 2> imuGroups(const ImuFactorLinearization &imu);
+
 /// What one residual group contributes to a registration (docs/arch.md,
 /// "Confidence"). share = tr(H^-1 H_s): the number of state dimensions the
-/// group determines (the shares sum to the rank of H); redundancy = residuals -
-/// share; consistency = (chi2 / redundancy) / variance factor, 0 when the
-/// redundancy is below 1e-9 or the variance factor is 0.
+/// group determines (the shares sum to the rank of H); pose_share = the part
+/// of it in the 6 pose dimensions (the sum of the pose rows of diag(H^-1 H_s);
+/// the pose shares of all groups sum to 6 when the pose is determined, and a
+/// pose-only group's pose share is its share); redundancy = residuals - share;
+/// consistency = (chi2 / redundancy) / variance factor, 0 when the redundancy
+/// is below 1e-9 or the variance factor is 0.
+///
+/// Own information: the eigenvalues (ascending) and eigenvectors (columns,
+/// sensor frame, largest component positive) of the translation and rotation
+/// blocks of the group's own sensor-centred H_s, in sensor axes. Absolute
+/// (cost units after whitening and weighting), not per residual: they say
+/// which directions this sensor sees on its own, with the rest of the state
+/// held fixed (for the IMU groups, conditional on velocity and biases).
 struct ConfidenceGroup {
+  std::string name;
   std::size_t residuals = 0;
   double chi2 = 0.0;
   double share = 0.0;
+  double pose_share = 0.0;
   double redundancy = 0.0;
   double consistency = 0.0;
+  Eigen::Vector3d translation_information = Eigen::Vector3d::Zero();
+  Eigen::Matrix3d translation_directions = Eigen::Matrix3d::Zero();
+  Eigen::Vector3d rotation_information = Eigen::Vector3d::Zero();
+  Eigen::Matrix3d rotation_directions = Eigen::Matrix3d::Zero();
 };
 
 /**
  * @brief How well the last registration determined the pose: per residual
- * group (L point-to-plane, I preintegration, P prior on the previous state's
- * velocity and biases) the share of the state each determines and its
- * consistency, the variance factor, the pose covariance, and the LiDAR's
- * localizability.
+ * group (`groups`: the LiDAR's point-to-plane residuals, the IMU's
+ * preintegration and its prior on the previous state's velocity and biases,
+ * or whatever a registration supplies) the share of the state each determines
+ * and its consistency, the variance factor, the pose covariance, and the
+ * LiDAR's per-point localizability.
  *
  * Computed at the final state from the last round's constraints (the ones
  * Slam::lastFit() evaluates) and, on the IMU path, the factor; undamped, with
@@ -96,9 +163,9 @@ struct RegistrationConfidence {
   int dimension = 0; ///< tangent dimension: 24 (IMU path) or 6
   int rank = 0;      ///< numerical rank of H
 
-  ConfidenceGroup lidar;
-  ConfidenceGroup preintegration; ///< IMU path only
-  ConfidenceGroup prior;          ///< IMU path only
+  /// One per residual group, in the order the registration gave them (a
+  /// handful: copying them is cheap).
+  std::vector<ConfidenceGroup> groups;
 
   /// sigma0^2 = sum chi2 / sum redundancy. With unit-weight LiDAR residuals it
   /// is about the square of the final RMS (m^2).
@@ -122,16 +189,40 @@ struct RegistrationConfidence {
   /// rotation blocks of the sensor-centred H_L, over the constraint count, as
   /// InitialAlignment's translation_information (dimensionless, <= 1/3 for
   /// unit normals) and rotation_information (m^2), and their eigenvectors
-  /// (columns, sensor frame, sign: largest component positive).
+  /// (columns, sensor frame, sign: largest component positive). Zero without
+  /// a LiDAR group.
   Eigen::Vector3d translation_information = Eigen::Vector3d::Zero();
   Eigen::Matrix3d translation_directions = Eigen::Matrix3d::Zero();
   Eigen::Vector3d rotation_information = Eigen::Vector3d::Zero();
   Eigen::Matrix3d rotation_directions = Eigen::Matrix3d::Zero();
 
+  /// The group called @p name, or nullptr.
+  const ConfidenceGroup *group(std::string_view name) const {
+    for (const ConfidenceGroup &g : groups) {
+      if (g.name == name) {
+        return &g;
+      }
+    }
+    return nullptr;
+  }
+  /// The LiDAR group; an empty one (all zero) when there is none.
+  const ConfidenceGroup &lidar() const {
+    static const ConfidenceGroup kNone{};
+    const ConfidenceGroup *g = group(kLidarGroup);
+    return g != nullptr ? *g : kNone;
+  }
+  /// The shares of the IMU groups (kImuGroup and kImuPriorGroup) together.
+  double imuShare() const {
+    double share = 0.0;
+    for (const std::string_view name : {kImuGroup, kImuPriorGroup}) {
+      if (const ConfidenceGroup *g = group(name)) {
+        share += g->share;
+      }
+    }
+    return share;
+  }
   /// sqrt(variance_factor), m.
   double sigma0() const { return std::sqrt(variance_factor); }
-  /// Preintegration + prior shares.
-  double imuShare() const { return preintegration.share + prior.share; }
   double translationLocalizability() const {
     return translation_information(0);
   }
@@ -153,16 +244,31 @@ Eigen::Matrix<double, 6, 6>
 transformPoseCovariance(const Eigen::Affine3d &T,
                         const Eigen::Matrix<double, 6, 6> &covariance);
 
-/// The confidence of a LiDAR-only (or dead-reckoning) registration: H = H_L.
-/// @p lidar is sensor-centred (PlaneInformation with centre = the translation
-/// of @p pose), @p pose the final pose.
+/// The confidence of a registration from its residual groups at the final
+/// @p pose: H = sum of the groups' information (sensor-centred first), its
+/// inverse (eigen decomposition for a 6-dimensional problem, which can be
+/// singular; Cholesky with the eigen decomposition as fallback above, where an
+/// IMU prior keeps H full rank), then the shares, the variance factor, the
+/// covariances and, from the group named kLidarGroup, the per-point
+/// localizability. The tangent dimension is the largest group's; every group
+/// must be that size or 6 x 6 (pose only, embedded). Invalid without a group
+/// with residuals or without redundancy.
+/// \throws std::invalid_argument for a group of another size, a non-square
+/// information or a dimension below 6.
+RegistrationConfidence confidence(std::span<const GroupInformation> groups,
+                                  const Eigen::Affine3d &pose);
+
+/// The confidence of a LiDAR-only (or dead-reckoning) registration: the LiDAR
+/// group alone. @p lidar is sensor-centred (PlaneInformation with centre = the
+/// translation of @p pose), @p pose the final pose. Invalid without
+/// constraints.
 RegistrationConfidence lidarConfidence(const PlaneInformation &lidar,
                                        const Eigen::Affine3d &pose);
 
-/// The confidence of an IMU-path registration: H = H_L + H_I + H_P over the 24
-/// dimensions of ImuFactorLinearization. @p lidar as for lidarConfidence(),
-/// @p imu at the final state (map-origin pose columns, as the factor writes
-/// them), @p pose the final pose.
+/// The confidence of an IMU-path registration: the LiDAR group and the two IMU
+/// groups over the 24 dimensions of ImuFactorLinearization. @p lidar as for
+/// lidarConfidence(), @p imu at the final state, @p pose the final pose.
+/// Invalid without LiDAR constraints.
 RegistrationConfidence imuConfidence(const PlaneInformation &lidar,
                                      const ImuFactorLinearization &imu,
                                      const Eigen::Affine3d &pose);

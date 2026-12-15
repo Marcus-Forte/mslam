@@ -435,15 +435,21 @@ It costs about 20 us per scan (`living_room_garden`, integration config, IMU
 path) and about 76 us with a 0.05 m preprocessing voxel (it is linear in the
 constraint count), timed in its own bucket (`RegistrationTimings::confidence`).
 
-Residual groups, at the final state, with the weights of the cost (unit-weight
-LiDAR residuals; preintegration and prior whitened and times `kImuWeight`):
-L point-to-plane (m_L rows, touching the 6 pose columns), I preintegration (15
-rows), P the prior on `v_i, bg_i, ba_i` (9 rows). The tangent is 24-dimensional
-on the IMU path (`[pose_j | v_j bg_j ba_j | v_i bg_i ba_i]`) and 6 otherwise.
+The math works on a list of named residual groups (`GroupInformation`: name,
+`information` = J^T J, chi2, residual count; `confidence(groups, pose)`), at the
+final state, with the weights of the cost. The registrations supply `lidar`
+(point-to-plane, m_L rows, touching the 6 pose columns, unit weight; from
+`IcpWorkspace::informationAfter`, already sensor-centred), `imu` (the 15
+preintegration rows) and `imu_prior` (the 9 rows of the prior on
+`v_i, bg_i, ba_i`), both whitened and times `kImuWeight`
+(`imuGroups()`, `fromResiduals()`). The tangent comes from the groups: 24 on
+the IMU path (`[pose_j | v_j bg_j ba_j | v_i bg_i ba_i]`), 6 otherwise; a
+pose-only group may be 6 x 6 and is embedded; other sizes throw.
 
 ```
 H_s     = J_s^T J_s,  H = sum_s H_s     (undamped)
 share_s = tr(H^-1 H_s)                  sum = rank of H (24, or 6 when H_L is full rank)
+pose_s  = sum_{i<6} (H^-1 H_s)_ii       pose share: sum = 6 (the pose's rank part when degenerate)
 nu_s    = m_s - share_s                 sum = total redundancy (m_L on the IMU path)
 sigma0^2 = sum chi2_s / sum nu_s        variance factor, about the final RMS^2
 c_s     = (chi2_s / nu_s) / sigma0^2    consistency (0 when nu_s or sigma0 is 0)
@@ -457,14 +463,22 @@ P_pose  = sigma0^2 [H^-1]_pose          the pose block of the inverse: the margi
   lever arm. Everything that is printed is sensor-centred and in the sensor's
   axes: `P_s = B A P_pose A^T B^T` with `A = [[I, -[t]x], [0, I]]` and
   `B = diag(R^T, R^T)` for the final pose (R, t) (`sensor_covariance`). The
-  code builds H directly in the sensor-centred step (LiDAR rows
-  `[n, (q - t) x n]`, the factor's omega columns `J_rho [t]x + J_omega`), which
-  keeps it well conditioned far from the origin. Shares, redundancies,
-  consistencies and sigma0 do not depend on the choice.
+  code builds H in the sensor-centred step: the LiDAR rows directly as
+  `[n, (q - t) x n]` (`GroupFrame::SensorCentred`), which keeps them well
+  conditioned far from the origin, and every other group in information form
+  as `H_c = B^T H B` with B the identity except the pose block
+  `[[I, [t]x], [0, I]]` (the same as the jacobian's omega columns
+  `J_rho [t]x + J_omega`). Shares, pose shares, redundancies, consistencies
+  and sigma0 do not depend on the choice.
 - **Printed figures.** `sigma_t` / `sigma_r`: square root of the largest
   eigenvalue of the translation / rotation block of `P_s` (mm / mrad), with its
-  axis in the sensor frame. LiDAR share (at most 6), IMU share (I + P), `c_L`,
-  sigma0. Localizability `loc_t` / `loc_r`: the smallest eigenvalue of the
+  axis in the sensor frame. Per group: share, pose share (`pose_share / 6` is
+  the fraction of the pose it determines; exact, since the pose shares sum to
+  6; the LiDAR's equals its share, at most 6), consistency, and its own
+  information: the eigenvalues and directions of the translation and rotation
+  blocks of its sensor-centred `H_s` in sensor axes, absolute (cost units after
+  whitening), i.e. which directions that sensor sees on its own with the rest
+  of the state held fixed. sigma0. Localizability `loc_t` / `loc_r`: the smallest eigenvalue of the
   translation / rotation block of the sensor-centred `H_L` over m_L, the same
   definition as `InitialAlignment::translation_information` /
   `rotation_information` (dimensionless, at most 1/3 for unit normals; m^2),
@@ -499,6 +513,21 @@ P_pose  = sigma0^2 [H^-1]_pose          the pose block of the inverse: the margi
   when it is back above 5.25) and keeps one sample per scan for the run summary
   (`mslam` logs it at exit; `bench_slam` prints it as `confidence:` and writes
   the per-scan columns into `--trajectory`). Readme, "Confidence".
+- **Adding a sensor.** (1) Add its cost to the registration's
+  `moptim::FusedCost` (`ImuRegistration`'s `Solver`), with its state, if it
+  has any, after the pose in the tangent. (2) After the solve, build its
+  `GroupInformation` from the same model at the final state, with a name of
+  its own: `fromResiduals(name, r, J)` from the model's residual and jacobian
+  (left increment, pose first), or the information directly for a pose-only
+  group (6 x 6). (3) Pass it to `confidence()` with the others. The proto
+  (`GroupConfidence`), the log (debug line, run medians) and the viewer (a bar
+  segment and a consistency per group, a fallback colour for an unknown name)
+  pick it up by name, with no change. **The weight must be the same in both
+  places:** the group's residuals must be whitened and weighted exactly as in
+  the cost, or its shares and the covariance describe another problem than
+  the one solved. `ConfidenceGroups.AnExtraPoseOnlyGroupFillsTheCorridorsFreeDirection`
+  (a one-residual relative-pose measurement of x in a corridor) is the
+  example.
 - **Status.** For every scan it hands the monitor, `SlamPipeline` also calls
   `ISlamOutput::updateConfidence(const ConfidenceStatus &)` (default no-op;
   `ConfidenceStatus.hh`: the scan, the last completed window, both optional)

@@ -217,7 +217,7 @@ void appendTrajectoryRow(std::string &out, std::uint64_t timestamp_ns,
     out += fmt::format(
         "{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6g},{:.6g}\n",
         1e3 * c.sigma_translation_max, 1e3 * c.sigma_rotation_max,
-        c.lidar.share, c.imuShare(), c.lidar.consistency, 1e3 * c.sigma0(),
+        c.lidar().share, c.imuShare(), c.lidar().consistency, 1e3 * c.sigma0(),
         c.translationLocalizability(), c.rotationLocalizability());
   } else {
     out += ",,,,,,,\n";

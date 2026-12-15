@@ -41,16 +41,17 @@ ConfidenceSample toConfidenceSample(std::size_t scan, std::int64_t stamp_ns,
   s.degenerate = c.degenerate;
   s.sigma_t_mm = 1e3 * c.sigma_translation_max;
   s.sigma_r_mrad = 1e3 * c.sigma_rotation_max;
-  s.lidar_share = c.lidar.share;
+  s.lidar_share = c.lidar().share;
   s.imu_share = c.imuShare();
-  s.lidar_consistency = c.lidar.consistency;
+  s.lidar_consistency = c.lidar().consistency;
   s.sigma0_mm = 1e3 * c.sigma0();
   s.loc_t = c.translationLocalizability();
   s.loc_r = c.rotationLocalizability();
   return s;
 }
 
-ConfidenceSummary summarize(std::span<const ConfidenceSample> samples) {
+ConfidenceSummary summarize(std::span<const ConfidenceSample> samples,
+                            std::span<const std::string> group_names) {
   ConfidenceSummary out;
   out.scans = samples.size();
   std::vector<double> sigma_t, sigma_r, share, consistency, sigma0;
@@ -93,11 +94,24 @@ ConfidenceSummary summarize(std::span<const ConfidenceSample> samples) {
   out.lidar_share_median = orderStatistic(share, 0.5);
   out.lidar_consistency_median = orderStatistic(consistency, 0.5);
   out.sigma0_median_mm = orderStatistic(sigma0, 0.5);
+  const std::size_t groups = std::min(group_names.size(), kMaxConfidenceGroups);
+  for (std::size_t id = 0; id < groups; ++id) {
+    std::vector<double> shares;
+    for (const ConfidenceSample &s : samples) {
+      if (s.valid && !std::isnan(s.pose_shares[id])) {
+        shares.push_back(s.pose_shares[id]);
+      }
+    }
+    if (!shares.empty()) {
+      out.pose_share_median.push_back(
+          {group_names[id], orderStatistic(std::move(shares), 0.5)});
+    }
+  }
   return out;
 }
 
 std::string formatConfidenceSummary(const ConfidenceSummary &s) {
-  return fmt::format(
+  std::string text = fmt::format(
       "n={} valid={} degenerate={} | sigma_t median/p90/max "
       "{:.3f}/{:.3f}/{:.3f} mm | sigma_r median/p90/max {:.3f}/{:.3f}/{:.3f} "
       "mrad | lidar share median/min {:.3f}/{:.3f} | c_L median {:.3f} | "
@@ -109,6 +123,25 @@ std::string formatConfidenceSummary(const ConfidenceSummary &s) {
       s.lidar_consistency_median, s.sigma0_median_mm, s.loc_t_min,
       s.loc_t_min_scan, s.loc_r_min, s.loc_r_min_scan,
       ConfidenceMonitor::kLowLidarShare, s.low_lidar_share);
+  if (!s.pose_share_median.empty()) {
+    text += " | pose share median:";
+    for (const auto &group : s.pose_share_median) {
+      text += fmt::format(" {} {:.3f}", group.name, group.pose_share);
+    }
+  }
+  return text;
+}
+
+std::size_t ConfidenceMonitor::groupId(const std::string &name) {
+  const auto it = std::find(group_names_.begin(), group_names_.end(), name);
+  if (it != group_names_.end()) {
+    return static_cast<std::size_t>(it - group_names_.begin());
+  }
+  if (group_names_.size() >= kMaxConfidenceGroups) {
+    return kMaxConfidenceGroups; // not followed in the medians
+  }
+  group_names_.push_back(name);
+  return group_names_.size() - 1;
 }
 
 ConfidenceMonitor::ConfidenceMonitor(std::shared_ptr<spdlog::logger> logger)
@@ -130,18 +163,30 @@ void ConfidenceMonitor::logIntroduction() const {
 
 bool ConfidenceMonitor::add(std::size_t scan, std::int64_t stamp_ns,
                             const RegistrationConfidence &confidence) {
-  const ConfidenceSample sample =
-      toConfidenceSample(scan, stamp_ns, confidence);
+  ConfidenceSample sample = toConfidenceSample(scan, stamp_ns, confidence);
+  if (sample.valid) {
+    for (const ConfidenceGroup &group : confidence.groups) {
+      const std::size_t id = groupId(group.name);
+      if (id < kMaxConfidenceGroups) {
+        sample.pose_shares[id] = static_cast<float>(group.pose_share);
+      }
+    }
+  }
   samples_.push_back(sample);
 
   if (logger_->should_log(spdlog::level::debug)) {
     if (sample.valid) {
+      // Every group: share (pose share) consistency.
+      std::string groups;
+      for (const ConfidenceGroup &group : confidence.groups) {
+        groups += fmt::format("{}{} {:.3f} (pose {:.2f}) c {:.2f}",
+                              groups.empty() ? "" : ", ", group.name,
+                              group.share, group.pose_share, group.consistency);
+      }
       logger_->debug(
           "Confidence scan {} @ {}: sigma_t {:.3f} mm sigma_r {:.3f} mrad | "
-          "share lidar {:.3f} imu {:.3f} | c_L {:.3f} | sigma0 {:.2f} mm | "
-          "loc_t {:.4f} loc_r {:.4f} m^2{}",
-          scan, stamp_ns, sample.sigma_t_mm, sample.sigma_r_mrad,
-          sample.lidar_share, sample.imu_share, sample.lidar_consistency,
+          "{} | sigma0 {:.2f} mm | loc_t {:.4f} loc_r {:.4f} m^2{}",
+          scan, stamp_ns, sample.sigma_t_mm, sample.sigma_r_mrad, groups,
           sample.sigma0_mm, sample.loc_t, sample.loc_r,
           sample.degenerate ? " | degenerate" : "");
     } else {
@@ -179,7 +224,7 @@ bool ConfidenceMonitor::add(std::size_t scan, std::int64_t stamp_ns,
   const std::span<const ConfidenceSample> window(
       samples_.data() + samples_.size() - kWindowScans, kWindowScans);
   last_window_ = ConfidenceWindow{window.front().scan, window.back().scan,
-                                  summarize(window)};
+                                  summarize(window, group_names_)};
   if (logger_->should_log(spdlog::level::info)) {
     logger_->info("Confidence scans {}-{}: {}", last_window_->first_scan,
                   last_window_->last_scan,

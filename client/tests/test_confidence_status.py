@@ -17,6 +17,9 @@ from confidence_status import (  # noqa: E402
     ConfidenceHistory,
     ConfidenceView,
     Led,
+    FALLBACK_COLORS,
+    GROUP_COLORS,
+    GroupView,
     ScanView,
     WindowView,
     bar_html,
@@ -24,7 +27,7 @@ from confidence_status import (  # noqa: E402
     led_state,
     localizability_html,
     numbers_html,
-    pose_split,
+    pose_segments,
     position_ellipsoid,
     view_from_status,
     window_html,
@@ -50,9 +53,20 @@ def full_status() -> slam_pb2.SlamStatus:
     c.sigma_position_axis.extend([1.0, 0.0, 0.0])
     c.sigma_rotation_rad = 4e-4
     c.sigma_rotation_axis.extend([0.0, 0.0, 1.0])
-    c.lidar_share = 5.4
-    c.imu_share = 18.6
-    c.lidar_consistency = 1.01
+    for name, share, pose_share, consistency in (
+        ("lidar", 5.4, 5.4, 1.01),
+        ("imu", 15.0, 0.5, 0.95),
+        ("imu_prior", 3.6, 0.1, 1.2),
+    ):
+        group = c.groups.add(
+            name=name,
+            residuals=1000 if name == "lidar" else 15,
+            share=share,
+            pose_share=pose_share,
+            consistency=consistency,
+        )
+        group.translation_information.extend([1.0, 2.0, 3.0])
+        group.translation_directions.extend([1, 0, 0, 0, 1, 0, 0, 0, 1])
     c.sigma0_m = 0.011
     c.translation_information.extend([0.05, 0.1, 0.3])
     c.translation_directions.extend([1, 0, 0, 0, 1, 0, 0, 0, 1])
@@ -91,6 +105,10 @@ class ViewTest(unittest.TestCase):
         self.assertTrue(scan.valid)
         self.assertEqual(scan.sigma_position_axis, (1.0, 0.0, 0.0))
         self.assertAlmostEqual(scan.lidar_share, 5.4)
+        self.assertEqual([g.name for g in scan.groups], ["lidar", "imu", "imu_prior"])
+        self.assertAlmostEqual(scan.group("imu").pose_share, 0.5)
+        self.assertEqual(scan.group("lidar").translation_information, (1.0, 2.0, 3.0))
+        self.assertIsNone(scan.group("wheel_odometry"))
         self.assertEqual(scan.translation_information, (0.05, 0.1, 0.3))
         self.assertEqual(scan.rotation_directions[0], (0.0, 0.0, 1.0))
         matrix = scan.sensor_covariance_matrix()
@@ -119,7 +137,7 @@ class ViewTest(unittest.TestCase):
 
 class LedTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.scan = ScanView(scan=5, valid=True, lidar_share=5.5)
+        self.scan = ScanView(scan=5, valid=True, groups=(GroupView(name="lidar", share=5.5, pose_share=5.5),))
         self.window = WindowView(
             first_scan=1,
             last_scan=20,
@@ -165,13 +183,50 @@ class LedTest(unittest.TestCase):
 
 
 class SplitAndHtmlTest(unittest.TestCase):
-    def test_pose_split(self) -> None:
-        lidar, imu = pose_split(5.4)
-        self.assertAlmostEqual(lidar, 0.9)
-        self.assertAlmostEqual(imu, 0.1)
-        self.assertEqual(pose_split(6.0), (1.0, 0.0))  # LiDAR-only scan
-        self.assertEqual(pose_split(6.0000001), (1.0, 0.0))
-        self.assertEqual(pose_split(-1e-9), (0.0, 1.0))
+    def test_one_segment_per_group_from_the_pose_share(self) -> None:
+        scan = view_from_status(full_status()).scan
+        segments = pose_segments(scan)
+        self.assertEqual([s.name for s in segments], ["lidar", "imu", "imu_prior"])
+        self.assertAlmostEqual(segments[0].fraction, 0.9)
+        self.assertAlmostEqual(segments[1].fraction, 0.5 / 6)
+        self.assertAlmostEqual(sum(s.fraction for s in segments), 1.0)
+        self.assertEqual(segments[0].color, GROUP_COLORS["lidar"])
+        self.assertEqual(segments[1].color, GROUP_COLORS["imu"])
+
+    def test_a_lidar_only_scan_is_one_full_segment(self) -> None:
+        scan = ScanView(valid=True, groups=(GroupView(name="lidar", share=6.0, pose_share=6.0),))
+        segments = pose_segments(scan)
+        self.assertEqual(len(segments), 1)
+        self.assertAlmostEqual(segments[0].fraction, 1.0)
+
+    def test_a_degenerate_scan_shows_what_nothing_determines(self) -> None:
+        scan = ScanView(valid=True, degenerate=True, groups=(GroupView(name="lidar", share=5.0, pose_share=5.0),))
+        segments = pose_segments(scan)
+        self.assertEqual(segments[-1].name, "not determined")
+        self.assertAlmostEqual(segments[-1].fraction, 1.0 / 6)
+
+    def test_an_unknown_group_renders_without_a_code_change(self) -> None:
+        status = full_status()
+        wheel = status.confidence.groups.add(
+            name="wheel_odometry", residuals=3, share=1.0, pose_share=1.0, consistency=0.8
+        )
+        wheel.translation_information.extend([0.0, 0.0, 2500.0])
+        # The other pose shares make room: the sum stays 6.
+        status.confidence.groups[0].pose_share = 4.4
+        view = view_from_status(status)
+        segments = pose_segments(view.scan)
+        self.assertEqual(segments[-1].name, "wheel_odometry")
+        self.assertEqual(segments[-1].color, FALLBACK_COLORS[0])
+        self.assertAlmostEqual(segments[-1].fraction, 1.0 / 6)
+        self.assertAlmostEqual(sum(s.fraction for s in segments), 1.0)
+        bar = bar_html(view)
+        self.assertIn("wheel_odometry 17 %", bar)
+        self.assertIn(FALLBACK_COLORS[0], bar)
+        self.assertIn("wheel_odometry 0.80", numbers_html(view))
+        # Two unknown groups get different colours.
+        status.confidence.groups.add(name="gnss", pose_share=0.0)
+        colors = [s.color for s in pose_segments(view_from_status(status).scan)]
+        self.assertEqual(colors[-1], FALLBACK_COLORS[1])
 
     def test_rows_show_the_numbers(self) -> None:
         view = view_from_status(full_status())
@@ -180,8 +235,11 @@ class SplitAndHtmlTest(unittest.TestCase):
         self.assertIn("0.400 mrad", numbers)
         self.assertIn("11.0 mm", numbers)
         self.assertIn("not calibrated", numbers)
-        self.assertIn("LiDAR 90 %", bar_html(view))
-        self.assertIn("IMU 10 %", bar_html(view))
+        bar = bar_html(view)
+        self.assertIn("lidar 90 %", bar)
+        self.assertIn("imu 8 %", bar)
+        self.assertIn("imu_prior 2 %", bar)
+        self.assertIn("lidar 1.01, imu 0.95, imu_prior 1.20", numbers)
         self.assertIn("0.050", localizability_html(view))
         window = window_html(view)
         self.assertIn("21-40", window)

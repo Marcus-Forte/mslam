@@ -38,7 +38,10 @@ AMBER = "#f59f00"
 RED = "#e03131"
 GREY = "#868e96"
 LIDAR_COLOR = "#228be6"
-IMU_COLOR = "#be4bdb"
+GROUP_COLORS = {"lidar": LIDAR_COLOR, "imu": "#be4bdb", "imu_prior": "#e64980"}
+"""Fixed colours for the groups this viewer knows; any other name takes the next colour of FALLBACK_COLORS."""
+FALLBACK_COLORS = ("#12b886", "#fab005", "#fd7e14", "#15aabf", "#82c91e", "#7950f2")
+UNDETERMINED_COLOR = "#dee2e6"
 
 
 Vector3 = tuple[float, float, float]
@@ -59,6 +62,25 @@ def _directions(values: Any) -> tuple[Vector3, Vector3, Vector3]:
 
 
 @dataclass(frozen=True)
+class GroupView:
+    """One residual group of the scan's registration (`ScanConfidence.groups`): a sensor, or a part of a sensor's
+    model. The names this viewer knows are "lidar", "imu" and "imu_prior"; any other is shown as it is."""
+
+    name: str = ""
+    residuals: int = 0
+    share: float = 0.0
+    pose_share: float = 0.0
+    """The part of the 6 pose dimensions this group determines (the pose shares of all groups sum to 6)."""
+    redundancy: float = 0.0
+    consistency: float = 0.0
+    translation_information: Vector3 = (0.0, 0.0, 0.0)
+    """The group's own information, absolute, ascending; directions in the sensor frame."""
+    translation_directions: tuple[Vector3, Vector3, Vector3] = ((0.0, 0.0, 0.0),) * 3
+    rotation_information: Vector3 = (0.0, 0.0, 0.0)
+    rotation_directions: tuple[Vector3, Vector3, Vector3] = ((0.0, 0.0, 0.0),) * 3
+
+
+@dataclass(frozen=True)
 class ScanView:
     """`SlamStatus.confidence`: the latest registered scan. When `valid` is False only the identity is set."""
 
@@ -70,10 +92,8 @@ class ScanView:
     sigma_position_axis: Vector3 = (0.0, 0.0, 0.0)
     sigma_rotation_rad: float = 0.0
     sigma_rotation_axis: Vector3 = (0.0, 0.0, 0.0)
-    lidar_share: float = 0.0
-    imu_share: float = 0.0
-    lidar_consistency: float = 0.0
     sigma0_m: float = 0.0
+    groups: tuple[GroupView, ...] = ()
     translation_information: Vector3 = (0.0, 0.0, 0.0)
     """Ascending, per point; `translation_directions[k]` belongs to value k (sensor frame)."""
     translation_directions: tuple[Vector3, Vector3, Vector3] = ((0.0, 0.0, 0.0),) * 3
@@ -81,6 +101,14 @@ class ScanView:
     rotation_directions: tuple[Vector3, Vector3, Vector3] = ((0.0, 0.0, 0.0),) * 3
     sensor_covariance: tuple[float, ...] = ()
     """36 values, row-major, [position, rotation], sensor-centred, sensor frame (empty when not valid)."""
+
+    def group(self, name: str) -> GroupView | None:
+        return next((g for g in self.groups if g.name == name), None)
+
+    @property
+    def lidar_share(self) -> float:
+        lidar = self.group("lidar")
+        return lidar.share if lidar is not None else 0.0
 
     def sensor_covariance_matrix(self) -> np.ndarray | None:
         if len(self.sensor_covariance) != 36:
@@ -136,10 +164,22 @@ def view_from_status(status: Any) -> ConfidenceView:
             sigma_position_axis=_vector3(c.sigma_position_axis),
             sigma_rotation_rad=c.sigma_rotation_rad,
             sigma_rotation_axis=_vector3(c.sigma_rotation_axis),
-            lidar_share=c.lidar_share,
-            imu_share=c.imu_share,
-            lidar_consistency=c.lidar_consistency,
             sigma0_m=c.sigma0_m,
+            groups=tuple(
+                GroupView(
+                    name=g.name,
+                    residuals=g.residuals,
+                    share=g.share,
+                    pose_share=g.pose_share,
+                    redundancy=g.redundancy,
+                    consistency=g.consistency,
+                    translation_information=_vector3(g.translation_information),
+                    translation_directions=_directions(g.translation_directions),
+                    rotation_information=_vector3(g.rotation_information),
+                    rotation_directions=_directions(g.rotation_directions),
+                )
+                for g in c.groups
+            ),
             translation_information=_vector3(c.translation_information),
             translation_directions=_directions(c.translation_directions),
             rotation_information=_vector3(c.rotation_information),
@@ -210,16 +250,41 @@ def led_state(view: ConfidenceView) -> tuple[Led, str]:
     return Led.GREEN, "well constrained (no full window yet)"
 
 
-def pose_split(lidar_share: float) -> tuple[float, float]:
-    """The fractions of the pose's 6 dimensions the LiDAR and the IMU determine.
+@dataclass(frozen=True)
+class Segment:
+    """One segment of the "pose determined by" bar."""
 
-    Exact, not an approximation: the shares tr(H^-1 H_s) split into the pose block and the rest, and the pose block
-    of tr(H^-1 H) is 6. The LiDAR's information H_L touches only the pose columns, so all of the LiDAR share lies in
-    the pose block, and the IMU groups (preintegration and prior) determine the remaining 6 - lidar_share there. On a
-    LiDAR-only scan the share is 6 (or the rank, when degenerate) and the IMU part is 0.
+    name: str
+    fraction: float
+    color: str
+
+
+def group_color(name: str, unknown_index: int) -> str:
+    """The fixed colour of a known group; else the `unknown_index`-th fallback colour (cycling)."""
+    return GROUP_COLORS.get(name, FALLBACK_COLORS[unknown_index % len(FALLBACK_COLORS)])
+
+
+def pose_segments(scan: ScanView) -> list[Segment]:
+    """The fractions of the pose's 6 dimensions each group determines, pose_share / 6, in the scan's group order,
+    plus a grey "not determined" segment for what none determines (a degenerate scan: the pose shares then sum to
+    the rank's part, below 6).
+
+    pose_share is the pose rows of tr(H^-1 H_s), so the groups' pose shares sum to 6 whenever the pose is determined:
+    the split is exact, for any number of groups and any sensor, with no "6 minus the LiDAR" left over. A group that
+    constrains only the pose (the LiDAR) has pose_share = share; the IMU groups spread their shares over the pose,
+    the velocities and the biases, and only their pose part counts here.
     """
-    lidar = min(max(lidar_share / POSE_DIMENSIONS, 0.0), 1.0)
-    return lidar, 1.0 - lidar
+    segments = []
+    unknown = 0
+    for g in scan.groups:
+        color = group_color(g.name, unknown)
+        if g.name not in GROUP_COLORS:
+            unknown += 1
+        segments.append(Segment(g.name, min(max(g.pose_share / POSE_DIMENSIONS, 0.0), 1.0), color))
+    rest = 1.0 - sum(s.fraction for s in segments)
+    if rest > 1e-3:
+        segments.append(Segment("not determined", rest, UNDETERMINED_COLOR))
+    return segments
 
 
 def _fmt(value: float, scale: float, digits: int) -> str:
@@ -251,27 +316,35 @@ def numbers_html(view: ConfidenceView) -> str:
             f"σ position {_fmt(scan.sigma_position_m, 1e3, 2)} mm along {_axis(scan.sigma_position_axis)} (sensor frame)"
         )
         + _row(f"σ rotation {_fmt(scan.sigma_rotation_rad, 1e3, 3)} mrad about {_axis(scan.sigma_rotation_axis)}")
-        + _row(f"σ0 {_fmt(scan.sigma0_m, 1e3, 1)} mm, c<sub>L</sub> {scan.lidar_consistency:.2f}")
+        + _row(f"σ0 {_fmt(scan.sigma0_m, 1e3, 1)} mm")
+        + _row(
+            "consistency "
+            + ", ".join(f"{html.escape(g.name)} {g.consistency:.2f}" for g in scan.groups)
+            + " (about 1 when the weights fit the data)"
+        )
         + _row(f"scan {scan.scan}; scan-to-map, not calibrated", GREY)
     )
 
 
 def bar_html(view: ConfidenceView) -> str:
-    """'Pose determined by': the LiDAR's and the IMU's fractions of the pose's 6 dimensions."""
+    """'Pose determined by': one segment per group (pose_share / 6), with a legend of names and percentages."""
     scan = view.scan
     if scan is None or not scan.valid:
         return ""
-    lidar, imu = pose_split(scan.lidar_share)
+    segments = pose_segments(scan)
+    bar = "".join(
+        f'<div title="{html.escape(s.name)}" style="width:{100 * s.fraction:.1f}%;background:{s.color}"></div>'
+        for s in segments
+    )
+    legend = " · ".join(
+        f'<span style="color:{s.color}">■</span> {html.escape(s.name)} {100 * s.fraction:.0f} %' for s in segments
+    )
     return (
         _row("Pose determined by")
         + '<div style="display:flex;margin:0.1em 0.75em;height:0.9em;border-radius:0.2em;overflow:hidden">'
-        f'<div style="width:{100 * lidar:.1f}%;background:{LIDAR_COLOR}"></div>'
-        f'<div style="width:{100 * imu:.1f}%;background:{IMU_COLOR}"></div></div>'
-        + _row(
-            f'<span style="color:{LIDAR_COLOR}">LiDAR {100 * lidar:.0f} %</span> · '
-            f'<span style="color:{IMU_COLOR}">IMU {100 * imu:.0f} %</span>'
-            f" (share {scan.lidar_share:.2f} of 6)"
-        )
+        + bar
+        + "</div>"
+        + _row(legend)
     )
 
 

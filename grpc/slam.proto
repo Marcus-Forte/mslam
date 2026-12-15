@@ -284,15 +284,11 @@ message ScanConfidence {
 	repeated double sigma_position_axis = 6;  // 3 values: x, y, z
 	double sigma_rotation_rad = 7;
 	repeated double sigma_rotation_axis = 8;  // 3 values
-	// How many of the state's dimensions the LiDAR and the IMU determine
-	// (tr(H^-1 H_s)): they sum to 24 on the IMU path, 6 on a LiDAR-only scan
-	// (imu_share 0); the LiDAR's is at most 6 and lies entirely in the pose.
-	double lidar_share = 9;
-	double imu_share = 10;
-	// LiDAR residuals' chi2 / redundancy over the variance factor (about 1),
-	// and the square root of the variance factor (about the final
-	// point-to-plane RMS), m.
-	double lidar_consistency = 11;
+	// Replaced by `groups` before any release (the per-sensor figures).
+	reserved 9, 10, 11;
+	reserved "lidar_share", "imu_share", "lidar_consistency";
+	// The square root of the variance factor (about the final point-to-plane
+	// RMS), m.
 	double sigma0_m = 12;
 	// LiDAR localizability: the eigenvalues of the translation and rotation
 	// blocks of the sensor-centred point-to-plane information, per point,
@@ -313,6 +309,43 @@ message ScanConfidence {
 	// Ad^T). Its rho block contains the lever arm about the frame's origin;
 	// use sensor_covariance for the sensor's own uncertainty.
 	repeated double pose_covariance = 18;
+	// One per residual group of the registration, in its order: "lidar",
+	// "imu" (preintegration), "imu_prior" (the prior on the previous state's
+	// velocity and biases), or whatever group a newer server brings (show
+	// unknown names as they are).
+	repeated GroupConfidence groups = 19;
+}
+
+// What one residual group (one sensor, or one part of a sensor's model)
+// contributes to a scan's registration (docs/arch.md, "Confidence").
+message GroupConfidence {
+	string name = 1;
+	uint64 residuals = 2;
+	// How many of the state's dimensions it determines, tr(H^-1 H_s): the
+	// shares of all groups sum to the state's dimension (24 on the IMU path, 6
+	// on a LiDAR-only scan, the rank when degenerate).
+	double share = 3;
+	// The part of the share in the 6 pose dimensions: the pose shares of all
+	// groups sum to 6 (the rank's part when degenerate); pose_share / 6 is the
+	// fraction of the pose this group determines. Equal to share for a group
+	// that constrains only the pose (the LiDAR).
+	double pose_share = 4;
+	// residuals - share, and its chi2 / redundancy over the variance factor
+	// (about 1 when the weights agree with the data; 0 without redundancy).
+	double redundancy = 5;
+	double consistency = 6;
+	// The group's own information about the sensor pose, with the rest of the
+	// state held fixed: the eigenvalues, ascending, of the translation and
+	// rotation blocks of its sensor-centred information in sensor axes, and
+	// their directions (9 values each: three unit vectors x, y, z one after
+	// the other, in the order of the values, sensor frame), the layout of the
+	// LiDAR localizability above. Absolute (cost units after whitening and
+	// weighting: translation 1/m^2, rotation 1/rad^2), not per residual: they
+	// say which directions this sensor sees on its own.
+	repeated double translation_information = 7;
+	repeated double translation_directions = 8;
+	repeated double rotation_information = 9;
+	repeated double rotation_directions = 10;
 }
 
 // Statistics of a completed window of 20 registered scans (the ones the

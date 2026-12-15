@@ -4,6 +4,7 @@
 // sensor-centred reporting far from the origin, a Monte Carlo check of the
 // covariance, determinism across thread counts, and Slam's three paths.
 
+#include "LegacyConfidence.hh"
 #include "SyntheticScene.hh"
 
 #include "mslam/map/VoxelHashMap.hh"
@@ -26,10 +27,13 @@
 
 #include <cmath>
 #include <gtest/gtest.h>
+#include <iostream>
 #include <random>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 #include <sstream>
+#include <stdexcept>
+#include <tuple>
 
 namespace {
 
@@ -158,14 +162,19 @@ void expectSameConfidence(const mslam::RegistrationConfidence &a,
   EXPECT_EQ(a.valid, b.valid);
   EXPECT_EQ(a.degenerate, b.degenerate);
   EXPECT_EQ(a.rank, b.rank);
-  for (const auto &[x, y] : {std::pair{&a.lidar, &b.lidar},
-                             std::pair{&a.preintegration, &b.preintegration},
-                             std::pair{&a.prior, &b.prior}}) {
-    EXPECT_EQ(x->residuals, y->residuals);
-    EXPECT_EQ(x->chi2, y->chi2);
-    EXPECT_EQ(x->share, y->share);
-    EXPECT_EQ(x->redundancy, y->redundancy);
-    EXPECT_EQ(x->consistency, y->consistency);
+  ASSERT_EQ(a.groups.size(), b.groups.size());
+  for (std::size_t k = 0; k < a.groups.size(); ++k) {
+    const auto &x = a.groups[k];
+    const auto &y = b.groups[k];
+    EXPECT_EQ(x.name, y.name);
+    EXPECT_EQ(x.residuals, y.residuals);
+    EXPECT_EQ(x.chi2, y.chi2);
+    EXPECT_EQ(x.share, y.share);
+    EXPECT_EQ(x.pose_share, y.pose_share);
+    EXPECT_EQ(x.redundancy, y.redundancy);
+    EXPECT_EQ(x.consistency, y.consistency);
+    EXPECT_TRUE(x.translation_information == y.translation_information);
+    EXPECT_TRUE(x.rotation_information == y.rotation_information);
   }
   EXPECT_EQ(a.variance_factor, b.variance_factor);
   EXPECT_TRUE(a.pose_covariance == b.pose_covariance);
@@ -314,7 +323,7 @@ TEST(RegistrationConfidence, LocalizabilityOfRoomCorridorAndFloor) {
   EXPECT_NEAR(corridor.sigma_translation_axis.x(), 1.0, 1e-6);
   EXPECT_TRUE(std::isfinite(corridor.sigma_rotation_max));
   // The shares sum to the rank.
-  EXPECT_NEAR(corridor.lidar.share, 5.0, 1e-9);
+  EXPECT_NEAR(corridor.lidar().share, 5.0, 1e-9);
 
   const auto floor =
       alignedConfidence(sampleFloor(3000, 1, 3.0F), sampleFloor(600, 2, 2.0F));
@@ -331,9 +340,9 @@ TEST(RegistrationConfidence, LocalizabilityOfRoomCorridorAndFloor) {
   EXPECT_GT(floor.rotation_information(1), 0.1);
   EXPECT_TRUE(std::isinf(floor.sigma_translation_max));
   EXPECT_TRUE(std::isinf(floor.sigma_rotation_max));
-  EXPECT_NEAR(floor.lidar.share, 3.0, 1e-9);
-  EXPECT_NEAR(floor.lidar.redundancy,
-              static_cast<double>(floor.lidar.residuals) - 3.0, 1e-9);
+  EXPECT_NEAR(floor.lidar().share, 3.0, 1e-9);
+  EXPECT_NEAR(floor.lidar().redundancy,
+              static_cast<double>(floor.lidar().residuals) - 3.0, 1e-9);
   EXPECT_TRUE(floor.pose_covariance.allFinite());
 }
 
@@ -345,13 +354,14 @@ TEST(RegistrationConfidence, LidarOnlySharesSumToTheTangentDimension) {
   addNormalNoise(scan, 0.005, rng);
   const auto room = alignedConfidence(sampleSeparatedRoom(4000, 1), scan);
   ASSERT_TRUE(room.valid);
-  EXPECT_NEAR(room.lidar.share, 6.0, 1e-9);
-  EXPECT_NEAR(room.lidar.redundancy,
-              static_cast<double>(room.lidar.residuals) - 6.0, 1e-9);
-  EXPECT_NEAR(room.lidar.consistency, 1.0, 1e-12);
-  EXPECT_EQ(room.preintegration.residuals, 0U);
+  EXPECT_NEAR(room.lidar().share, 6.0, 1e-9);
+  EXPECT_NEAR(room.lidar().redundancy,
+              static_cast<double>(room.lidar().residuals) - 6.0, 1e-9);
+  EXPECT_NEAR(room.lidar().consistency, 1.0, 1e-12);
+  EXPECT_EQ(room.groups.size(), 1U);
+  EXPECT_EQ(room.group(mslam::kImuGroup), nullptr);
   EXPECT_EQ(room.imuShare(), 0.0);
-  EXPECT_NEAR(room.variance_factor, room.lidar.chi2 / room.lidar.redundancy,
+  EXPECT_NEAR(room.variance_factor, room.lidar().chi2 / room.lidar().redundancy,
               1e-15);
 }
 
@@ -444,8 +454,8 @@ TEST(RegistrationConfidence, ImuPathFiguresDoNotDependOnTheOrigin) {
   ASSERT_TRUE(b.valid);
   EXPECT_EQ(a.dimension, 24);
   EXPECT_EQ(a.rank, 24);
-  EXPECT_NEAR(a.lidar.share + a.imuShare(), 24.0, 1e-9);
-  EXPECT_NEAR(b.lidar.share, a.lidar.share, 1e-6);
+  EXPECT_NEAR(a.lidar().share + a.imuShare(), 24.0, 1e-9);
+  EXPECT_NEAR(b.lidar().share, a.lidar().share, 1e-6);
   EXPECT_NEAR(b.imuShare(), a.imuShare(), 1e-6);
   EXPECT_NEAR(b.sigma_translation_max, a.sigma_translation_max,
               1e-6 * a.sigma_translation_max);
@@ -484,16 +494,17 @@ TEST(RegistrationConfidence, ImuRegistrationSharesAndThreads) {
   const auto &c = sequential.lastConfidence();
   ASSERT_TRUE(c.valid);
   EXPECT_EQ(c.dimension, 24);
-  EXPECT_EQ(c.lidar.residuals, sequential.lastFit().matched);
-  EXPECT_EQ(c.preintegration.residuals, 15U);
-  EXPECT_EQ(c.prior.residuals, 9U);
-  EXPECT_NEAR(c.lidar.share + c.preintegration.share + c.prior.share, 24.0,
-              1e-8);
-  EXPECT_NEAR(c.lidar.redundancy + c.preintegration.redundancy +
-                  c.prior.redundancy,
-              static_cast<double>(c.lidar.residuals), 1e-8);
-  EXPECT_GT(c.lidar.share, 3.0);
-  EXPECT_LE(c.lidar.share, 6.0 + 1e-9);
+  EXPECT_EQ(c.lidar().residuals, sequential.lastFit().matched);
+  ASSERT_EQ(c.groups.size(), 3U);
+  const auto &imu = *c.group(mslam::kImuGroup);
+  const auto &prior = *c.group(mslam::kImuPriorGroup);
+  EXPECT_EQ(imu.residuals, 15U);
+  EXPECT_EQ(prior.residuals, 9U);
+  EXPECT_NEAR(c.lidar().share + imu.share + prior.share, 24.0, 1e-8);
+  EXPECT_NEAR(c.lidar().redundancy + imu.redundancy + prior.redundancy,
+              static_cast<double>(c.lidar().residuals), 1e-8);
+  EXPECT_GT(c.lidar().share, 3.0);
+  EXPECT_LE(c.lidar().share, 6.0 + 1e-9);
   EXPECT_GT(c.sigma_translation_max, 0.0);
   EXPECT_TRUE(std::isfinite(c.sigma_translation_max));
   expectSameConfidence(parallel.lastConfidence(), c);
@@ -554,7 +565,7 @@ TEST(RegistrationConfidence, MonteCarloCovarianceMatchesTheSampleCovariance) {
     const auto state = registration.Align(mslam::SlamState{}, map, scan);
     const auto &c = registration.lastConfidence();
     ASSERT_TRUE(c.valid);
-    EXPECT_NEAR(c.lidar.consistency, 1.0, 1e-12);
+    EXPECT_NEAR(c.lidar().consistency, 1.0, 1e-12);
     errors.push_back(mslam::se3Log(mslam::toAffine(state)));
     mean_covariance += c.pose_covariance;
     mean_variance_factor += c.variance_factor;
@@ -617,6 +628,315 @@ TEST(RegistrationConfidence, TheAdjointMatchesANumericalPerturbation) {
               P);
 }
 
+// ---------------------------------------------------------------------------
+// Groups: the generic confidence() against the fixed L / I / P implementation
+// of commit 4cd226f (LegacyConfidence.hh), an extra sensor, fromResiduals().
+
+namespace {
+
+/// Largest |a - b| over |b| (or over 1 where b is below it).
+double relativeDifference(const Eigen::MatrixXd &a, const Eigen::MatrixXd &b) {
+  return ((a - b).array().abs() / b.array().abs().max(1e-300))
+      .min((a - b).array().abs())
+      .maxCoeff();
+}
+
+struct Worst {
+  double value = 0.0;
+  std::string what;
+  void note(double difference, const std::string &name) {
+    if (difference > value) {
+      value = difference;
+      what = name;
+    }
+  }
+};
+
+/// The largest relative difference between the two implementations' figures.
+Worst compareWithLegacy(const mslam::RegistrationConfidence &now,
+                        const legacy::Confidence &old) {
+  EXPECT_EQ(now.valid, old.valid);
+  EXPECT_EQ(now.degenerate, old.degenerate);
+  EXPECT_EQ(now.rank, old.rank);
+  EXPECT_EQ(now.dimension, old.dimension);
+  Worst worst;
+  const auto scalar = [&](double a, double b, const std::string &name) {
+    Eigen::Matrix<double, 1, 1> x, y;
+    x << a;
+    y << b;
+    worst.note(relativeDifference(x, y), name);
+  };
+  const std::pair<std::string_view, const legacy::Group *> pairs[] = {
+      {mslam::kLidarGroup, &old.lidar},
+      {mslam::kImuGroup, &old.preintegration},
+      {mslam::kImuPriorGroup, &old.prior}};
+  for (const auto &[name, group] : pairs) {
+    const mslam::ConfidenceGroup *g = now.group(name);
+    if (g == nullptr) {
+      EXPECT_EQ(group->residuals, 0U) << name;
+      continue;
+    }
+    EXPECT_EQ(g->residuals, group->residuals) << name;
+    const std::string n(name);
+    scalar(g->chi2, group->chi2, n + " chi2");
+    scalar(g->share, group->share, n + " share");
+    scalar(g->redundancy, group->redundancy, n + " redundancy");
+    scalar(g->consistency, group->consistency, n + " consistency");
+  }
+  scalar(now.variance_factor, old.variance_factor, "variance factor");
+  worst.note(relativeDifference(now.pose_covariance, old.pose_covariance),
+             "pose covariance");
+  worst.note(relativeDifference(now.sensor_covariance, old.sensor_covariance),
+             "sensor covariance");
+  if (std::isfinite(old.sigma_translation_max)) {
+    scalar(now.sigma_translation_max, old.sigma_translation_max, "sigma t");
+  } else {
+    EXPECT_TRUE(std::isinf(now.sigma_translation_max));
+  }
+  if (std::isfinite(old.sigma_rotation_max)) {
+    scalar(now.sigma_rotation_max, old.sigma_rotation_max, "sigma r");
+  } else {
+    EXPECT_TRUE(std::isinf(now.sigma_rotation_max));
+  }
+  worst.note(relativeDifference(now.translation_information,
+                                old.translation_information),
+             "translation information");
+  worst.note(
+      relativeDifference(now.rotation_information, old.rotation_information),
+      "rotation information");
+  return worst;
+}
+
+/// The LiDAR information of @p scan against @p map_cloud at @p pose
+/// (sensor-centred, as the registrations compute it), the scan moved there.
+mslam::PlaneInformation planeInformation(const mslam::PointCloud &map_cloud,
+                                         mslam::PointCloud scan,
+                                         const Eigen::Affine3d &pose) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  mslam::PointCloud moved = map_cloud;
+  mslam::transformCloud(pose, moved);
+  map.addScan(moved);
+  mslam::IcpWorkspace workspace(
+      mslam::IcpParameters{3, 3, 0.3F}, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  workspace.begin(map, scan, pose);
+  workspace.findPlaneConstraints(map);
+  const Eigen::Vector3d sensor = pose.translation();
+  return workspace.informationAfter(Eigen::Affine3d::Identity(), sensor);
+}
+
+} // namespace
+
+// LiDAR-only: a room, a corridor and a floor (degenerate), near and far from
+// the origin.
+TEST(ConfidenceGroups, LidarOnlyMatchesTheFixedGroupImplementation) {
+  std::mt19937 rng(5);
+  mslam::PointCloud noisy = sampleSeparatedRoom(800, 2);
+  addNormalNoise(noisy, 0.005, rng);
+  const std::tuple<const char *, mslam::PointCloud, mslam::PointCloud>
+      scenes[] = {
+          {"room", sampleSeparatedRoom(4000, 1), noisy},
+          {"corridor", sampleCorridor(3000, 1, 4.0F),
+           sampleCorridor(600, 2, 3.0F)},
+          {"floor", sampleFloor(3000, 1, 3.0F), sampleFloor(600, 2, 2.0F)}};
+  for (const auto &[name, map_cloud, scan] : scenes) {
+    for (const Eigen::Affine3d &pose :
+         {mslam::toAffine(0.1, -0.2, 0.05, 0.01, -0.02, 0.3),
+          mslam::toAffine(200.0, -150.0, 30.0, 0.0, 0.0, 2.1)}) {
+      SCOPED_TRACE(name);
+      const mslam::PlaneInformation info =
+          planeInformation(map_cloud, scan, pose);
+      ASSERT_GT(info.count, 100U);
+      const auto now = mslam::lidarConfidence(info, pose);
+      const auto old = legacy::lidarConfidence(info, pose);
+      const Worst worst = compareWithLegacy(now, old);
+      // Near the origin to rounding. 250 m out and turned, the corridor's
+      // free x is only nearly free (float coordinates), H is close to
+      // singular, and the old fixed-size and the new dynamic eigen solvers
+      // split it differently: 8e-10 measured.
+      EXPECT_LT(worst.value, pose.translation().norm() > 1.0 ? 1e-9 : 1e-12)
+          << worst.what;
+      std::cout << "lidar-only " << name << " |t| " << pose.translation().norm()
+                << ": largest relative difference " << worst.value << " ("
+                << worst.what << ")\n";
+    }
+  }
+}
+
+// The IMU path: the LiDAR group and the factor's two groups, the factor in the
+// left increment (centred by confidence()), at the origin and 200 m away.
+TEST(ConfidenceGroups, ImuPathMatchesTheFixedGroupImplementation) {
+  mslam::ImuPreintegrator preintegrator{mslam::ImuNoiseParams{}};
+  for (int i = 0; i < 10; ++i) {
+    preintegrator.integrate(Eigen::Vector3d(0.01, -0.02, 0.03),
+                            Eigen::Vector3d(0.2, -0.1, 9.81), 0.005);
+  }
+  const Factor factor(preintegrator, 0.003);
+  std::mt19937 rng(9);
+  mslam::PointCloud noisy = sampleSeparatedRoom(800, 2);
+  addNormalNoise(noisy, 0.005, rng);
+  const std::array<Eigen::Vector3d, 2> offsets{
+      Eigen::Vector3d::Zero(), Eigen::Vector3d(200.0, -150.0, 30.0)};
+  for (const Eigen::Vector3d &offset : offsets) {
+    Eigen::Affine3d pose_i = mslam::toAffine(0.1, 0.2, 0.0, 0.01, 0.0, 0.4);
+    Eigen::Affine3d pose_j = mslam::toAffine(0.11, 0.21, 0.0, 0.012, 0.0, 0.41);
+    pose_i.translation() += offset;
+    pose_j.translation() += offset;
+    Eigen::Matrix<double, Factor::kInputDim, 1> input;
+    mslam::poseToStorage(pose_i, input.data());
+    input.tail<9>() << 0.2, 0.1, 0.0, 1e-4, 0.0, 0.0, 0.0, 0.01, 0.0;
+    Eigen::Matrix<double, Factor::kAmbientDim, 1> x;
+    mslam::poseToStorage(pose_j, x.data());
+    x.segment<9>(12) << 0.21, 0.1, 0.0, 1e-4, 0.0, 0.0, 0.0, 0.01, 0.0;
+    x.segment<9>(21) = input.tail<9>();
+    const mslam::ImuFactorLinearization imu =
+        mslam::linearizeImuFactor(factor, x.data(), input.data());
+    // A room (strong LiDAR) and a floor (weak, so the IMU carries a part).
+    for (const auto &[name, map_cloud, scan] :
+         {std::tuple{"room", sampleSeparatedRoom(4000, 1), noisy},
+          std::tuple{"floor", sampleFloor(3000, 1, 3.0F),
+                     sampleFloor(600, 2, 2.0F)}}) {
+      SCOPED_TRACE(name);
+      const mslam::PlaneInformation info =
+          planeInformation(map_cloud, scan, pose_j);
+      const auto now = mslam::imuConfidence(info, imu, pose_j);
+      const auto old = legacy::imuConfidence(info, imu, pose_j);
+      const Worst worst = compareWithLegacy(now, old);
+      // Near the origin to rounding; 200 m out the centring is done on the
+      // information (B^T H B) instead of the jacobian, which cancels terms of
+      // the lever arm's size: 4e-11 measured.
+      EXPECT_LT(worst.value, offset.norm() > 0.0 ? 1e-9 : 1e-12) << worst.what;
+      std::cout << "imu " << name << " |t| " << pose_j.translation().norm()
+                << ": largest relative difference " << worst.value << " ("
+                << worst.what << ")\n";
+      // The pose shares sum to 6, all shares to 24.
+      double pose_shares = 0.0;
+      double shares = 0.0;
+      for (const auto &g : now.groups) {
+        pose_shares += g.pose_share;
+        shares += g.share;
+      }
+      EXPECT_NEAR(pose_shares, 6.0, 1e-8);
+      EXPECT_NEAR(shares, 24.0, 1e-8);
+      // The LiDAR constrains only the pose: its pose share is its share.
+      EXPECT_NEAR(now.lidar().pose_share, now.lidar().share, 1e-9);
+    }
+  }
+}
+
+// A new sensor as one more group: a relative-pose measurement of the sensor's
+// x only (one residual, sigma 2 cm), given in the left increment as a model's
+// jacobian would be, in the corridor where the LiDAR alone leaves x free.
+TEST(ConfidenceGroups, AnExtraPoseOnlyGroupFillsTheCorridorsFreeDirection) {
+  constexpr double kSigma = 0.02;
+  // The sensor 50 m from the origin (the scene moved with it), so the
+  // group's left-increment columns carry a lever arm that confidence() must
+  // centre away.
+  const Eigen::Affine3d pose = mslam::toAffine(50.0, -20.0, 3.0, 0.0, 0.0, 0.0);
+  const mslam::PlaneInformation lidar = planeInformation(
+      sampleCorridor(3000, 1, 4.0F), sampleCorridor(600, 2, 3.0F), pose);
+
+  // Sensor-centred row [e_x / sigma, 0]; in the left increment d = A^-1 d_c
+  // the row is J_c A with A = [[I, -[t]x], [0, I]].
+  Eigen::Matrix<double, 1, 6> centred_row = Eigen::Matrix<double, 1, 6>::Zero();
+  centred_row(0) = 1.0 / kSigma;
+  Matrix6d A = Matrix6d::Identity();
+  A.topRightCorner<3, 3>() = -skew(pose.translation());
+  const Eigen::Matrix<double, 1, 6> row = centred_row * A;
+  Eigen::VectorXd r(1);
+  r << 0.5; // half a sigma off
+  const mslam::GroupInformation wheel =
+      mslam::fromResiduals("wheel_odometry", r, row);
+
+  const std::array<mslam::GroupInformation, 1> lidar_only{
+      mslam::lidarGroup(lidar)};
+  const auto before = mslam::confidence(lidar_only, pose);
+  ASSERT_TRUE(before.valid);
+  EXPECT_TRUE(before.degenerate);
+  EXPECT_EQ(before.rank, 5);
+  EXPECT_TRUE(std::isinf(before.sigma_translation_max));
+
+  const std::array<mslam::GroupInformation, 2> groups{mslam::lidarGroup(lidar),
+                                                      wheel};
+  const auto c = mslam::confidence(groups, pose);
+  ASSERT_TRUE(c.valid);
+  EXPECT_FALSE(c.degenerate);
+  EXPECT_EQ(c.rank, 6);
+  EXPECT_EQ(c.dimension, 6);
+  const mslam::ConfidenceGroup *extra = c.group("wheel_odometry");
+  ASSERT_NE(extra, nullptr);
+  EXPECT_NEAR(extra->pose_share, 1.0, 1e-9);
+  EXPECT_NEAR(extra->share, extra->pose_share, 1e-12);
+  EXPECT_NEAR(c.lidar().pose_share, 5.0, 1e-9);
+  EXPECT_NEAR(extra->pose_share + c.lidar().pose_share, 6.0, 1e-9);
+  // No redundancy in one residual that determines one dimension.
+  EXPECT_NEAR(extra->redundancy, 0.0, 1e-9);
+  // Its own information: 1 / sigma^2 along the sensor's x, nothing else.
+  EXPECT_NEAR(extra->translation_information(2), 1.0 / (kSigma * kSigma), 1e-6);
+  EXPECT_NEAR(extra->translation_information(1), 0.0, 1e-6);
+  EXPECT_NEAR(extra->translation_information(0), 0.0, 1e-6);
+  EXPECT_NEAR(extra->translation_directions(0, 2), 1.0, 1e-9);
+  EXPECT_LT(extra->rotation_information.maxCoeff(), 1e-6);
+  // The x sigma is now finite: about sigma (the LiDAR adds nothing there).
+  EXPECT_TRUE(std::isfinite(c.sigma_translation_max));
+  // The LiDAR localizability is the LiDAR's alone, per point, unchanged.
+  EXPECT_TRUE(c.translation_information == before.translation_information);
+}
+
+TEST(ConfidenceGroups, FromResidualsIsTheInformationForm) {
+  std::mt19937 rng(3);
+  std::normal_distribution<double> gauss;
+  Eigen::VectorXd r(5);
+  Eigen::MatrixXd J(5, 24);
+  for (int i = 0; i < 5; ++i) {
+    r(i) = gauss(rng);
+    for (int j = 0; j < 24; ++j) {
+      J(i, j) = gauss(rng);
+    }
+  }
+  const mslam::GroupInformation g = mslam::fromResiduals("x", r, J);
+  EXPECT_EQ(g.name, "x");
+  EXPECT_EQ(g.residuals, 5U);
+  EXPECT_EQ(g.frame, mslam::GroupFrame::LeftIncrement);
+  EXPECT_LT(relativeError(g.information, J.transpose() * J), 1e-15);
+  EXPECT_NEAR(g.chi2, r.squaredNorm(), 1e-15);
+  EXPECT_THROW(mslam::fromResiduals("y", r, J.topRows(4)),
+               std::invalid_argument);
+
+  // The IMU groups are the factor's rows split 15 / 9.
+  mslam::ImuFactorLinearization imu;
+  imu.jacobian = Eigen::Matrix<double, 24, 24>::Random();
+  imu.residual = Eigen::Matrix<double, 24, 1>::Random();
+  const auto [preintegration, prior] = mslam::imuGroups(imu);
+  EXPECT_EQ(preintegration.name, "imu");
+  EXPECT_EQ(prior.name, "imu_prior");
+  EXPECT_EQ(preintegration.residuals, 15U);
+  EXPECT_EQ(prior.residuals, 9U);
+  EXPECT_LT(relativeError(preintegration.information + prior.information,
+                          imu.jacobian.transpose() * imu.jacobian),
+            1e-14);
+}
+
+TEST(ConfidenceGroups, GroupsOfAnotherSizeAreRefused) {
+  mslam::GroupInformation a{"a", Eigen::MatrixXd::Identity(24, 24), 1.0, 30};
+  mslam::GroupInformation b{"b", Eigen::MatrixXd::Identity(15, 15), 1.0, 30};
+  mslam::GroupInformation pose_only{"c", Eigen::MatrixXd::Identity(6, 6), 1.0,
+                                    30};
+  mslam::GroupInformation not_square{"d", Eigen::MatrixXd::Identity(6, 5), 1.0,
+                                     30};
+  EXPECT_THROW(mslam::confidence(std::array{a, b}, Eigen::Affine3d::Identity()),
+               std::invalid_argument);
+  EXPECT_THROW(
+      mslam::confidence(std::array{not_square}, Eigen::Affine3d::Identity()),
+      std::invalid_argument);
+  // A pose-only group is embedded.
+  const auto c =
+      mslam::confidence(std::array{a, pose_only}, Eigen::Affine3d::Identity());
+  EXPECT_EQ(c.dimension, 24);
+  EXPECT_TRUE(c.valid);
+  EXPECT_NEAR(c.group("c")->share, c.group("c")->pose_share, 1e-12);
+}
+
 // Slam::lastConfidence() on its three paths.
 TEST(SlamConfidence, IsFilledOnEveryPath) {
   constexpr double kGravity = 9.80665;
@@ -653,7 +973,7 @@ TEST(SlamConfidence, IsFilledOnEveryPath) {
     const auto &c = slam.lastConfidence();
     ASSERT_TRUE(c.valid);
     EXPECT_EQ(c.dimension, path.dimension);
-    EXPECT_EQ(c.lidar.residuals, slam.lastFit().matched);
+    EXPECT_EQ(c.lidar().residuals, slam.lastFit().matched);
   }
 }
 
@@ -669,16 +989,28 @@ TEST(ConfidenceMonitor, LogsWindowsAndTheLowLidarShareEdges) {
 
   mslam::RegistrationConfidence good;
   good.valid = true;
-  good.lidar = {1000, 0.1, 5.9, 994.1, 1.0};
-  good.preintegration = {15, 0.0, 15.0, 0.0, 0.0};
-  good.prior = {9, 0.0, 3.1, 5.9, 0.0};
+  const auto group = [](std::string name, std::size_t residuals, double share,
+                        double pose_share) {
+    mslam::ConfidenceGroup g;
+    g.name = std::move(name);
+    g.residuals = residuals;
+    g.share = share;
+    g.pose_share = pose_share;
+    g.redundancy = static_cast<double>(residuals) - share;
+    g.consistency = 1.0;
+    return g;
+  };
+  good.groups = {group("lidar", 1000, 5.9, 5.9), group("imu", 15, 15.0, 0.08),
+                 group("imu_prior", 9, 3.1, 0.02)};
   good.variance_factor = 1e-4;
   good.sigma_translation_max = 0.002;
   good.sigma_rotation_max = 0.0005;
   good.translation_information = Eigen::Vector3d(0.1, 0.2, 0.3);
   good.rotation_information = Eigen::Vector3d(0.5, 1.0, 2.0);
   mslam::RegistrationConfidence weak = good;
-  weak.lidar.share = 4.0;
+  weak.groups[0].share = 4.0;
+  weak.groups[0].pose_share = 4.0;
+  weak.groups[1].pose_share = 2.0;
   weak.translation_information(0) = 0.001;
 
   for (std::size_t scan = 1; scan <= 40; ++scan) {
@@ -713,4 +1045,14 @@ TEST(ConfidenceMonitor, LogsWindowsAndTheLowLidarShareEdges) {
   EXPECT_EQ(summary.loc_t_min_scan, 5U);
   EXPECT_NE(mslam::formatConfidenceSummary(summary).find("n=41 valid=40"),
             std::string::npos);
+  // The groups' pose-share medians, in order of appearance, appended.
+  ASSERT_EQ(summary.pose_share_median.size(), 3U);
+  EXPECT_EQ(summary.pose_share_median[0].name, "lidar");
+  EXPECT_NEAR(summary.pose_share_median[0].pose_share, 5.9, 1e-6);
+  EXPECT_NEAR(summary.pose_share_median[1].pose_share, 0.08, 1e-6);
+  const std::string line = mslam::formatConfidenceSummary(summary);
+  EXPECT_NE(line.find("| pose share median: lidar 5.900 imu 0.080 imu_prior "
+                      "0.020"),
+            std::string::npos)
+      << line;
 }

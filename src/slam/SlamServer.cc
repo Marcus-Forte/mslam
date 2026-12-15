@@ -256,10 +256,24 @@ void fill(sensors::ScanConfidence *out, const ScanConfidenceStatus &status) {
   out->set_sigma_rotation_rad(c.sigma_rotation_max);
   addValues(out->mutable_sigma_rotation_axis(), c.sigma_rotation_axis.data(),
             3);
-  out->set_lidar_share(c.lidar.share);
-  out->set_imu_share(c.imuShare());
-  out->set_lidar_consistency(c.lidar.consistency);
   out->set_sigma0_m(c.sigma0());
+  out->mutable_groups()->Reserve(static_cast<int>(c.groups.size()));
+  for (const ConfidenceGroup &g : c.groups) {
+    sensors::GroupConfidence *group = out->add_groups();
+    group->set_name(g.name);
+    group->set_residuals(g.residuals);
+    group->set_share(g.share);
+    group->set_pose_share(g.pose_share);
+    group->set_redundancy(g.redundancy);
+    group->set_consistency(g.consistency);
+    addValues(group->mutable_translation_information(),
+              g.translation_information.data(), 3);
+    addColumns(group->mutable_translation_directions(),
+               g.translation_directions);
+    addValues(group->mutable_rotation_information(),
+              g.rotation_information.data(), 3);
+    addColumns(group->mutable_rotation_directions(), g.rotation_directions);
+  }
   addValues(out->mutable_translation_information(),
             c.translation_information.data(), 3);
   addColumns(out->mutable_translation_directions(), c.translation_directions);

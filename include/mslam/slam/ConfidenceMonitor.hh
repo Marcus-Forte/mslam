@@ -16,7 +16,10 @@ namespace mslam {
 
 ConfidenceSample toConfidenceSample(std::size_t scan, std::int64_t stamp_ns,
                                     const RegistrationConfidence &confidence);
-ConfidenceSummary summarize(std::span<const ConfidenceSample> samples);
+/// @p group_names: the names of the group ids of ConfidenceSample::pose_shares
+/// (ConfidenceMonitor::groupNames()); without them no group medians.
+ConfidenceSummary summarize(std::span<const ConfidenceSample> samples,
+                            std::span<const std::string> group_names = {});
 /// One line, the same in mslam's log and bench_slam's `confidence:` line:
 /// `n=.. valid=.. degenerate=.. | sigma_t median/p90/max ../../.. mm | ...`.
 std::string formatConfidenceSummary(const ConfidenceSummary &summary);
@@ -60,11 +63,21 @@ public:
   }
 
   std::span<const ConfidenceSample> samples() const { return samples_; }
-  ConfidenceSummary summary() const { return summarize(samples_); }
+  ConfidenceSummary summary() const {
+    return summarize(samples_, group_names_);
+  }
+  /// The group names seen so far, in order of appearance (the ids of
+  /// ConfidenceSample::pose_shares); at most kMaxConfidenceGroups.
+  std::span<const std::string> groupNames() const { return group_names_; }
 
 private:
   std::shared_ptr<spdlog::logger> logger_;
   std::vector<ConfidenceSample> samples_;
+  /// Bounded by kMaxConfidenceGroups: one per sensor group, not per scan.
+  std::vector<std::string> group_names_;
+  /// The id of @p name, added if new; kMaxConfidenceGroups when the table is
+  /// full.
+  std::size_t groupId(const std::string &name);
   std::optional<ConfidenceWindow> last_window_;
   bool low_lidar_share_ = false;
 };

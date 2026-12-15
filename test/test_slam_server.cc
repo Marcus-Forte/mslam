@@ -837,10 +837,25 @@ TEST(SlamServerStatus, CarriesTheConfidenceOverTheWire) {
   mslam::RegistrationConfidence &c = scan.confidence;
   c.valid = true;
   c.dimension = 24;
-  c.lidar.share = 5.5;
-  c.preintegration.share = 15.0;
-  c.prior.share = 3.5;
-  c.lidar.consistency = 1.02;
+  const auto group = [](std::string name, std::size_t residuals, double share,
+                        double pose_share, double consistency) {
+    mslam::ConfidenceGroup g;
+    g.name = std::move(name);
+    g.residuals = residuals;
+    g.share = share;
+    g.pose_share = pose_share;
+    g.redundancy = static_cast<double>(residuals) - share;
+    g.consistency = consistency;
+    return g;
+  };
+  c.groups = {group("lidar", 1000, 5.5, 5.5, 1.02),
+              group("imu", 15, 15.0, 0.4, 0.9),
+              group("imu_prior", 9, 3.5, 0.1, 1.1),
+              group("wheel_odometry", 3, 2.0, 1.5, 0.7)};
+  c.groups[0].translation_information = Eigen::Vector3d(50.0, 100.0, 300.0);
+  c.groups[0].rotation_directions << 0.0, 1.0, 0.0, //
+      1.0, 0.0, 0.0,                                //
+      0.0, 0.0, 1.0;
   c.variance_factor = 1e-4; // sigma0 0.01 m
   c.sigma_translation_max = 0.0012;
   c.sigma_translation_axis = Eigen::Vector3d(1.0, 0.0, 0.0);
@@ -880,9 +895,23 @@ TEST(SlamServerStatus, CarriesTheConfidenceOverTheWire) {
   EXPECT_DOUBLE_EQ(wire.sigma_position_axis(0), 1.0);
   EXPECT_DOUBLE_EQ(wire.sigma_rotation_rad(), 4e-4);
   EXPECT_DOUBLE_EQ(wire.sigma_rotation_axis(2), 1.0);
-  EXPECT_DOUBLE_EQ(wire.lidar_share(), 5.5);
-  EXPECT_DOUBLE_EQ(wire.imu_share(), 18.5);
-  EXPECT_DOUBLE_EQ(wire.lidar_consistency(), 1.02);
+  ASSERT_EQ(wire.groups_size(), 4);
+  EXPECT_EQ(wire.groups(0).name(), "lidar");
+  EXPECT_EQ(wire.groups(0).residuals(), 1000U);
+  EXPECT_DOUBLE_EQ(wire.groups(0).share(), 5.5);
+  EXPECT_DOUBLE_EQ(wire.groups(0).pose_share(), 5.5);
+  EXPECT_DOUBLE_EQ(wire.groups(0).redundancy(), 994.5);
+  EXPECT_DOUBLE_EQ(wire.groups(0).consistency(), 1.02);
+  ASSERT_EQ(wire.groups(0).translation_information_size(), 3);
+  EXPECT_DOUBLE_EQ(wire.groups(0).translation_information(2), 300.0);
+  ASSERT_EQ(wire.groups(0).rotation_directions_size(), 9);
+  EXPECT_DOUBLE_EQ(wire.groups(0).rotation_directions(1), 1.0); // (0, 1, 0)
+  EXPECT_EQ(wire.groups(1).name(), "imu");
+  EXPECT_DOUBLE_EQ(wire.groups(1).pose_share(), 0.4);
+  EXPECT_EQ(wire.groups(2).name(), "imu_prior");
+  // A group name the server knows nothing about goes out as it is.
+  EXPECT_EQ(wire.groups(3).name(), "wheel_odometry");
+  EXPECT_DOUBLE_EQ(wire.groups(3).consistency(), 0.7);
   EXPECT_DOUBLE_EQ(wire.sigma0_m(), 0.01);
   ASSERT_EQ(wire.translation_information_size(), 3);
   EXPECT_DOUBLE_EQ(wire.translation_information(0), 0.05);

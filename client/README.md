@@ -152,10 +152,13 @@ follows. Everything shown is **scan-to-map and not calibrated**: relative to the
     localizability below 0.1 m² (the localization start's default gates, `TRANSLATION_LOCALIZABILITY_GATE` and
     `ROTATION_LOCALIZABILITY_GATE`); green otherwise. The row says why.
   - **Numbers** of the latest scan: the largest sigma of the sensor position (mm) with its axis in the sensor frame,
-    of the rotation (mrad), sigma0 (mm) and c_L.
-  - **Pose determined by**: a bar, LiDAR `lidar_share / 6` against IMU `(6 - lidar_share) / 6`. The split is exact:
-    the LiDAR's information touches only the pose, so its whole share lies in the pose's 6 dimensions, and the IMU
-    determines the rest of them. On a LiDAR-only scan the IMU part is 0.
+    of the rotation (mrad), sigma0 (mm), and the consistency of every residual group.
+  - **Pose determined by**: a bar with one segment per residual group of `ScanConfidence.groups`, `pose_share / 6`,
+    and a legend with names and percentages (`pose_segments()`). The pose shares of all groups sum to 6, so the
+    split is exact for any number of groups; a degenerate scan leaves a grey "not determined" segment. Known names
+    have fixed colours (`lidar` blue, `imu` purple, `imu_prior` pink); any other name (a new sensor, e.g.
+    `wheel_odometry`) takes the next colour of a fallback palette and is shown without a code change. On a
+    LiDAR-only scan the LiDAR fills the bar.
   - **Localizability**: the smallest translation and rotation information per point with the weakest direction,
     green or amber against the two gates.
   - **Last window** (20 registered scans): max sigma, min LiDAR share, scans below 5.
@@ -219,7 +222,7 @@ Resume and reset:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (standard library `unittest`, no server or browser needed; 150 on 2026-12-14), from this directory:
+Tests (standard library `unittest`, no server or browser needed; 153 on 2026-12-15), from this directory:
 
 ```bash
 uv run python -m unittest

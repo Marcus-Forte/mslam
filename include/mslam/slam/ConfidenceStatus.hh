@@ -3,11 +3,20 @@
 #include "mslam/slam/registration/RegistrationConfidence.hh"
 
 #include <Eigen/Dense>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace mslam {
+
+/// The most groups the run statistics follow (the first that appear; a
+/// registration has a handful). More are still published, logged per scan and
+/// shown, just not in the medians.
+inline constexpr std::size_t kMaxConfidenceGroups = 8;
 
 /// The per-scan figures of a RegistrationConfidence the monitor keeps, in the
 /// units it prints.
@@ -24,6 +33,14 @@ struct ConfidenceSample {
   double sigma0_mm = 0.0;
   double loc_t = 0.0; ///< smallest translation information / m_L
   double loc_r = 0.0; ///< smallest rotation information / m_L, m^2
+  /// The pose share of each group, by the monitor's group id (the index of its
+  /// name in ConfidenceMonitor::groupNames(); the first kMaxConfidenceGroups
+  /// names only), NaN for a group this scan did not have.
+  std::array<float, kMaxConfidenceGroups> pose_shares = [] {
+    std::array<float, kMaxConfidenceGroups> nan{};
+    nan.fill(std::numeric_limits<float>::quiet_NaN());
+    return nan;
+  }();
 };
 
 /// Run-wide or window statistics over ConfidenceSamples (the valid ones; the
@@ -49,6 +66,13 @@ struct ConfidenceSummary {
   std::size_t loc_r_min_scan = 0;
   /// Valid scans whose LiDAR share is below ConfidenceMonitor::kLowLidarShare.
   std::size_t low_lidar_share = 0;
+  /// The median pose share of each group over the valid scans that had it, in
+  /// the order the groups first appeared.
+  struct GroupMedian {
+    std::string name;
+    double pose_share = 0.0;
+  };
+  std::vector<GroupMedian> pose_share_median;
 };
 
 /// A completed window of ConfidenceMonitor::kWindowScans registered scans: the

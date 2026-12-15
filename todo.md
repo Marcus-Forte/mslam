@@ -325,6 +325,27 @@ below 5.
 - Open: the number is optimistic and uncalibrated until Step 3; in mapping
   it is relative to the map built so far, so it says nothing about drift.
 
+### Step 1b: named residual groups (done 2026-12-15)
+
+- [x] The confidence works on a list of named groups (`GroupInformation`:
+  name, J^T J, chi2, residual count; `confidence(groups, pose)`) instead of the
+  fixed L / I / P members; the registrations supply `lidar`, `imu` and
+  `imu_prior`. Per group also the **pose share** (the pose rows of
+  diag(H⁻¹ H_s), summing to 6 over the groups) and the group's **own
+  information** (translation and rotation eigenvalues with directions, sensor
+  axes, absolute). A new sensor supplies its group only (`docs/arch.md`,
+  "Adding a sensor"); the proto (`GroupConfidence`, the old
+  `lidar_share` / `imu_share` / `lidar_consistency` fields reserved), the log
+  and the viewer (one bar segment per group) take any name.
+- [x] Equivalence with the fixed-group math of 4cd226f (`test/LegacyConfidence.hh`,
+  `ConfidenceGroups.*MatchesTheFixedGroupImplementation`): about 1e-16 relative
+  near the origin; 250 m out 4e-11 on the IMU path (centring on the
+  information instead of the jacobian) and 8e-10 for a nearly singular
+  corridor. `bench_slam --trajectory` on `living_room_garden`: every
+  confidence column equal to 4cd226f's in every row at the printed precision;
+  poses bit-identical. The median pose shares there: lidar 5.532, imu 0.468,
+  imu_prior 0.000 (the prior moves the pose by almost nothing).
+
 ### Step 2: user-assigned confidence (opt-in; changes poses only when set)
 
 - [ ] A config block (names open):

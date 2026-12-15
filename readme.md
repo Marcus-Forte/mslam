@@ -1125,14 +1125,23 @@ build/gcc/mslam -c config/mslam.jsonc -t run.tum    # written when the run stops
 
 ## Static analysis (clang-tidy)
 
-The `gcc` preset runs clang-tidy on every mslam source while it compiles it
-(CMake option `MSLAM_CLANG_TIDY`, `cmake/clang_tidy.cmake`). The option is off
-by default and in the `pi5` preset, so the Docker image is built without it.
-clang-tidy is in the dev container; if it is missing, CMake warns and builds
-without it. The findings appear in the build output as warnings ending in
-`[check-name]`. They never fail the build, but a clang parse error in a file
-does. Only mslam's own sources and headers are checked: not `third_party/`,
-and not the protobuf code generated under `build/`.
+With the CMake option `MSLAM_CLANG_TIDY` on (`cmake/clang_tidy.cmake`), the
+build runs clang-tidy on every mslam source while it compiles it. The option is
+off by default, and the `gcc` preset sets it to `OFF`, so turn it on when you
+configure:
+
+```bash
+cmake --preset gcc -DMSLAM_CLANG_TIDY=ON
+cmake --build --preset build-gcc
+```
+
+Every `cmake --preset gcc` passes `OFF` again, so repeat the `-D` each time
+you configure; `cmake --build` on its own keeps the value. clang-tidy is in the
+dev container; if it is missing, CMake warns and builds without it. The
+findings appear in the build output as warnings ending in `[check-name]`. They
+never fail the build, but a clang parse error in a file does. Only mslam's own
+sources and headers are checked: not `third_party/`, and not the protobuf code
+generated under `build/`.
 
 The checks are in `.clang-tidy`. They cover bugs and performance only:
 `bugprone-*`, `concurrency-*`, `performance-*`, uninitialised members and
@@ -1143,18 +1152,18 @@ analyzer are off; the file says why. `test/.clang-tidy` also turns off
 `ASSERT_TRUE(x.has_value())`. clangd reads the same file, so the editor shows
 the same warnings.
 
-Ninja shows a file's warnings only when it recompiles that file. To list them
-all without rebuilding, or to check a single file:
+Without the option, or to see every warning (Ninja shows a file's warnings
+only when it recompiles that file), run clang-tidy over the compile database
+of a `gcc` build, for all sources or a single file:
 
 ```bash
 run-clang-tidy -p build/gcc -quiet '^/workspaces/mslam/(src|test)/'
 clang-tidy -p build/gcc src/slam/SlamPipeline.cc
 ```
 
-It doubles the time of a clean build: 362 s against 172 s without it, in the
-dev container on 11 threads. An incremental build only re-checks the files it
-recompiles. To build without it, configure with
-`cmake --preset gcc -DMSLAM_CLANG_TIDY=OFF`. To silence one finding, put
+With the option on, a clean build takes about twice as long: 362 s against
+172 s without it, in the dev container on 11 threads. An incremental build only
+re-checks the files it recompiles. To silence one finding, put
 `// NOLINT(<check-name>)` with a reason on its line.
 
 ## Inspecting generated SIMD instructions

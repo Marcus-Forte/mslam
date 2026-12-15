@@ -1,6 +1,7 @@
-# clang-tidy for mslam's own code. The build runs it on every mslam source while compiling it
-# (MSLAM_CLANG_TIDY, ON in the gcc preset; cmake/clang_tidy.cmake); its findings are warnings and
-# do not fail the build. clangd reads this file too, so the editor shows the same warnings.
+# clang-tidy for mslam's own code. With MSLAM_CLANG_TIDY on (cmake/clang_tidy.cmake; off by default
+# and in the gcc preset) the build runs it on every mslam source while compiling it; its findings
+# are warnings and do not fail the build. Without it, run run-clang-tidy over build/gcc (readme,
+# "Static analysis (clang-tidy)"). clangd reads this file too, so the editor shows the same warnings.
 #
 # The set is kept to checks that find bugs and performance problems, so that the build output stays
 # readable. With the style families on (modernize-*, readability-*, cppcoreguidelines-*, misc-*) the

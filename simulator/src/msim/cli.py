@@ -74,6 +74,8 @@ def format_arguments(a, parser) -> str:
 
 def _cmd_serve(a) -> int:
     from .app import SimOptions, Simulation
+    from .launcher import ensure_mjpython
+    ensure_mjpython(a.headless)
     print("msim serve " + " ".join(sys.argv[2:] if len(sys.argv) > 1 and sys.argv[1] == "serve" else []))
     print(format_arguments(a, a._parser), flush=True)
     opts = SimOptions(

@@ -24,12 +24,12 @@ Headless, scripted, deterministic (waits for both streams to have a client, then
 
 Real time (what mslam sees on a live sensor; slow clients lose the OLDEST samples, as the real server does): drop `--unpaced`.
 
-Viewer with keyboard flight. The MuJoCo passive viewer needs `mjpython` on macOS:
+Viewer with keyboard flight. The MuJoCo passive viewer needs `mjpython` on macOS; `msim serve` re-runs itself under it
+(and links `libpython3.13.dylib` into `.venv/lib/` if uv's standalone Python lacks it), so this is enough:
 
-    uv run mjpython -m msim serve --scene scenes/two_rooms.yaml
+    uv run msim serve --scene scenes/two_rooms.yaml
 
-If `mjpython` fails with `libpython3.13.dylib` not loaded (uv's standalone Python), link it once:
-`ln -s <uv python dir>/lib/libpython3.13.dylib .venv/lib/` (the path is in the error message).
+`--headless` never needs `mjpython`. (`src/msim/launcher.py`; `uv run mjpython -m msim serve ...` still works.)
 
 Keys (WASD is not used: MuJoCo's viewer binds every letter to a display toggle, e.g. W wireframe, S shadows, R reflections. S, W, R, L, K and G cannot be undone from Python, so the controls avoid them; the other display toggles are restored every frame):
 

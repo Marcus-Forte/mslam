@@ -222,7 +222,9 @@ Resume and reset:
   continues from there; the local map stays on screen while disconnected. A new server process or a reset changes the
   epoch, and the map is cleared when the stream announces it.
 - The **Reset** button calls the `Reset` RPC and clears the scan, correspondence and pose visuals. The map clears
-  when the stream announces the new epoch, so every connected viewer clears, not only the one that clicked.
+  when the stream announces the new epoch, so every connected viewer clears, not only the one that clicked. In
+  localization a Reset also leaves it: the map is dropped and the server is in mapping with an empty map (use Set pose
+  to keep the map).
 - A chunk of the same epoch that starts before the offset already applied is a protocol violation: it is logged once,
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.

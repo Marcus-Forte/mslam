@@ -143,7 +143,7 @@ struct ConfidenceGroup {
  * the weights of the cost (unit-weight LiDAR residuals, the IMU groups times
  * kImuWeight). It is a scan-to-map covariance: conditional on the map (taken as
  * exact) and on the previous pose (fixed in the IMU problem), and optimistic
- * because point residuals are correlated. Not calibrated (todo.md, Step 3).
+ * because point residuals are correlated. Not calibrated (backlog.md, Step 3).
  * Computing it changes nothing in the solve.
  *
  * Frames: pose_covariance is in the optimizer's tangent, [rho, omega] of the

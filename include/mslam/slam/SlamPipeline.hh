@@ -188,7 +188,7 @@ public:
     return localizer_ ? SlamMode::Localization : SlamMode::Mapping;
   }
   /// The stretches of the run in each mode, in order; the first is the start
-  /// mode. Cleared with a mapping reset().
+  /// mode. Cleared by reset().
   const std::vector<ModeSegment> &modeSegments() const {
     return mode_segments_;
   }
@@ -240,11 +240,14 @@ public:
   void processScan(const Scan &scan,
                    const std::vector<msensor::IMUData> &imu_samples);
 
-  /// Resets the pose, the IMU state and the maps (and the pose-graph back
-  /// end), and tells the output. In localization: the synchronizer, the
-  /// estimator (biases zeroed), the Localizer (back to Initializing with the
-  /// start hints) and the records; the map is not cleared and the output is
-  /// not told to reset, so its map epoch stays and no viewer reloads.
+  /// Starts the run over, in any mode: the pose, the IMU state, the map, the
+  /// pose-graph back end (a fresh one if the strategy is pose graph), the
+  /// background, the records and the confidence are cleared and the output is
+  /// told to reset, so every viewer's map and keyframe streams start a new
+  /// epoch. In localization this leaves it: the Localizer and the frozen map
+  /// are dropped, and the pipeline is in mapping (publishing the mode and a
+  /// status) with an empty map. No seed scans are run again. To keep the map
+  /// and look for the pose again, use setPose().
   void reset();
 
   /// End of a recording (pose-graph strategy; a no-op for odometry): seals the
@@ -348,6 +351,12 @@ private:
   /// Pose-graph strategy: takes the back end's latest result, keeps its
   /// T_map_odom and re-sends the map when an optimization made it stale.
   void applyBackendResult(bool force_resend = false);
+  /// Pose-graph strategy: a new back end, and the bookkeeping below at its
+  /// first result (no keyframe sent, no correction).
+  void startBackend();
+  void syncBackendBookkeeping();
+  /// GraphStatus{PoseGraph, graph_version of the applied result}.
+  void publishGraphStatus();
   void resendMap(const PoseGraphResult &result);
   /// Turns the pose-graph records into fixed map-frame rows (keyframe -1).
   void fixRecords(const PoseGraphResult *result);
@@ -386,7 +395,6 @@ private:
   // Each method is what the entry point of the same name dispatches to.
   void startLocalization(LocalizationStart &start);
   void processLocalizedScan(const Scan &scan);
-  void resetLocalization();
   /// The prediction of one IMU sample, as processImu() does it.
   void predictLocalized(const msensor::IMUData &imu);
   /// The preprocessing of processScan(), into filtered_scan_.

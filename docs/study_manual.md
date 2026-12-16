@@ -2,7 +2,7 @@
 
 An onboarding guide to the theory behind mslam and to where each part lives in
 the code. Written on 2026-12-11 from the code at commit `8ebe4e4` and from
-`AGENTS.md`, `docs/arch.md`, `readme.md` and `todo.md`. Figures are the
+`AGENTS.md`, `docs/arch.md`, `readme.md` and `backlog.md`. Figures are the
 2026-12-08 references unless marked otherwise. `AGENTS.md` is updated with
 every change and stays authoritative; this file is not, so check a figure there
 before relying on it.
@@ -68,7 +68,7 @@ third_party/msensor          in-house drivers, gRPC sensor services, .pbscan rec
 third_party/robin-map        hash map
 client/  viewer/  simulator/ Python viewer (viser), TS PLY viewer, MuJoCo simulator (msim)
 docs/arch.md                 architecture; readme.md: user docs; AGENTS.md: dense engineering notes
-todo.md                      reviewed plans (deskew, export, confidence); studies/preint.md: an IMU bug post-mortem
+backlog.md                      reviewed plans (deskew, export, confidence); studies/preint.md: an IMU bug post-mortem
 ```
 
 Runtime layering (strict; each layer only knows the one below):
@@ -155,7 +155,7 @@ the sensors' whitened squared residuals. Linearised at the solution, each
 sensor contributes an information matrix `H_s = J_sᵀ Σ_s⁻¹ J_s`, the
 information adds (`H = Σ H_s`), and the posterior covariance is about `H⁻¹`.
 How this could be turned into a per-sensor confidence output is planned in
-`todo.md`, "Per-sensor confidence and pose covariance".
+`backlog.md`, "Per-sensor confidence and pose covariance".
 
 `moptim` is the in-house solver. mslam uses these concepts from it:
 - `IManifold` (`plus`), `EuclideanManifold`, `ProductManifold`;
@@ -253,7 +253,7 @@ every thread count.
   correction (§12) on `living_room_garden` was 12.8 mm / 1.60 mrad.
 - Integration holds differ: `Predict` and the preintegrator hold each sample
   **backward** over its interval, while the deskew holds it **forward**. This
-  is an open point (`todo.md`, Deskew, limitation 3).
+  is an open point (`backlog.md`, Deskew, limitation 3).
 
 ## 7. IMU prediction (`Slam::Predict`)
 
@@ -449,7 +449,7 @@ Information from older scans reaches the current estimate only through:
 
 No covariance is carried from scan to scan, so the system has no uncertainty
 estimate to output. Requirement REQ-007.1 (covariance) is unmet; see
-`todo.md`, "Per-sensor confidence and pose covariance".
+`backlog.md`, "Per-sensor confidence and pose covariance".
 
 **Other paths in `Slam::Update`:**
 - **Mode B, `imu_fusion: dead_reckoning`:** the IMU only seeds a pose-only
@@ -590,7 +590,7 @@ as to a real sensor.
 - A tilted start is untested: the seed scans go into the map in the raw sensor
   frame, while roll and pitch come from a single accel sample.
 - No extrinsics, lever arm or LiDAR–IMU time offset.
-- No covariance or confidence output (REQ-007.1, REQ-007.2; plan in `todo.md`).
+- No covariance or confidence output (REQ-007.1, REQ-007.2; plan in `backlog.md`).
 - Mode B diverges on two recordings (not investigated).
 
 **Performance**

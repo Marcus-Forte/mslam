@@ -497,7 +497,7 @@ P_pose  = sigma0^2 [H^-1]_pose          the pose block of the inverse: the margi
   mapping it says how well this scan was placed against the map built so far,
   not how far the map has drifted; against a frozen map (localization,
   Tracking) it is the uncertainty of the pose in that map. It is **not
-  calibrated** (todo.md, Step 3) and optimistic: point residuals are
+  calibrated** (backlog.md, Step 3) and optimistic: point residuals are
   correlated (shared map normals, a map from the same sensor), so `H_L` is too
   large. On the IMU path the IMU groups have almost no redundancy per scan
   (`nu_I + nu_P = share_L <= 6`), so `c_I` and `c_P` of one scan are noise; `c_L`
@@ -855,9 +855,9 @@ so this is enforced in the types and not left as a convention.
 
 ### Dispatch and per-scan sequence
 
-`processSyncedScan` and `reset` start with `if (localizer_)` and call
-`processLocalizedScan` and `resetLocalization`; the mapping and pose-graph code below
-them is unchanged. `processImu` and `processScan` are low-level entry points that
+`processSyncedScan` starts with `if (localizer_)` and calls `processLocalizedScan`;
+the mapping and pose-graph code below it is unchanged. `reset()` does not dispatch:
+it is the same in every mode (below). `processImu` and `processScan` are low-level entry points that
 bypass the synchronizer and cannot say when the estimator may be predicted, so in
 localization they throw `std::logic_error`; scans come in through
 `processSyncedScan` (the live loop and `bench_slam` do).
@@ -880,11 +880,20 @@ Initializing, the estimate while Tracking or Lost, the frozen last good pose or 
 prior while waiting), and outside Tracking and Lost the pose is published once per
 scan from `Localizer::output()`.
 
-**Reset.** `reset()` clears the synchronizer, the estimator (pose, velocity and
-biases), the `Localizer` (back to Initializing with the start hints) and the
-records. The map is not cleared and the output is not told to `reset()`, so the
-server's map epoch does not change and a viewer does not reload; the output gets the
-new pose.
+**Reset.** A reset, in any mode, starts an empty mapping run (owner's decision of
+2026-12-16). In localization `reset()` takes the frozen map back
+(`Localizer::releaseMap()`, the same object as the registration map, as in a switch
+to mapping), drops the `Localizer` and the localization-only state (acceptance
+stamps, episode request id, tracking fit, the map's path and hash), then does what a
+mapping reset does: it clears the synchronizer, the estimator, the map (now
+writable), the records, the background and the mode segments (one Mapping segment),
+starts a fresh pose-graph back end if the strategy needs one (there is none after a
+localization start), and tells the output to `reset()`, so every viewer's map and
+keyframe streams get a new epoch and clear. The output also gets `updateMode(Mapping)`
+and a status. No seed scans are run again (`init_scan_count_` is already
+`kInitScans` after a localization start). Before this a localization reset kept the
+frozen map and the epoch, and a user whose pose could not recover was left with a
+map the viewer kept showing; `SetPose` is the way to keep the map.
 
 **Deadline (MSLAM-REQ-005).** The requirement is about the per-scan time in
 steady state. In Initializing the synchronous alignment of the window (about 30 ms
@@ -952,9 +961,9 @@ background clouds first, then the back end's. A switch never seeds again.
 
 Small odometry increments are merged into clouds of at most 65536 points when
 they become the background, in order, so the frozen map is built the same and
-the stream does not carry hundreds of one-scan keyframes. `reset()` in mapping
-clears everything (the background, the segments and the offset included); in
-localization it keeps the frozen map, as for a localization start.
+the stream does not carry hundreds of one-scan keyframes. `reset()` clears
+everything (the background, the segments and the offset included) in every mode; in
+localization it also leaves localization, see "Reset" above.
 
 ## Notes
 

@@ -1,4 +1,4 @@
-# TODO
+# Backlog
 
 - Map saving (dense and sparse). Dense, offline: `dense_cloud` (readme, "Dense
   point cloud from a trajectory").
@@ -9,6 +9,8 @@
 - [ ] LiDAR–IMU extrinsics of the Mid360: model the transform between the IMU
   and the LiDAR, and give the system a way to hold and carry it. See
   "LiDAR–IMU extrinsics (Mid360)" below; not started.
+- [ ] Parameter server: services to get and set parameters, with an option to
+  store them persistently. Not started.
 
 ## Open issues (not fixed)
 

@@ -1,10 +1,10 @@
 # Localization-only mode: plan, history and measurements
 
-Moved here from `todo.md` on 2026-12-14, when the feature was finished
+Moved here from `todo.md` (now `backlog.md`) on 2026-12-14, when the feature was finished
 (Marcus-Forte/mslam#4). This is the record: the reviewed plan, each step's
 result and every measurement. The user guide is the readme "Localization",
 the design `docs/arch.md` ("Localization", "Switching modes"), the requirement
-MSLAM-REQ-010 in `requirements.md`. Open follow-ups are in `todo.md`, "Open
+MSLAM-REQ-010 in `requirements.md`. Open follow-ups are in `backlog.md`, "Open
 issues".
 
 Run mslam against an existing, trusted map without adding to it: the map is
@@ -21,7 +21,7 @@ a mapping start publish its status (`23a7297`). The branch is open as
 Marcus-Forte/mslam#4. User guide: readme "Localization"; design:
 `docs/arch.md`; requirement MSLAM-REQ-010. "Acceptance" below says how each
 criterion was met. What is still open is in "Limits and open questions"
-below and in `todo.md`, "Open issues".
+below and in `backlog.md`, "Open issues".
 
 **Status (2026-12-08, history).** Plan, reviewed. Nothing implemented or
 measured. The owner had not decided the design yet; "recommended" marks the
@@ -2030,6 +2030,29 @@ Each step is one engineer task with its tests, reviewed before the next.
       stale, rewritten to the code. (3) `GetMap`'s client-side failure is given as
       about 300,000 points in the readme and about 250k in AGENTS.md (4 MiB over
       13 to 17 bytes a point); the readme's figure is kept, not re-measured.
+
+### Reset leaves localization (2026-12-16)
+
+- Decision (owner): a `Reset`, in any mode, clears the map, the pose graph, the
+  background, the records and the estimator, and puts the pipeline in mapping.
+  The output is always reset, so every viewer's map and keyframe streams see a
+  new epoch and clear.
+- Why: the old localization reset kept the frozen map and did not touch the
+  output (no epoch bump). A user whose localization could not recover (a Lost
+  pose usually cannot, Step 4e) could only restart the Localizer on the same map,
+  and the viewer kept rendering a map the server no longer treated as a run to
+  restart. `SetPose` already covers "keep the map and look for the pose again".
+- Change: `SlamPipeline::reset()` takes the frozen map back (`releaseMap()`, the
+  identity check of `switchToMapping()`), drops the `Localizer` and its state
+  (including the map path and hash, so the TUM header does not name a map that is
+  gone), then runs the mapping reset. A pose-graph back end is created if there
+  was none (a localization start makes none); the three copies of the back end's
+  bookkeeping became `startBackend()`, `syncBackendBookkeeping()` and
+  `publishGraphStatus()`. `resetLocalization()` is gone. The mode and a status are
+  published only when the reset came from localization; a mapping reset publishes
+  nothing extra. Seed scans are not run again (owner decision of 2026-11-20).
+- Tests: `SlamPipelineReset.*` (from Tracking, from each state, and the pose-graph
+  start), `AResetAfterSwitchesBehavesPerMode`, the status and confidence cases.
 
 ## Acceptance
 

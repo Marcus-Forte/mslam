@@ -508,9 +508,10 @@ pose from outside: `SetPose`.
 
 **WaitingForPose.** Nothing is registered or predicted, scans are ignored, and the
 last good pose stays published. Only `SetPose` (a new hint, the window restarts)
-or `Reset` (the start hints, the estimator's biases zeroed) leave it. A `Reset`
-keeps the map and the map epoch (no viewer reloads) and, as for the other modes,
-leaves the loop stopped until `Start`.
+or `Reset` leave it. A `Reset` leaves localization: it drops the map, starts an
+empty mapping run and bumps the map epoch, so every viewer reloads. To keep the
+map and look for the pose again, use `SetPose`, or restart mslam with the map. As
+for the other modes, it leaves the loop stopped until `Start`.
 
 ### Switching at runtime
 

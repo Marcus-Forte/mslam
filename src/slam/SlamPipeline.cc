@@ -71,11 +71,8 @@ SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
   mode_segments_.push_back({SlamMode::Mapping, std::nullopt});
   output_.updateMode(SlamMode::Mapping);
   if (config_.strategy == SlamStrategy::PoseGraph) {
-    backend_ = std::make_unique<PoseGraphBackend>(config_.pose_graph, logger_);
-    applied_result_ = backend_->latestResult();
-    GraphStatus status;
-    status.strategy = SlamStrategy::PoseGraph;
-    output_.updateGraphStatus(status);
+    startBackend();
+    publishGraphStatus();
   }
   // Both starts publish the status at once: a viewer that asks before any
   // request would otherwise find none and hide the mode and pose controls.
@@ -500,9 +497,48 @@ void SlamPipeline::finish() {
   timings_.backend += since(start);
 }
 
+void SlamPipeline::startBackend() {
+  backend_ = std::make_unique<PoseGraphBackend>(config_.pose_graph, logger_);
+  syncBackendBookkeeping();
+}
+
+void SlamPipeline::syncBackendBookkeeping() {
+  applied_result_ = backend_->latestResult();
+  T_map_odom_ = Eigen::Affine3d::Identity();
+  corrected_ = false;
+  published_map_version_ = applied_result_->map_version;
+  resent_keyframes_ = 0;
+  resent_sealed_ = 0;
+  keyframes_sent_ = 0;
+  keyframe_poses_map_version_ = applied_result_->map_version;
+}
+
+void SlamPipeline::publishGraphStatus() {
+  GraphStatus status;
+  status.strategy = SlamStrategy::PoseGraph;
+  status.graph_version = applied_result_->graph_version;
+  output_.updateGraphStatus(status);
+}
+
 void SlamPipeline::reset() {
-  if (localizer_) {
-    return resetLocalization();
+  const bool was_localizing = localizer_ != nullptr;
+  if (was_localizing) {
+    // The frozen VoxelHashMap is the one the estimator registers against: it is
+    // unfrozen and cleared below, and the empty map is the mapping run's map.
+    const std::shared_ptr<VoxelHashMap> released = localizer_->releaseMap();
+    if (static_cast<const IMap *>(released.get()) != map_.get()) {
+      throw std::logic_error(
+          "SlamPipeline::reset: the registration map is not the frozen map");
+    }
+    localizer_.reset();
+    last_scan_tracked_ = false;
+    accepted_scan_.reset();
+    confirmed_scan_.reset();
+    episode_request_id_ = 0;
+    tracking_fit_ = {};
+    // The map is gone: the TUM header must not name it.
+    localization_map_path_.clear();
+    localization_map_hash_.clear();
   }
   sync_.clear();
   previous_scan_used_imu_ = false;
@@ -510,22 +546,16 @@ void SlamPipeline::reset() {
   map_->clear();
   if (backend_) {
     backend_->reset();
-    applied_result_ = backend_->latestResult();
-    T_map_odom_ = Eigen::Affine3d::Identity();
-    corrected_ = false;
-    published_map_version_ = applied_result_->map_version;
-    resent_keyframes_ = 0;
-    resent_sealed_ = 0;
-    keyframes_sent_ = 0;
-    keyframe_poses_map_version_ = applied_result_->map_version;
-    GraphStatus status;
-    status.strategy = SlamStrategy::PoseGraph;
-    status.graph_version = applied_result_->graph_version;
-    output_.updateGraphStatus(status);
+    syncBackendBookkeeping();
+    publishGraphStatus();
+  } else if (config_.strategy == SlamStrategy::PoseGraph) {
+    // Came from a localization start: no back end was ever made.
+    startBackend();
+    publishGraphStatus();
   }
   records_.clear();
-  // The map is gone, the background with it, and the run starts over in the
-  // mode it is in (mapping).
+  // The map is gone, the background with it, and the run starts over in
+  // mapping (from localization too; no seed scans, see init_scan_count_).
   background_.clear();
   segment_increments_.clear();
   segment_points_ = 0;
@@ -533,8 +563,13 @@ void SlamPipeline::reset() {
   mode_segments_.assign(1, ModeSegment{SlamMode::Mapping, std::nullopt});
   clearConfidence();
   output_.reset();
+  if (was_localizing) {
+    output_.updateMode(SlamMode::Mapping);
+    publishStatus();
+  }
   publishPose();
-  logger_->info("SLAM reset: pose, map and scan records cleared");
+  logger_->info("SLAM reset{}: pose, map and scan records cleared",
+                was_localizing ? " (back to mapping, the map is dropped)" : "");
 }
 
 // --- Localization ---------------------------------------------------------
@@ -668,26 +703,6 @@ void SlamPipeline::processLocalizedScan(const Scan &scan) {
   }
   publishLocalizedScan();
   publishStatus();
-}
-
-void SlamPipeline::resetLocalization() {
-  sync_.clear();
-  previous_scan_used_imu_ = false;
-  slam_.ResetPose();
-  localizer_->reset();
-  records_.clear();
-  last_scan_tracked_ = false;
-  accepted_scan_.reset();
-  confirmed_scan_.reset();
-  episode_request_id_ = 0; // the start hints again
-  tracking_fit_ = {};
-  clearConfidence();
-  // The map stays and the output is not reset: its map epoch is unchanged, so
-  // no viewer reloads the map.
-  publishPose();
-  publishStatus();
-  logger_->info("SLAM reset (localization): estimator, synchronizer, records "
-                "and Localizer cleared; the map is kept");
 }
 
 // --- Runtime mode switch ---------------------------------------------------
@@ -1024,13 +1039,7 @@ ModeChange SlamPipeline::switchToMapping() {
     // background goes out as fixed keyframes at the identity (its clouds are
     // in the map frame): the viewers show it and the back end's keyframes
     // follow with their ids offset.
-    backend_ = std::make_unique<PoseGraphBackend>(config_.pose_graph, logger_);
-    applied_result_ = backend_->latestResult();
-    published_map_version_ = applied_result_->map_version;
-    resent_keyframes_ = 0;
-    resent_sealed_ = 0;
-    keyframes_sent_ = 0;
-    keyframe_poses_map_version_ = applied_result_->map_version;
+    startBackend();
     output_.resetKeyframes();
     keyframe_offset_ = background_.size();
     for (std::size_t i = 0; i < background_.size(); ++i) {
@@ -1041,10 +1050,7 @@ ModeChange SlamPipeline::switchToMapping() {
                                                Eigen::Affine3d::Identity());
       output_.updateKeyframePoses(applied_result_->graph_version, table);
     }
-    GraphStatus status;
-    status.strategy = SlamStrategy::PoseGraph;
-    status.graph_version = applied_result_->graph_version;
-    output_.updateGraphStatus(status);
+    publishGraphStatus();
   }
 
   mode_segments_.push_back({SlamMode::Mapping, std::nullopt});

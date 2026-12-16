@@ -11,6 +11,11 @@
   "LiDAR–IMU extrinsics (Mid360)" below; not started.
 - [ ] Parameter server: services to get and set parameters, with an option to
   store them persistently. Not started.
+- [ ] Model robot odometry (wheel odometry) as part of the optimization, as a
+  new residual group beside `lidar` / `imu` (see "Adding a sensor" in
+  `docs/arch.md` "Confidence"). Not started.
+- [ ] Model GNSS as part of the optimization, as a new residual group, and
+  decide how it enters the pose graph. Not started.
 
 ## Open issues (not fixed)
 

@@ -208,6 +208,16 @@ TEST(ShippedConfigs, LoadThroughJsonConfig) {
   // The owner edits config/mslam.jsonc for live runs (the strategy included),
   // so only require that it loads, whichever strategy it selects.
   EXPECT_NO_THROW(load_file(root / "config/mslam.jsonc"));
+  // The deployment config sets the Mid-360's nominal IMU extrinsic.
+  const auto deployment = load_file(root / "deployment/config/mslam.jsonc");
+  ASSERT_TRUE(deployment.imu_extrinsic.has_value());
+  EXPECT_EQ(deployment.imu_extrinsic->translation,
+            (std::array<double, 3>{0.011, 0.02329, -0.04412}));
+  EXPECT_EQ(deployment.imu_extrinsic->rotation,
+            (std::array<double, 3>{0.0, 0.0, 0.0}));
+  // The integration configs keep the IMU frame = LiDAR frame, so the
+  // references in AGENTS.md and the absent-key path stay covered.
+  EXPECT_FALSE(load_file(root / "test/integration/mslam.jsonc").imu_extrinsic);
   EXPECT_EQ(load_file(root / "test/integration/mslam.jsonc").strategy,
             mslam::SlamStrategy::Odometry);
   // No deskew_translation key: the translation deskew is the default.

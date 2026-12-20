@@ -84,7 +84,10 @@ header.
 The values above are the Mid-360's nominal ones (Livox user manual: the IMU at
 (11.0, 23.29, -44.12) mm in the point-cloud frame, axes parallel; FAST-LIO's
 `mid360.yaml` uses the same offset). The sensor does not send them and Livox
-publishes no per-unit calibration. No shipped config sets the block.
+publishes no per-unit calibration. `config/mslam.jsonc` and
+`deployment/config/mslam.jsonc` set them; the integration and simulator configs
+under `test/integration/` do not (the simulator has no lever arm, and the
+integration configs keep the references in AGENTS.md).
 
 Measured effect (2026-12-20, x86-64 Ubuntu 26.04 container, GCC 15,
 `bench_slam` with `test/integration/mslam.jsonc` plus the block above; "off" is

@@ -505,7 +505,10 @@ as in "Per-sensor confidence".
   `SlamPipelineImuExtrinsic.ConvertsEverySampleAsImuToLidarDoes` (also fails if
   the pipeline's reset does not reset the converter), config, print, TUM header
   and `DenseCloudParameters` cases.
-- Not in any shipped config: the measured gain is small (below).
+- Set in `config/mslam.jsonc` and `deployment/config/mslam.jsonc` (the live
+  Mid-360 configs). Not in the `test/integration/` configs: the simulator ones
+  would add a lever arm the simulator does not have, and the Mid-360 ones keep
+  the references in AGENTS.md (the measured gain is small, below).
 
 ### Where mslam is today [code]
 

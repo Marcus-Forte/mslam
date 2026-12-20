@@ -377,6 +377,8 @@ DenseCloudParameters
 DenseCloudParameters::fromConfig(const SlamConfiguration &config) {
   DenseCloudParameters parameters;
   parameters.with_imu = config.with_imu;
+  parameters.imu_extrinsic = config.imu_extrinsic;
+  parameters.imu_acceleration_scale = config.imu_acceleration_scale;
   parameters.points_per_second = config.preprocessor.points_per_second;
   parameters.deskew = config.preprocessor.deskew;
   parameters.deskew_translation = config.preprocessor.deskew_translation;
@@ -521,6 +523,8 @@ DenseCloudBuilder::DenseCloudBuilder(const DenseCloudParameters &parameters,
                                      DenseCloudSink sink,
                                      std::shared_ptr<spdlog::logger> logger)
     : parameters_(parameters), trajectory_(trajectory), sink_(std::move(sink)),
+      imu_to_lidar_(makeImuToLidar(parameters.imu_extrinsic,
+                                   parameters.imu_acceleration_scale)),
       sync_(parameters.with_imu, parameters.points_per_second,
             std::move(logger)),
       processor_(parameters), row_matched_(trajectory.size(), 0) {
@@ -540,7 +544,7 @@ DenseCloudBuilder::DenseCloudBuilder(const DenseCloudParameters &parameters,
 }
 
 void DenseCloudBuilder::pushImu(const msensor::IMUData &imu) {
-  sync_.push(imu);
+  sync_.push(imu_to_lidar_ ? imu_to_lidar_->convert(imu) : imu);
   drain(false);
 }
 

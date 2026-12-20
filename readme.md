@@ -48,6 +48,62 @@ the resolved value, so one binary and one config give an A/B:
 `--deskew-translation off` runs the old path. The two modes are described in
 `docs/arch.md`, "Deskew".
 
+### IMU extrinsic (`imu_extrinsic`)
+
+Optional top-level block: the pose of the IMU in the LiDAR (sensor) frame.
+Absent, the IMU frame is taken to be the LiDAR frame and the samples are not
+touched (the behaviour before the key existed). Set, every IMU sample is
+converted on arrival to what an IMU at the LiDAR origin, with the LiDAR's axes,
+would have measured (`ImuToLidar`, in `SlamPipeline::pushImu` and
+`dense_cloud`). The estimator, the deskew, the published poses and the TUM rows
+stay in the LiDAR frame.
+
+```jsonc
+"imu_extrinsic": {
+  "translation": [0.011, 0.02329, -0.04412], // m: the IMU's origin in the LiDAR frame
+  "rotation": [0, 0, 0]                      // rad: roll, pitch, yaw of the IMU's axes
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `translation` | `[0, 0, 0]` | the IMU's origin in the LiDAR frame, metres; each component at most 10 m (a value in millimetres is refused) |
+| `rotation` | `[0, 0, 0]` | the IMU's axes in the LiDAR frame, `R = Rx(roll) * Ry(pitch) * Rz(yaw)` (mslam's Euler convention): a vector `v` in IMU axes is `R v` in LiDAR axes |
+
+Anything but three finite numbers, or another key, is refused at startup.
+With `r` the translation, a sample becomes `omega_L = R omega_I` and
+`f_L = R f_I - (omega_dot x r + omega_L x (omega_L x r))` (specific force,
+divided by `imu_acceleration_scale` to stay in the sensor's units). `omega_dot`
+is the backward difference of consecutive converted gyro samples; the first
+sample, the first after a reset and one more than 50 ms after the previous have
+none. The gyro is the same everywhere on a rigid body, so the lever arm changes
+only the accelerometer, and the deskew (which reads only the gyro) only sees the
+rotation. A run with the block writes `# imu extrinsic = ...` into its TUM
+header.
+
+The values above are the Mid-360's nominal ones (Livox user manual: the IMU at
+(11.0, 23.29, -44.12) mm in the point-cloud frame, axes parallel; FAST-LIO's
+`mid360.yaml` uses the same offset). The sensor does not send them and Livox
+publishes no per-unit calibration. No shipped config sets the block.
+
+Measured effect (2026-12-20, x86-64 Ubuntu 26.04 container, GCC 15,
+`bench_slam` with `test/integration/mslam.jsonc` plus the block above; "off" is
+the same binary without the block, so the last digits are this toolchain's and
+not the references in AGENTS.md; "wrong sign" is the translation negated):
+
+| Recording | First-round correction, mm: off / on / wrong sign | Final mean RMS, mm: off / on | Final pose moves |
+| --- | --- | --- | --- |
+| `living_room_garden` | 4.442 / 4.414 (-0.6 %) / 4.536 | 13.194 / 13.208 | 0.85 mm (0.0445 m from the origin in both) |
+| `full-house` | 5.622 / 5.529 (-1.7 %) / 5.670 | 10.278 / 10.239 | 0.17 mm |
+| `full-house-fast` | 9.383 / 9.343 (-0.4 %) / 9.580 | 12.398 / 12.346 | 0.29 mm |
+
+The right sign beats the wrong one on all three, but the effect is about 1 %:
+the lever arm puts 0.2 to 0.5 mm (median) into the IMU factor's position
+increment of a scan, against a modelled standard deviation of about 18 mm once
+`kImuWeight` (0.003) is applied. It does not let the weight go up either (with
+a temporary override, 0.01, 0.03 and 0.1 failed the same with and without it).
+Details in `backlog.md`, "LiDAR–IMU extrinsics (Mid360)".
+
 ### Threads (oneTBB)
 
 `slam.num_threads` (optional, default 1) sets how many threads run the

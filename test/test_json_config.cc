@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -288,6 +289,81 @@ TEST_F(JsonConfigTest, MapSearchRadiusRejectsAnInvalidValue) {
   EXPECT_THROW(load("", R"(, "search_radius": 1.5)"), std::runtime_error);
   EXPECT_THROW(load("", R"(, "search_radius": 2.0)"), std::runtime_error);
   EXPECT_THROW(load("", R"(, "search_radius": "2")"), std::runtime_error);
+}
+
+// --- imu_extrinsic ---
+
+TEST_F(JsonConfigTest, ImuExtrinsicIsAbsentByDefault) {
+  EXPECT_FALSE(load("").imu_extrinsic.has_value());
+}
+
+TEST_F(JsonConfigTest, ImuExtrinsicParsesTranslationAndRotation) {
+  const auto config = load("", "",
+                           R"(, "imu_extrinsic": {
+        "translation": [0.011, 0.02329, -0.04412],
+        "rotation": [0.1, -0.2, 3.0] })");
+  ASSERT_TRUE(config.imu_extrinsic.has_value());
+  EXPECT_EQ(config.imu_extrinsic->translation,
+            (std::array<double, 3>{0.011, 0.02329, -0.04412}));
+  EXPECT_EQ(config.imu_extrinsic->rotation,
+            (std::array<double, 3>{0.1, -0.2, 3.0}));
+}
+
+TEST_F(JsonConfigTest, ImuExtrinsicKeysDefaultToZero) {
+  const auto translation_only =
+      load("", "", R"(, "imu_extrinsic": { "translation": [1, 2, 3] })");
+  ASSERT_TRUE(translation_only.imu_extrinsic.has_value());
+  EXPECT_EQ(translation_only.imu_extrinsic->translation,
+            (std::array<double, 3>{1.0, 2.0, 3.0}));
+  EXPECT_EQ(translation_only.imu_extrinsic->rotation,
+            (std::array<double, 3>{0.0, 0.0, 0.0}));
+  const auto rotation_only =
+      load("", "", R"(, "imu_extrinsic": { "rotation": [0, 0, 1.5] })");
+  ASSERT_TRUE(rotation_only.imu_extrinsic.has_value());
+  EXPECT_EQ(rotation_only.imu_extrinsic->translation,
+            (std::array<double, 3>{0.0, 0.0, 0.0}));
+}
+
+TEST_F(JsonConfigTest, ImuExtrinsicRejectsBadValuesAndNamesTheKey) {
+  const auto message = [this](const std::string &block) {
+    try {
+      load("", "", ", \"imu_extrinsic\": " + block);
+    } catch (const std::runtime_error &e) {
+      return std::string(e.what());
+    }
+    return std::string("(accepted)");
+  };
+  EXPECT_NE(message("[0, 0, 0]").find("imu_extrinsic"), std::string::npos);
+  EXPECT_NE(message(R"({ "translation": [0, 0] })").find("translation"),
+            std::string::npos);
+  EXPECT_NE(message(R"({ "translation": [0, 0, "1"] })").find("translation"),
+            std::string::npos);
+  EXPECT_NE(message(R"({ "rotation": [0, 0, 0, 0] })").find("rotation"),
+            std::string::npos);
+  EXPECT_NE(message(R"({ "rotation": 0.5 })").find("rotation"),
+            std::string::npos);
+  // Millimetres instead of metres.
+  EXPECT_NE(
+      message(R"({ "translation": [11.0, 23.29, -44.12] })").find("metres"),
+      std::string::npos);
+  EXPECT_NE(message(R"({ "translation": [0, 0, 0], "lever_arm": [0, 0, 0] })")
+                .find("imu_extrinsic.lever_arm"),
+            std::string::npos);
+}
+
+TEST(SlamConfigurationPrint, ShowsTheImuExtrinsic) {
+  mslam::SlamConfiguration config;
+  std::ostringstream without;
+  without << config;
+  EXPECT_NE(without.str().find("IMU Extrinsic: none"), std::string::npos);
+  config.imu_extrinsic = mslam::ImuExtrinsic{{0.011, 0.02329, -0.04412}, {}};
+  std::ostringstream with;
+  with << config;
+  EXPECT_NE(
+      with.str().find("IMU Extrinsic: translation [0.011 0.02329 -0.04412] m, "
+                      "rotation [0 0 0] rad"),
+      std::string::npos)
+      << with.str();
 }
 
 // --- preprocessor.deskew_translation ---

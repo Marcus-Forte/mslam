@@ -91,6 +91,57 @@ void readCount(const char *section, const Json::Value &block, const char *key,
   value = node.asUInt();
 }
 
+// Largest accepted |component| of imu_extrinsic.translation (m): far above any
+// sensor head, and it catches a translation written in millimetres.
+constexpr double kMaxExtrinsicTranslation = 10.0;
+
+// `key` of the imu_extrinsic block: absent leaves `value` untouched, otherwise
+// an array of three finite numbers, each within `limit` in magnitude.
+void readExtrinsicTriple(const Json::Value &block, const char *key,
+                         std::array<double, 3> &value, double limit,
+                         const char *expected) {
+  const auto &node = block[key];
+  if (node.isNull()) {
+    return;
+  }
+  bool valid = node.isArray() && node.size() == 3;
+  for (Json::ArrayIndex i = 0; valid && i < 3; ++i) {
+    valid = node[i].isNumeric() && std::isfinite(node[i].asDouble()) &&
+            std::abs(node[i].asDouble()) <= limit;
+  }
+  if (!valid) {
+    throw std::runtime_error(std::string("Invalid imu_extrinsic ") + key +
+                             " setting: expected " + expected);
+  }
+  for (Json::ArrayIndex i = 0; i < 3; ++i) {
+    value[i] = node[i].asDouble();
+  }
+}
+
+std::optional<ImuExtrinsic> parseImuExtrinsic(const Json::Value &block) {
+  if (block.isNull()) {
+    return std::nullopt;
+  }
+  if (!block.isObject()) {
+    throw std::runtime_error(
+        "Invalid imu_extrinsic setting: expected an object with translation "
+        "and rotation");
+  }
+  rejectUnknownKeys(block, "imu_extrinsic", {"translation", "rotation"},
+                    "config");
+  ImuExtrinsic extrinsic;
+  readExtrinsicTriple(block, "translation", extrinsic.translation,
+                      kMaxExtrinsicTranslation,
+                      "an array of 3 finite numbers [x, y, z], the IMU's "
+                      "position in the LiDAR frame in metres (each at most "
+                      "10 m)");
+  readExtrinsicTriple(block, "rotation", extrinsic.rotation,
+                      std::numeric_limits<double>::max(),
+                      "an array of 3 finite numbers [roll, pitch, yaw] in "
+                      "radians (R = Rx * Ry * Rz)");
+  return extrinsic;
+}
+
 PoseGraphParameters parsePoseGraph(const Json::Value &block) {
   PoseGraphParameters pg;
   if (block.isNull()) {
@@ -506,6 +557,7 @@ void JsonConfig::load() {
       config_.imu_acceleration_scale <= 0.0) {
     throw std::runtime_error("Invalid imu_acceleration_scale setting");
   }
+  config_.imu_extrinsic = parseImuExtrinsic(root["imu_extrinsic"]);
 
   if (root["log_level"].empty()) {
     throw std::runtime_error("Empty log_level setting");

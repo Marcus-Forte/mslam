@@ -41,6 +41,10 @@ struct TumExportInfo {
   bool deskew = false;
   bool deskew_translation = false; ///< preprocessor.deskew_translation
   bool with_imu = false;
+  /// The config's `imu_extrinsic`. Written as an `# imu extrinsic =` line only
+  /// when set (and the IMU is on), so a run without one has the header it
+  /// always had.
+  std::optional<ImuExtrinsic> imu_extrinsic;
   std::size_t seed_rows = 0;
   std::size_t keyframes = 0;  ///< pose graph only
   std::size_t loop_edges = 0; ///< pose graph only

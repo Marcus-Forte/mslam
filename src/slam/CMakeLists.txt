@@ -15,6 +15,7 @@ Deskew.cc
 ScanSequenceRegistration.cc
 ImuPreintegration.cc
 ImuMath.cc
+ImuExtrinsic.cc
 SensorInput.cc
 ImuScanSync.cc
 ../utils/Timing.cc

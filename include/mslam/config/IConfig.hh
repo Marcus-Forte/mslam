@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <optional>
 #include <ostream>
 #include <spdlog/logger.h>
@@ -396,6 +397,28 @@ struct MapParameters {
 };
 
 /**
+ * @brief Pose of the IMU in the LiDAR (sensor) frame: a vector v in IMU axes is
+ * R v in LiDAR axes, with R = Rx(roll) * Ry(pitch) * Rz(yaw) (mslam's Euler
+ * convention), and the IMU's origin is at `translation` in the LiDAR frame.
+ * Config key `imu_extrinsic` (optional; absent means the IMU frame is the LiDAR
+ * frame, as before). The Livox Mid-360 user manual gives translation
+ * (0.011, 0.02329, -0.04412) m and no rotation.
+ */
+struct ImuExtrinsic {
+  std::array<double, 3> translation{0.0, 0.0, 0.0}; // m
+  std::array<double, 3> rotation{0.0, 0.0, 0.0};    // roll, pitch, yaw (rad)
+
+  friend std::ostream &operator<<(std::ostream &os,
+                                  const ImuExtrinsic &extrinsic) {
+    const auto &t = extrinsic.translation;
+    const auto &r = extrinsic.rotation;
+    return os << "translation [" << t[0] << " " << t[1] << " " << t[2]
+              << "] m, rotation [" << r[0] << " " << r[1] << " " << r[2]
+              << "] rad";
+  }
+};
+
+/**
  * @brief SLAM Configuraton.
  *
  */
@@ -403,6 +426,10 @@ struct SlamConfiguration {
   bool with_imu = false;
   bool with_lidar = true;
   double imu_acceleration_scale = 1.0;
+  // Absent: the IMU frame is the LiDAR frame. Set: every IMU sample is
+  // converted to the LiDAR frame on arrival (ImuToLidar,
+  // SlamPipeline::pushImu).
+  std::optional<ImuExtrinsic> imu_extrinsic;
   spdlog::level::level_enum log_level = spdlog::level::info;
   MapType map_type = MapType::Voxel;
   std::string remote_scanner = "local";
@@ -418,8 +445,13 @@ struct SlamConfiguration {
   friend std::ostream &operator<<(std::ostream &os, SlamConfiguration config) {
     os << "IMU: " << config.with_imu << "\n"
        << "LIDAR: " << config.with_lidar << "\n"
-       << "IMU Acceleration Scale: " << config.imu_acceleration_scale << "\n"
-       << "Log Level: " << toString(config.log_level) << "\n"
+       << "IMU Acceleration Scale: " << config.imu_acceleration_scale << "\n";
+    if (config.imu_extrinsic) {
+      os << "IMU Extrinsic: " << *config.imu_extrinsic << "\n";
+    } else {
+      os << "IMU Extrinsic: none (IMU frame = LiDAR frame)\n";
+    }
+    os << "Log Level: " << toString(config.log_level) << "\n"
        << "Scanner: " << config.remote_scanner << "\n"
        << "# MAP Parameters #" << "\n"
        << "Map Type: " << "VoxelHash" << "\n"

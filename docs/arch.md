@@ -385,8 +385,9 @@ without them is an error, and the default of a hand-built `PreProcessor`
     velocity was not valid, velocity clamps, points selected and deskewed,
     scans without an IMU sample (both modes; the first one is logged at warning,
     the rest only counted).
-  - The lever arm between the LiDAR and the IMU is ignored (identity
-    extrinsics), as in the rotation-only mode.
+  - The lever arm between the LiDAR and the IMU is ignored unless the config
+    has `imu_extrinsic` ("Frames" below); then the samples are already in the
+    LiDAR frame and the velocity is the LiDAR origin's.
 - The mode is in the header of the TUM trajectory (`# deskew = translation` or
   `rotation-only` or `off`).
 
@@ -767,9 +768,18 @@ ignored while localizing; there is no back end, no keyframe stream and no
 ### Frames
 
 Three frames occur.
-- **Sensor (body) frame**: the LiDAR's. The IMU frame is the same (no extrinsic, no
-  lever arm), and every pose the program publishes or writes is the sensor's pose
-  in one of the two frames below.
+- **Sensor (body) frame**: the LiDAR's. Every pose the program publishes or writes
+  is the sensor's pose in one of the two frames below. Without `imu_extrinsic`
+  the IMU frame is taken to be the same (no rotation, no lever arm). With it,
+  `ImuToLidar` converts each IMU sample to the LiDAR frame where it enters
+  (`SlamPipeline::pushImu`, `DenseCloudBuilder::pushImu`): `omega_L = R omega_I`,
+  `f_L = R f_I - (omega_dot x r + omega_L x (omega_L x r))`, `omega_dot` the
+  backward difference of the converted gyro (the interval `Slam::Predict`
+  integrates the sample over). Everything after that point (prediction,
+  preintegration factor, gravity alignment, deskew, Localizer stillness, biases)
+  is in the LiDAR frame and unchanged; the state velocity is the LiDAR origin's,
+  which is what the translation deskew needs. Absent, the samples are not
+  touched, so results are bit-identical to the code before the key.
 - **Odom frame**: the frame of the estimator while mapping. `Slam::ResetPose()` puts
   it at the identity, the first IMU sample's gravity alignment sets roll and pitch
   (z up), and the seed scans go into the map in the raw sensor frame at the

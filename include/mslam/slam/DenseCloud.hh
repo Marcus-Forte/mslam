@@ -4,6 +4,7 @@
 #include "mslam/config/IConfig.hh"
 #include "mslam/map/Voxel.hh"
 #include "mslam/slam/Deskew.hh"
+#include "mslam/slam/ImuExtrinsic.hh"
 #include "mslam/slam/ImuScanSync.hh"
 
 #include "msensor/interface/IImu.hh"
@@ -162,10 +163,16 @@ struct DenseCloudParameters {
   float voxel_size = 0.0F;
   /// Use every n-th scan that has a pose, starting with the first.
   unsigned int every = 1;
+  /// The config's `imu_extrinsic`: set, every IMU sample is converted to the
+  /// LiDAR frame as SlamPipeline::pushImu() does (ImuToLidar; the deskew only
+  /// reads the gyro, so only the rotation changes the cloud).
+  std::optional<ImuExtrinsic> imu_extrinsic;
+  /// `imu_acceleration_scale`, for ImuToLidar's units.
+  double imu_acceleration_scale = 1.0;
 
-  /// With_imu, deskew, deskew_translation, points_per_second,
-  /// min_distance_to_center and min_intensity of @p config; the rest at its
-  /// default.
+  /// With_imu, imu_extrinsic, imu_acceleration_scale, deskew,
+  /// deskew_translation, points_per_second, min_distance_to_center and
+  /// min_intensity of @p config; the rest at its default.
   static DenseCloudParameters fromConfig(const SlamConfiguration &config);
 
   /// The deskew mode these parameters build the cloud in, as the `# deskew = `
@@ -324,6 +331,7 @@ private:
   DenseCloudParameters parameters_;
   const Trajectory &trajectory_;
   DenseCloudSink sink_;
+  std::optional<ImuToLidar> imu_to_lidar_;
   ImuScanSynchronizer sync_;
   ImuScanSynchronizer::Window window_;
   DenseScanProcessor processor_;

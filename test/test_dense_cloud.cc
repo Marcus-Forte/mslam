@@ -367,6 +367,16 @@ TEST(DenseCloudParametersTest, TakeWhatThePipelineUsesFromTheConfig) {
   config.preprocessor.deskew_translation = true;
   EXPECT_TRUE(
       mslam::DenseCloudParameters::fromConfig(config).deskew_translation);
+  EXPECT_FALSE(parameters.imu_extrinsic.has_value());
+  config.imu_acceleration_scale = 9.80665;
+  config.imu_extrinsic = mslam::ImuExtrinsic{{0.1, 0.2, 0.3}, {0.0, 0.0, 1.0}};
+  const auto with_extrinsic = mslam::DenseCloudParameters::fromConfig(config);
+  ASSERT_TRUE(with_extrinsic.imu_extrinsic.has_value());
+  EXPECT_EQ(with_extrinsic.imu_extrinsic->translation,
+            config.imu_extrinsic->translation);
+  EXPECT_EQ(with_extrinsic.imu_extrinsic->rotation,
+            config.imu_extrinsic->rotation);
+  EXPECT_EQ(with_extrinsic.imu_acceleration_scale, 9.80665);
 }
 
 // --- global voxel thinning --------------------------------------------------

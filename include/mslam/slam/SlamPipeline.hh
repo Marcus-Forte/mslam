@@ -4,6 +4,7 @@
 #include "mslam/map/IMap.hh"
 #include "mslam/map/LocalizationMap.hh"
 #include "mslam/slam/ConfidenceMonitor.hh"
+#include "mslam/slam/ImuExtrinsic.hh"
 #include "mslam/slam/ImuScanSync.hh"
 #include "mslam/slam/Preprocessor.hh"
 #include "mslam/slam/ScanTrajectory.hh"
@@ -208,7 +209,9 @@ public:
   std::size_t backgroundKeyframes() const { return keyframe_offset_; }
 
   /// Queues an IMU sample for the scan whose window it falls in. Ignored when
-  /// the IMU is disabled.
+  /// the IMU is disabled. With `imu_extrinsic` in the config the sample is
+  /// first converted to the LiDAR frame (ImuToLidar); without it, it is queued
+  /// as it is.
   void pushImu(const msensor::IMUData &imu);
 
   /// True if the IMU stream has reached the end of @p scan, i.e. the scan's
@@ -409,6 +412,8 @@ private:
   ISlamOutput &output_;
   std::shared_ptr<IMap> map_;
   Preprocessor preprocessor_;
+  /// Set exactly when the config has an `imu_extrinsic`.
+  std::optional<ImuToLidar> imu_to_lidar_;
   ImuScanSynchronizer sync_;
   ImuScanSynchronizer::Window window_;
   Scan filtered_scan_;

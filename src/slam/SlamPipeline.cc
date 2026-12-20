@@ -5,6 +5,7 @@
 #include "mslam/slam/Transform.hh"
 
 #include <iterator>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -52,6 +53,8 @@ SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
                            std::optional<LocalizationStart> localization)
     : slam_(slam), config_(config), logger_(std::move(logger)), output_(output),
       map_(slam.map()), preprocessor_(config.preprocessor, logger_),
+      imu_to_lidar_(
+          makeImuToLidar(config.imu_extrinsic, config.imu_acceleration_scale)),
       sync_(config.with_imu, config.preprocessor.points_per_second, logger_) {
   // Refused before anything is published, so no binary silently maps when it
   // was asked to localize (or the other way round).
@@ -62,6 +65,13 @@ SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
   if (config_.mode != SlamMode::Localization && localization) {
     throw std::invalid_argument(
         "a LocalizationStart needs slam.mode localization");
+  }
+  if (imu_to_lidar_ && config_.with_imu) {
+    std::ostringstream extrinsic;
+    extrinsic << *config_.imu_extrinsic;
+    logger_->info("IMU extrinsic (IMU in the LiDAR frame): {}; IMU samples are "
+                  "converted to the LiDAR frame",
+                  extrinsic.str());
   }
   confidence_monitor_.logIntroduction();
   if (localization) {
@@ -164,7 +174,13 @@ void SlamPipeline::publishPose() {
   output_.updatePose(outputPose());
 }
 
-void SlamPipeline::pushImu(const msensor::IMUData &imu) { sync_.push(imu); }
+void SlamPipeline::pushImu(const msensor::IMUData &imu) {
+  if (imu_to_lidar_) {
+    sync_.push(imu_to_lidar_->convert(imu));
+    return;
+  }
+  sync_.push(imu);
+}
 
 void SlamPipeline::processSyncedScan(const Scan &scan) {
   if (localizer_) {
@@ -541,6 +557,9 @@ void SlamPipeline::reset() {
     localization_map_hash_.clear();
   }
   sync_.clear();
+  if (imu_to_lidar_) {
+    imu_to_lidar_->reset();
+  }
   previous_scan_used_imu_ = false;
   slam_.ResetPose();
   map_->clear();

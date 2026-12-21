@@ -1,6 +1,7 @@
 #include "mslam/slam/DenseCloud.hh"
 #include "mslam/slam/DenseCloudExport.hh"
 #include "mslam/slam/Deskew.hh"
+#include "mslam/slam/ImuExtrinsic.hh"
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/Transform.hh"
 
@@ -706,6 +707,57 @@ TEST(DenseCloudBuilder, AScanWaitsForTheImuAndIsDeskewedWithItsWindow) {
 
   const auto expected = mslam::deskew(scan, imu, 0.5);
   expectSameCloud(clouds[0], expected->points);
+}
+
+TEST(DenseCloudBuilder, AnImuExtrinsicRotatesTheGyroBeforeTheDeskew) {
+  // Roll 90 degrees: a z gyro reads as -y in the LiDAR frame, so the deskew
+  // must turn the points about y, not about z.
+  mslam::DenseCloudParameters parameters = noFilters();
+  parameters.with_imu = true;
+  parameters.deskew = true;
+  parameters.points_per_second = 2;
+  parameters.imu_acceleration_scale = 1.0;
+  parameters.imu_extrinsic =
+      mslam::ImuExtrinsic{{0.0, 0.0, 0.0}, {M_PI / 2.0, 0.0, 0.0}};
+  const auto trajectory = makeTrajectory({{0, 0.0}});
+  const auto scan =
+      makeScan(0, {makePoint(1, 0, 0), makePoint(1, 0, 0), makePoint(1, 0, 0)});
+  std::vector<msensor::IMUData> imu;
+  for (std::uint64_t t = 0; t <= 1'500'000'000ULL; t += 250'000'000ULL) {
+    imu.push_back(makeImu(t, 0, 0, 1.0F));
+  }
+
+  std::vector<PointCloud> clouds;
+  mslam::DenseCloudBuilder builder(
+      parameters, trajectory,
+      [&](const PointCloud &cloud) { clouds.push_back(cloud); }, nullptr);
+  builder.pushScan(scan);
+  for (const auto &sample : imu) {
+    builder.pushImu(sample);
+  }
+  ASSERT_EQ(clouds.size(), 1U);
+
+  mslam::ImuToLidar converter(*parameters.imu_extrinsic, 1.0);
+  std::vector<msensor::IMUData> rotated;
+  for (const auto &sample : imu) {
+    rotated.push_back(converter.convert(sample));
+  }
+  const auto expected = mslam::deskew(scan, rotated, 0.5);
+  expectSameCloud(clouds[0], expected->points);
+
+  // Not vacuous: the unrotated gyro gives a different cloud.
+  const auto unrotated = mslam::deskew(scan, imu, 0.5);
+  ASSERT_EQ(clouds[0].size(), unrotated->points.size());
+  double largest_difference = 0.0;
+  for (std::size_t i = 0; i < clouds[0].size(); ++i) {
+    const auto &a = clouds[0][i];
+    const auto &b = unrotated->points[i];
+    largest_difference =
+        std::max(largest_difference, std::sqrt(std::pow(double(a.x) - b.x, 2) +
+                                               std::pow(double(a.y) - b.y, 2) +
+                                               std::pow(double(a.z) - b.z, 2)));
+  }
+  EXPECT_GT(largest_difference, 1e-2);
 }
 
 TEST(DenseCloudBuilder, FinishProcessesTheScansTheImuNeverCovered) {

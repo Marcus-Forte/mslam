@@ -210,6 +210,11 @@ TEST(ImuToLidar, AGapOrAStampThatDoesNotAdvanceHasNoTangentialTerm) {
       sample(kStartNs + 2 * mslam::ImuToLidar::kMaxDifferenceGapNs + 1,
              {0.0, 0.0, 0.2}, kUp));
   EXPECT_NEAR(repeated.ay, 0.0, 1e-6);
+  // An older stamp: not either.
+  const auto older = converter.convert(
+      sample(kStartNs + 2 * mslam::ImuToLidar::kMaxDifferenceGapNs,
+             {0.0, 0.0, 0.3}, kUp));
+  EXPECT_NEAR(older.ay, 0.0, 1e-6);
 }
 
 TEST(ImuToLidar, RejectsABadScaleOrANonFiniteExtrinsic) {

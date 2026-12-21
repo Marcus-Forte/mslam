@@ -79,7 +79,7 @@ sample, the first after a reset and one more than 50 ms after the previous have
 none. The gyro is the same everywhere on a rigid body, so the lever arm changes
 only the accelerometer, and the deskew (which reads only the gyro) only sees the
 rotation. A run with the block writes `# imu extrinsic = ...` into its TUM
-header.
+header, but only when the IMU is on as well.
 
 The values above are the Mid-360's nominal ones (Livox user manual: the IMU at
 (11.0, 23.29, -44.12) mm in the point-cloud frame, axes parallel; FAST-LIO's

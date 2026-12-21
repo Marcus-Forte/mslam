@@ -773,9 +773,9 @@ Three frames occur.
   the IMU frame is taken to be the same (no rotation, no lever arm). With it,
   `ImuToLidar` converts each IMU sample to the LiDAR frame where it enters
   (`SlamPipeline::pushImu`, `DenseCloudBuilder::pushImu`): `omega_L = R omega_I`,
-  `f_L = R f_I - (omega_dot x r + omega_L x (omega_L x r))`, `omega_dot` the
-  backward difference of the converted gyro (the interval `Slam::Predict`
-  integrates the sample over). Everything after that point (prediction,
+  `f_L = R f_I - (omega_dot x r + omega_L x (omega_L x r)) / imu_acceleration_scale`,
+  `omega_dot` the backward difference of the converted gyro (the interval
+  `Slam::Predict` integrates the sample over). Everything after that point (prediction,
   preintegration factor, gravity alignment, deskew, Localizer stillness, biases)
   is in the LiDAR frame and unchanged; the state velocity is the LiDAR origin's,
   which is what the translation deskew needs. Absent, the samples are not

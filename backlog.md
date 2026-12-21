@@ -8,7 +8,9 @@
   "Per-sensor confidence and pose covariance" below, not started.
 - [ ] LiDAR–IMU extrinsics of the Mid360: model the transform between the IMU
   and the LiDAR, and give the system a way to hold and carry it. See
-  "LiDAR–IMU extrinsics (Mid360)" below; not started.
+  "LiDAR–IMU extrinsics (Mid360)" below; the model and the config key are done
+  (2026-12-20, about 1 % on the first-round correction), carrying it with the
+  recordings is not.
 - [ ] Parameter server: services to get and set parameters, with an option to
   store them persistently. Not started.
 - [ ] Model robot odometry (wheel odometry) as part of the optimization, as a
@@ -475,9 +477,38 @@ below 5.
 
 ## LiDAR–IMU extrinsics (Mid360) (noted 2026-12-14)
 
-**Status: not started.** Model the transform `T_lidar_imu` between the Mid360's
-IMU and its LiDAR frame, and capture it in the system: config, recordings,
-outputs and simulator. Tags as in "Per-sensor confidence".
+**Status (2026-12-20): model, config key, TUM header line done; recordings,
+precedence, `dense_cloud` warning, simulator and time offset not started.**
+Model the transform `T_lidar_imu` between the Mid360's IMU and its LiDAR frame,
+and capture it in the system: config, recordings, outputs and simulator. Tags
+as in "Per-sensor confidence".
+
+### Done (2026-12-20) [code]
+
+- Optional top-level config key `imu_extrinsic` (`translation` m, `rotation`
+  roll/pitch/yaw rad, `R = Rx*Ry*Rz`; the IMU's pose in the LiDAR frame;
+  `ImuExtrinsic` in `IConfig.hh`, parsed in `JsonConfig.cc`, unknown keys and
+  bad values refused, a translation component above 10 m refused as a likely
+  millimetre value). Readme "IMU extrinsic".
+- `ImuToLidar` (`include/mslam/slam/ImuExtrinsic.hh`): converts each sample at
+  ingestion (`SlamPipeline::pushImu`, `DenseCloudBuilder::pushImu`; reset with
+  the pipeline). The state stays in the LiDAR frame (the first option under
+  "Model" below), so nothing downstream changed.
+- `# imu extrinsic = ...` line in the TUM header when set.
+- Absent key: samples untouched; `bench_slam` poses and `--tum` files
+  byte-identical to the binary before the change (`mslam.jsonc` and
+  `mslam_pose_graph.jsonc` on `living_room_garden`). A zero block gives the same
+  poses as no block.
+- Tests: `test_imu_extrinsic` (9: zero extrinsic, rotation, centripetal,
+  tangential, a rigid motion with rotation and offset to 1e-3 m/s^2, reset,
+  gaps, bad input, the factory),
+  `SlamPipelineImuExtrinsic.ConvertsEverySampleAsImuToLidarDoes` (also fails if
+  the pipeline's reset does not reset the converter), config, print, TUM header
+  and `DenseCloudParameters` cases.
+- Set in `config/mslam.jsonc` and `deployment/config/mslam.jsonc` (the live
+  Mid-360 configs). Not in the `test/integration/` configs: the simulator ones
+  would add a lever arm the simulator does not have, and the Mid-360 ones keep
+  the references in AGENTS.md (the measured gain is small, below).
 
 ### Where mslam is today [code]
 
@@ -506,8 +537,14 @@ outputs and simulator. Tags as in "Per-sensor confidence".
     Every output, map and TUM file stays in the frame it is in today.
   - Or estimate in the IMU frame, as FAST-LIO does, and move the points.
 - With a lever arm `r` (the IMU's position in the LiDAR frame), the specific
-  force at the LiDAR origin is the measured one plus `ω̇ × r + ω × (ω × r)`.
+  force at the LiDAR origin is the measured one MINUS `ω̇ × r + ω × (ω × r)`
+  (`p_I = p_L + R r`, so `a_I = a_L + R (ω̇ × r + ω × (ω × r))`; this line said
+  "plus" until 2026-12-20, and the wrong-sign control below confirms minus).
   - `ω̇` has to come from differentiating the gyro, which is noisy.
+    `ImuToLidar` uses the backward difference, which is the derivative over the
+    interval `Slam::Predict` holds the sample for; over a preintegration window
+    the term telescopes to the change of `ω × r`, so the noise does not
+    accumulate. Measured at rest it adds 0.02 to 0.03 m/s² RMS per sample.
   - The rotation part only rotates the gyro and the accel.
 - Deskew:
   - the rotation part conjugates the gyro increment by `R_lidar_imu`;
@@ -541,18 +578,60 @@ outputs and simulator. Tags as in "Per-sensor confidence".
 ### Values and calibration
 
 - Livox gives the IMU's position in the point-cloud frame in the Mid-360 user
-  manual: a few centimetres, rotation identity [from memory, not checked;
-  read the manual before using it].
+  manual: (11.0, 23.29, -44.12) mm, rotation identity [from memory; the same
+  offset, negated as the LiDAR's position in the IMU frame, is in FAST-LIO's
+  `config/mid360.yaml` (`extrinsic_T: [-0.011, -0.02329, 0.04412]`, checked
+  2026-12-19); the manual itself not read]. The sensor stream does not carry
+  it and there is no per-unit calibration.
 - Size of the effect at `|r|` = 5 cm [computed]: the centripetal term is
   0.05 m/s² at 1 rad/s and 0.2 m/s² at 2 rad/s. That is large against the
   2 mm/s² accel bias the estimator finds on `living_room_garden`.
 - Optional: estimate or check it from a recording, by an offline calibration
   or by refining it online. Validate it in the simulator first.
 
-### Measure
+### Measured (2026-12-19 / 2026-12-20) [measured]
 
-- First-round correction and the loop gate on `living_room_garden`, and
-  `full-house` (which returns to its origin).
-- Simulator against truth with a non-identity extrinsic, modelled and
-  unmodelled.
-- Whether `kImuWeight` can be raised once the lever arm is modelled.
+Host: x86-64 Ubuntu 26.04 container, GCC 15.2, oneTBB, `--threads 1` (the
+dev image is arm64 only). Without the key this build gives `living_room_garden`
+first round 4.442 mm and the pose within 0.1 mm of the aarch64 reference, so
+compare only within the table.
+
+- **Size, from the raw gyro** (r = the Mid-360 offset, 5.1 cm): lever-arm
+  acceleration median / p99 0.22 / 1.68 m/s² on `living_room_garden`,
+  0.23 / 1.31 on `full-house`, 0.56 / 2.05 on `full-house-fast`, almost all of
+  it the tangential `ω̇ × r` (hand-held angular accelerations of 5 to 11 rad/s²
+  median); the centripetal term is 1 to 15 % of it. Error it puts into the
+  factor's position increment over one 48 ms scan, at the true LiDAR states:
+  median / p99 0.19 / 1.42, 0.21 / 1.14 and 0.53 / 1.96 mm. The factor's
+  modelled standard deviation of that increment is 0.05 mm (accelerometer
+  noise 0.01 m/s²/√Hz), about 18 mm after `kImuWeight` 0.003.
+- **`bench_slam`, `test/integration/mslam.jsonc` plus the key** (off / on /
+  translation negated): first-round correction `living_room_garden`
+  4.442 / 4.414 / 4.536 mm, `full-house` 5.622 / 5.529 / 5.670,
+  `full-house-fast` 9.383 / 9.343 / 9.580; final mean RMS 13.194 / 13.208,
+  10.278 / 10.239, 12.398 / 12.346 mm; the final pose moves 0.85, 0.17 and
+  0.29 mm, `living_room_garden` stays 0.0445 m from the origin and
+  `full-house` 0.013 m. Centripetal term only (temporary build): no better
+  than off.
+- **`kImuWeight` sweep** (temporary environment override, not merged):
+  0.01, 0.03 and 0.1 behave the same with and without the lever arm.
+  0.01: `living_room_garden` 0.90 / 0.89 m from the origin (gate 0.1 m),
+  `full-house` 0.014 m in both, `full-house-fast` 0.35 / 0.65 m; 0.03 and
+  0.1 diverge by 100 to 270 m on all three. So the lever arm is not what holds
+  the weight down; the larger IMU model errors are elsewhere (real
+  accelerometer noise well above the modelled 0.01 m/s²/√Hz, sample timing,
+  bias drift).
+- Conclusion: correct and cheap, but about 1 % on hand-held Mid-360 data.
+  It grows with `|r|`, with `ω̇` and with the factor's weight: a larger mount
+  offset, a vehicle with fast yaw changes, or a stronger IMU factor once the
+  other errors are modelled.
+
+### Still open
+
+- Carry the extrinsic with recordings and the sensor protocol, the precedence
+  rule, the `dense_cloud` mismatch warning (see "Capture it in the system").
+- msim with a non-identity extrinsic: a ground truth for the modelled and
+  unmodelled cases (the only checks so far are synthetic unit tests and the
+  real recordings above, which have no ground truth).
+- LiDAR–IMU time offset.
+- Online estimation or an offline calibration check of `r`.

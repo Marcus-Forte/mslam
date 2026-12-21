@@ -3,6 +3,14 @@
     "lidar" : true,
     "camera": false,
     "imu_acceleration_scale": 9.80665,
+    // Pose of the IMU in the LiDAR (point-cloud) frame (optional; absent = the
+    // IMU frame is the LiDAR frame). Mid-360 nominal values from the Livox user
+    // manual: IMU at (11.0, 23.29, -44.12) mm, axes parallel. IMU samples are
+    // converted to the LiDAR frame on arrival (readme, "IMU extrinsic").
+    "imu_extrinsic": {
+        "translation": [0.011, 0.02329, -0.04412], // m
+        "rotation": [0.0, 0.0, 0.0]                // roll, pitch, yaw (rad), R = Rx*Ry*Rz
+    },
     "log_level": "info", // trace || debug || info || warning || error
     "map_type": "voxel",
     "remote_scanner": "host.docker.internal:50051", // "local" for on-board Mid360, or host:port of a sensor/replay server

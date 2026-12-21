@@ -115,6 +115,7 @@ TumExportInfo describeTumExport(const SlamConfiguration &config,
   info.deskew = config.preprocessor.deskew;
   info.deskew_translation = config.preprocessor.deskew_translation;
   info.with_imu = config.with_imu;
+  info.imu_extrinsic = config.imu_extrinsic;
   for (const ScanRecord &record : pipeline.scanRecords()) {
     info.seed_rows += record.seed ? 1 : 0;
   }
@@ -196,6 +197,15 @@ std::vector<std::string> tumHeaderLines(const TumExportInfo &info) {
                        "scan");
   } else {
     lines.emplace_back("# deskew = off: each pose is an average over the scan");
+  }
+  if (info.imu_extrinsic && info.with_imu) {
+    const auto &t = info.imu_extrinsic->translation;
+    const auto &r = info.imu_extrinsic->rotation;
+    lines.push_back(fmt::format(
+        "# imu extrinsic = translation {} {} {} m, rotation {} {} {} rad (the "
+        "IMU in the LiDAR frame, R = Rx*Ry*Rz; IMU samples converted to the "
+        "LiDAR frame)",
+        t[0], t[1], t[2], r[0], r[1], r[2]));
   }
   lines.push_back(fmt::format("# seed rows = {} (identity, not registered, not "
                               "deskewed)",

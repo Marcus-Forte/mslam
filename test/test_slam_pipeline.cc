@@ -1035,6 +1035,67 @@ TEST(SlamPipeline, EachScanIntegratesExactlyTheImuTimeOfItsWindow) {
   EXPECT_EQ(f.pipeline.syncStats().splits, static_cast<std::size_t>(kScans));
 }
 
+// A stream whose gyro changes from sample to sample, so ImuToLidar's
+// tangential term is not zero.
+msensor::IMUData wobblingImu(std::uint64_t timestamp_ns, int k) {
+  msensor::IMUData imu = stationaryImu(timestamp_ns);
+  imu.ax = static_cast<float>(0.3 * std::sin(0.7 * k));
+  imu.gx = static_cast<float>(0.05 * std::sin(0.3 * k));
+  imu.gz = static_cast<float>(0.2 * std::cos(0.5 * k));
+  return imu;
+}
+
+// With imu_extrinsic the pipeline converts each pushed sample exactly as an
+// ImuToLidar of the same extrinsic does, and a reset forgets the previous
+// sample (the first one after it has no tangential term). Without the key,
+// the samples are not converted.
+TEST(SlamPipelineImuExtrinsic, ConvertsEverySampleAsImuToLidarDoes) {
+  mslam::ImuExtrinsic extrinsic;
+  extrinsic.translation = {0.05, -0.02, 0.1};
+  extrinsic.rotation = {0.1, -0.05, 0.3};
+  mslam::SlamConfiguration with_extrinsic = imuConfig();
+  with_extrinsic.imu_extrinsic = extrinsic;
+  Fixture converted_inside(with_extrinsic);
+  Fixture converted_outside(imuConfig());
+  Fixture raw(imuConfig());
+  mslam::ImuToLidar converter(extrinsic, imuConfig().imu_acceleration_scale);
+
+  int k = 0;
+  std::uint64_t next_imu = kScanBaseNs - 50'000'000ULL + 2'000'000ULL;
+  const auto run = [&](int first, int last) {
+    for (int i = first; i < last; ++i) {
+      const auto scan = timedRoomScan(i);
+      const std::uint64_t t_end = scan.header.timestamp + kScanPeriodNs;
+      while (next_imu <= t_end + 3 * kImuPeriodNs) {
+        const msensor::IMUData sample = wobblingImu(next_imu, k++);
+        converted_inside.pipeline.pushImu(sample);
+        converted_outside.pipeline.pushImu(converter.convert(sample));
+        raw.pipeline.pushImu(sample);
+        next_imu += kImuPeriodNs;
+      }
+      ASSERT_TRUE(converted_inside.pipeline.imuCovers(scan)) << i;
+      ASSERT_TRUE(converted_outside.pipeline.imuCovers(scan)) << i;
+      ASSERT_TRUE(raw.pipeline.imuCovers(scan)) << i;
+      converted_inside.pipeline.processSyncedScan(scan);
+      converted_outside.pipeline.processSyncedScan(scan);
+      raw.pipeline.processSyncedScan(scan);
+      EXPECT_TRUE(converted_inside.slam.getPose() ==
+                  converted_outside.slam.getPose())
+          << i;
+    }
+  };
+  constexpr int kInit = mslam::SlamPipeline::kInitScans;
+  run(0, kInit + 4);
+  converted_inside.pipeline.reset();
+  converted_outside.pipeline.reset();
+  raw.pipeline.reset();
+  converter.reset();
+  run(kInit + 4, kInit + 8);
+
+  EXPECT_GE(converted_inside.slam.registrationStats().imu_scans, 4U);
+  EXPECT_FALSE(converted_inside.slam.getPose() == raw.slam.getPose());
+}
+
 // The same IMU samples with the scans out of step used to be grouped by
 // arrival; by timestamp, a scan whose samples have not all arrived is held.
 TEST(SlamPipeline, ScanIsNotCoveredUntilTheImuReachesItsEnd) {

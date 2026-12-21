@@ -410,6 +410,31 @@ TEST(TumTrajectory, ALocalizationHeaderNamesTheMapHashWhenKnown) {
   EXPECT_EQ(mslam::tumHeaderLines(info).size(), without.size());
 }
 
+TEST(TumTrajectory, TheHeaderNamesTheImuExtrinsicOnlyWhenSet) {
+  mslam::TumExportInfo info;
+  info.with_imu = true;
+  const auto without = mslam::tumHeaderLines(info);
+  info.imu_extrinsic = mslam::ImuExtrinsic{{0.011, 0.02329, -0.04412}, {}};
+  const auto with = mslam::tumHeaderLines(info);
+  ASSERT_EQ(with.size(), without.size() + 1);
+  std::size_t found = 0;
+  for (const auto &line : with) {
+    if (line.starts_with("# imu extrinsic = ")) {
+      EXPECT_NE(line.find("translation 0.011 0.02329 -0.04412 m, rotation 0 0 "
+                          "0 rad"),
+                std::string::npos)
+          << line;
+      ++found;
+    }
+  }
+  EXPECT_EQ(found, 1U);
+  // Without the IMU no sample was converted: no line.
+  info.with_imu = false;
+  info.deskew = false;
+  mslam::TumExportInfo no_imu;
+  EXPECT_EQ(mslam::tumHeaderLines(info), mslam::tumHeaderLines(no_imu));
+}
+
 TEST(TumTrajectory, TheHeaderNamesTheDeskewModeFirst) {
   mslam::TumExportInfo info;
   info.deskew = true;

@@ -408,6 +408,22 @@ h1 {
   min-width: 0;
 }
 
+.name-tooltip {
+  position: fixed;
+  z-index: 1000;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 16px));
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(27, 47, 56, 0.92);
+  color: #fff8f1;
+  font-size: 0.82rem;
+  font-weight: 700;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.16);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
 .cloud-points {
   font-size: 0.72rem;
   color: #816f5f;

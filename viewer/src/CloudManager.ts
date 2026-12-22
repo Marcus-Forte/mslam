@@ -11,6 +11,7 @@ import {
   Vector3,
 } from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { NameTooltip } from "./nameTooltip";
 import { PlyLoaderClient } from "./PlyLoaderClient";
 import { PointPicker } from "./pick";
 
@@ -83,6 +84,7 @@ export class CloudManager {
   private readonly raycaster = new Raycaster();
   private readonly pointer = new Vector2();
   private readonly picker = new PointPicker();
+  private readonly nameTooltip = new NameTooltip();
   private readonly focusDir = new Vector3(1, -1, 0.75).normalize();
   private readonly clouds: CloudEntry[] = [];
   private readonly listEl: HTMLDivElement;
@@ -179,6 +181,7 @@ export class CloudManager {
     this.group.remove(entry.mesh);
     entry.geometry.dispose();
     entry.mesh.material.dispose();
+    this.nameTooltip.release(entry.element);
     entry.element.remove();
     this.clouds.splice(index, 1);
     this.updateStats();
@@ -272,7 +275,7 @@ export class CloudManager {
     // File names are untrusted: set them as text, never as markup.
     const nameEl = el.querySelector<HTMLElement>(".cloud-name")!;
     nameEl.textContent = entry.name;
-    nameEl.title = entry.name;
+    this.nameTooltip.attach(nameEl);
 
     const checkbox = el.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     checkbox.addEventListener("change", () => {

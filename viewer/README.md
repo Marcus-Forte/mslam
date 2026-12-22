@@ -9,6 +9,7 @@ Features:
 - local `.ply` file loading with drag-and-drop
 - Z-up scene orientation
 - per-cloud colouring: the file's RGB, a rainbow over intensity, or a flat colour
+- the full file name on hover when the cloud list crops it
 - point-size slider
 - multiple ruler measurements with on-screen distances
 - `W`, `A`, `S`, `D` camera movement

@@ -1869,7 +1869,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       9.9, y -2.901 to 2.9, z 0 to 2.8: the scene's inner faces (centre lines
       -4 to 10 and +-3, 0.1 m inside; wall height 2.8; floor at z = 0). Plane
       thickness (`test/plane_thickness.py`, 0.1 m radius, 13167 planar
-      patches) median 0.02 mm, p90 0.07 mm (AGENTS.md: 0.04 / 0.07 mm for
+      patches) median 0.02 mm, p90 0.07 mm (engineering_notes.md: 0.04 / 0.07 mm for
       truth plus translation deskew on this scene). The SLAM map of the loop
       (`bench_slam mslam_sim_pose_graph.jsonc --save-map`, 61 keyframes, 25 of
       25 loops accepted, 118927 points): 0.11 mm median, 0.24 mm p90.
@@ -1913,7 +1913,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       as with `mslam_sim.jsonc` (the strategy does nothing in localization;
       the TUMs differ only in their header). (a) at `--threads 4` is
       byte-identical to the 1-thread TUM. The mapping figures of (e) with
-      `mslam.jsonc` reproduce AGENTS.md's (mean 2.3 mm, max 22.9 mm).
+      `mslam.jsonc` reproduce engineering_notes.md's (mean 2.3 mm, max 22.9 mm).
       - The map's own error is (c) minus (a): the mean goes from 0.47 to 0.85
         mm, the median from 0.30 to 0.68, p90 from 1.01 to 1.59, p99 from 2.51
         to 3.70 mm; rotation mean 0.08 to 0.14 mrad. Its maximum is not the
@@ -2028,7 +2028,7 @@ Each step is one engineer task with its tests, reviewed before the next.
       client was a later step, the pipeline's own start "will pass" the
       preprocessed window, and arch.md that Step 4e was not in its part: all
       stale, rewritten to the code. (3) `GetMap`'s client-side failure is given as
-      about 300,000 points in the readme and about 250k in AGENTS.md (4 MiB over
+      about 300,000 points in the readme and about 250k in engineering_notes.md (4 MiB over
       13 to 17 bytes a point); the readme's figure is kept, not re-measured.
 
 ### Reset leaves localization (2026-12-16)

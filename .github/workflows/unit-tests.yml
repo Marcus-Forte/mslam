@@ -1,0 +1,49 @@
+name: Unit tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  unit-tests:
+    name: Unit tests
+    # mdnf1992/cpp-dev is published for linux/arm64 only, so an ARM runner is needed.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    container:
+      image: mdnf1992/cpp-dev:latest
+
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          # The recordings are gigabytes and only the integration tests read them.
+          lfs: false
+          persist-credentials: false
+
+      - name: Configure
+        run: cmake --preset gcc -DMSLAM_INTEGRATION_TESTS=OFF
+
+      - name: Build
+        run: cmake --build --preset build-gcc
+
+      - name: Run unit tests
+        # $GITHUB_WORKSPACE, not github.workspace: in a container job the latter is the host path.
+        run: ctest --preset gcc --parallel "$(nproc)" --output-junit "$GITHUB_WORKSPACE/build/gcc/unit-tests.xml"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-results
+          path: build/gcc/unit-tests.xml

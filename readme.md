@@ -1199,6 +1199,16 @@ build/gcc/mslam -c config/mslam.jsonc -t run.tum    # written when the run stops
   path is to record the sensor (`remote_recorder`, see "Recording") and run
   `bench_slam --tum` on the recording, which is deterministic.
 
+## Continuous integration
+
+`.github/workflows/unit-tests.yml` runs on pushes to `main`, on pull requests
+and on demand. In the `mdnf1992/cpp-dev` image it configures the `gcc` preset,
+builds, runs the unit tests (`ctest --preset gcc`) and uploads their JUnit
+report. It needs an ARM runner (`ubuntu-24.04-arm`), because the image is
+published for arm64 only. The integration tests are not run there: they replay
+the recordings in `test/data/`, gigabytes of Git LFS files that the workflow
+does not download. Run them locally with `ctest --preset gcc-integration`.
+
 ## Static analysis (clang-tidy)
 
 With the CMake option `MSLAM_CLANG_TIDY` on (`cmake/clang_tidy.cmake`), the

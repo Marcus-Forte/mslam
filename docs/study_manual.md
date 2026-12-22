@@ -67,7 +67,8 @@ third_party/moptim           in-house nonlinear least-squares library (manifolds
 third_party/msensor          in-house drivers, gRPC sensor services, .pbscan recording/replay
 third_party/robin-map        hash map
 client/  viewer/  simulator/ Python viewer (viser), TS PLY viewer, MuJoCo simulator (msim)
-docs/arch.md                 architecture; readme.md: user docs; AGENTS.md: dense engineering notes
+docs/arch.md                 architecture; readme.md: user docs; AGENTS.md: rules and current references;
+                             engineering_notes.md: the dense detail behind them
 backlog.md                      reviewed plans (deskew, export, confidence); studies/preint.md: an IMU bug post-mortem
 ```
 
@@ -563,7 +564,7 @@ How to judge a change:
 5. The integration suites (live = synchronous bit for bit; 4 threads = 1
    thread).
 
-ASan/UBSan builds are documented in `AGENTS.md`. TSan does not run in the
+ASan/UBSan builds are documented in `docs/engineering_notes.md`. TSan does not run in the
 aarch64 container.
 
 ## 18. Simulator (`simulator/`, host only)

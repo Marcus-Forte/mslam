@@ -79,7 +79,7 @@
     1000, 14 m at scan 1150). Back inside, the recover gates are never met, so
     the way back is a `SetPose`. The Lost and recover values are untuned.
   - **`GetMap` limit**: about 300,000 points in the readme and about 250k
-    in AGENTS.md; not re-measured.
+    in `docs/engineering_notes.md`; not re-measured.
 
 ## Per-sensor confidence and pose covariance (plan, 2026-12-11)
 

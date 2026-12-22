@@ -13,7 +13,7 @@
     },
     "log_level": "info", // trace || debug || info || warning || error
     "map_type": "voxel",
-    "remote_scanner": "host.docker.internal:50051", // "local" for on-board Mid360, or host:port of a sensor/replay server
+    "remote_scanner": "localhost:50051", // "local" for on-board Mid360, or host:port of a sensor/replay server
 
     "preprocessor": {
         "voxel_size": 0.01,
@@ -30,7 +30,7 @@
         "points_per_second": 200000
     },
     "map": {
-        "resolution": 0.1,
+        "resolution": 0.05,
         "max_points_per_voxel": 5,
         // Voxels searched around a query (optional, default 1 = 3x3x3, max 8).
         // Neighbours are only guaranteed within search_radius * resolution;

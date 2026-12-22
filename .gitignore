@@ -16,3 +16,5 @@ __pycache__/
 /*.tum
 
 .DS_Store
+
+.claude/

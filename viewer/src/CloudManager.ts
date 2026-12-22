@@ -14,16 +14,21 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PlyLoaderClient } from "./PlyLoaderClient";
 import { PointPicker } from "./pick";
 
-export type ColorMode = "intensity" | "flat";
+export type ColorMode = "rgb" | "intensity" | "flat";
+
+/** The per-point colours of a cloud by the mode that shows them; null when the file has none. */
+type ColorSources = Record<Exclude<ColorMode, "flat">, Uint8Array | null>;
+
+/** three reads `defines` from any material, but its types only declare it on some. */
+type CloudMaterial = PointsMaterial & { defines?: Record<string, string> };
 
 export type CloudEntry = {
   id: number;
   name: string;
-  mesh: Points<BufferGeometry, PointsMaterial>;
+  mesh: Points<BufferGeometry, CloudMaterial>;
   geometry: BufferGeometry;
   colorMode: ColorMode;
-  /** True when the baked intensity colours exist (the file had an intensity property). */
-  hasIntensity: boolean;
+  colorSources: ColorSources;
   flatColor: string;
   pointSize: number;
   visible: boolean;
@@ -36,18 +41,33 @@ const PRESET_COLORS = [
   "#ff9800", "#00bcd4", "#f44336", "#795548",
 ];
 const DEFAULT_POINT_SIZE = 0.04;
+/** Set in `material.defines` to write vertex colours without output encoding. */
+const RAW_COLOR_DEFINE = "RAW_VERTEX_COLOR";
 
 function applyCloudColor(entry: CloudEntry): void {
   const material = entry.mesh.material;
-  const useVertexColors = entry.colorMode === "intensity" && entry.hasIntensity;
-  if (useVertexColors) {
+  const colors = entry.colorMode === "flat" ? null : entry.colorSources[entry.colorMode];
+  if (colors) {
     material.color.setRGB(1, 1, 1);
+    // One attribute (one GPU buffer) for both sources: same type and length, so
+    // swapping the array re-uploads in place.
+    const attribute = entry.geometry.getAttribute("color") as BufferAttribute;
+    if (attribute.array !== colors) {
+      attribute.array = colors;
+      attribute.needsUpdate = true;
+    }
   } else {
     material.color.set(entry.flatColor);
   }
-  // Toggling vertexColors changes the program; a colour change is only a uniform.
-  if (material.vertexColors !== useVertexColors) {
+  // Toggling vertexColors or the define changes the program; a colour change is only a uniform.
+  const useVertexColors = colors !== null;
+  const rawColors = useVertexColors && entry.colorMode === "rgb";
+  if (
+    material.vertexColors !== useVertexColors ||
+    (material.defines?.[RAW_COLOR_DEFINE] !== undefined) !== rawColors
+  ) {
     material.vertexColors = useVertexColors;
+    material.defines = rawColors ? { [RAW_COLOR_DEFINE]: "" } : {};
     material.needsUpdate = true;
   }
 }
@@ -92,26 +112,32 @@ export class CloudManager {
   }
 
   add(file: File): void {
-    this.loader.load(file).then(({ positions, colors }) => {
+    this.loader.load(file).then(({ positions, intensityColors, rgb }) => {
       const geometry = new BufferGeometry();
       geometry.setAttribute("position", new BufferAttribute(positions, 3));
-      if (colors) {
-        geometry.setAttribute("color", new BufferAttribute(colors, 3, true));
+      const initialColors = rgb ?? intensityColors;
+      if (initialColors) {
+        geometry.setAttribute("color", new BufferAttribute(initialColors, 3, true));
       }
 
       const id = this.nextId++;
       const pointSize = DEFAULT_POINT_SIZE;
-      const hasIntensity = colors !== null;
-      const material = new PointsMaterial({
+      const material: CloudMaterial = new PointsMaterial({
         size: pointSize,
-        vertexColors: hasIntensity,
         sizeAttenuation: true,
       });
       material.onBeforeCompile = (shader) => {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          "void main() {",
-          "void main() {\n  vec2 c = 2.0 * gl_PointCoord - 1.0;\n  if (dot(c, c) > 1.0) discard;",
-        );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            "void main() {",
+            "void main() {\n  vec2 c = 2.0 * gl_PointCoord - 1.0;\n  if (dot(c, c) > 1.0) discard;",
+          )
+          // File colours are already sRGB. The EDL path never encodes them (linear
+          // target, copied as is); drawing straight to the canvas must not either.
+          .replace(
+            "#include <colorspace_fragment>",
+            `#ifndef ${RAW_COLOR_DEFINE}\n#include <colorspace_fragment>\n#endif`,
+          );
       };
 
       const mesh = new Points(geometry, material);
@@ -122,8 +148,8 @@ export class CloudManager {
         name: file.name,
         mesh,
         geometry,
-        colorMode: hasIntensity ? "intensity" : "flat",
-        hasIntensity,
+        colorMode: rgb ? "rgb" : intensityColors ? "intensity" : "flat",
+        colorSources: { rgb, intensity: intensityColors },
         flatColor: PRESET_COLORS[id % PRESET_COLORS.length],
         pointSize,
         visible: true,
@@ -210,6 +236,11 @@ export class CloudManager {
   private createCloudElement(entry: CloudEntry): HTMLElement {
     const el = document.createElement("div");
     el.className = "cloud-entry";
+    const colorOption = (mode: ColorMode, label: string): string => {
+      const selected = entry.colorMode === mode ? " selected" : "";
+      const disabled = mode !== "flat" && !entry.colorSources[mode] ? " disabled" : "";
+      return `<option value="${mode}"${selected}${disabled}>${label}</option>`;
+    };
     el.innerHTML = `
       <div class="cloud-header">
         <label class="cloud-visibility">
@@ -224,8 +255,9 @@ export class CloudManager {
         <div class="cloud-option-row">
           <span class="cloud-option-label">Color</span>
           <select class="cloud-color-mode">
-            <option value="intensity"${entry.colorMode === "intensity" ? " selected" : ""}${entry.hasIntensity ? "" : " disabled"}>Intensity</option>
-            <option value="flat"${entry.colorMode === "flat" ? " selected" : ""}>Flat color</option>
+            ${colorOption("rgb", "RGB")}
+            ${colorOption("intensity", "Intensity")}
+            ${colorOption("flat", "Flat color")}
           </select>
           <input type="color" class="cloud-color-picker" value="${entry.flatColor}" />
         </div>

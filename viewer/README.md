@@ -8,6 +8,7 @@ Features:
 
 - local `.ply` file loading with drag-and-drop
 - Z-up scene orientation
+- per-cloud colouring: the file's RGB, a rainbow over intensity, or a flat colour
 - point-size slider
 - multiple ruler measurements with on-screen distances
 - `W`, `A`, `S`, `D` camera movement
@@ -44,15 +45,23 @@ point picking against `Raycaster`.
   so loading a large file does not block the page. `plyParse.ts` has a fast
   path that reads typed arrays straight from a `DataView` for the layout mslam
   writes: binary little-endian, a single `vertex` element, scalar properties
-  (`float` or `double` for `x`, `y`, `z`, any scalar type for `intensity`; other
-  properties are skipped). Anything else (ASCII, big-endian, faces or other
-  elements, list properties) falls back to three's `PLYLoader`, which is slower
-  and needs more memory. A body shorter than the header declares, or a file with
+  (`float` or `double` for `x`, `y`, `z`, any scalar type for `intensity` and
+  the colour channels; other properties are skipped). Anything else (ASCII,
+  big-endian, faces or other elements, list properties) falls back to three's
+  `PLYLoader`, which is slower and needs more memory. A body shorter than the header declares, or a file with
   no vertices, is reported as an error.
+- **RGB colours** need all three channels on the `vertex` element (`red`,
+  `green`, `blue`, or PLYLoader's aliases `diffuse_red`, `r`, `diffuse_r` and so
+  on); alpha is ignored. They are kept as the file's sRGB bytes: `uchar` as is,
+  `ushort` scaled down, `float`/`double` read as 0..1 unless a value exceeds 1,
+  other types as 0..255. In this mode the points skip three's output encoding,
+  so the bytes reach the screen unchanged with EDL on or off (apart from the EDL
+  shading).
 - **Intensity colours** are baked once in the worker (`colormap.ts`): the
   rainbow colormap of msensor, normalized by the finite min/max of the cloud,
-  stored as 8-bit RGB per point. A file without an `intensity` property is shown
-  in a flat colour.
+  stored as 8-bit RGB per point.
+- **Default colour mode** is RGB if the file has it, else intensity, else a flat
+  colour. Both sets of bytes share one GPU buffer, re-uploaded on a switch.
 - **Rendering is on demand**: a frame is drawn only after something changed
   (camera, resize, file load, option change, held navigation key), not every
   display refresh.

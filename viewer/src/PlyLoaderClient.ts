@@ -3,7 +3,9 @@ import type { PlyWorkerRequest, PlyWorkerResponse } from "./plyWorker";
 export type LoadedCloud = {
   positions: Float32Array;
   /** Baked rainbow colours (3 bytes per point), null when the file has no intensity. */
-  colors: Uint8Array | null;
+  intensityColors: Uint8Array | null;
+  /** The file's own sRGB colours (3 bytes per point), null when it has none. */
+  rgb: Uint8Array | null;
 };
 
 type Pending = { resolve: (cloud: LoadedCloud) => void; reject: (error: Error) => void };
@@ -33,8 +35,12 @@ export class PlyLoaderClient {
       const pending = this.pending.get(msg.id);
       if (!pending) return;
       this.pending.delete(msg.id);
-      if (msg.ok) pending.resolve({ positions: msg.positions, colors: msg.colors });
-      else pending.reject(new Error(msg.error));
+      if (msg.ok) {
+        const { positions, intensityColors, rgb } = msg;
+        pending.resolve({ positions, intensityColors, rgb });
+      } else {
+        pending.reject(new Error(msg.error));
+      }
     };
     // A worker-level failure (script load, out of memory) loses every request in
     // flight; fail them and start a fresh worker on the next load.

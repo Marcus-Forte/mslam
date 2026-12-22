@@ -4,6 +4,8 @@ export type ParsedPly = {
   positions: Float32Array;
   /** Per-point intensity, or null when the file has no `intensity` property. */
   intensity: Float32Array | null;
+  /** 3 bytes per point, the file's sRGB values; null unless the vertices have all three channels. */
+  rgb: Uint8Array | null;
 };
 
 type Reader = (view: DataView, offset: number) => number;
@@ -33,50 +35,45 @@ const SCALAR_TYPES: Record<string, ScalarType> = {
   double: rd.f64, float64: rd.f64,
 };
 
+/** A header property; `type` is null for list properties and unknown scalar types. */
+type HeaderProp = { name: string; type: ScalarType | null };
+type HeaderElement = { name: string; count: number; props: HeaderProp[] };
+type PlyHeader = { format: string; bodyStart: number; elements: HeaderElement[] };
+
 type FastProp = { name: string; type: ScalarType; offset: number };
-type FastHeader = { count: number; stride: number; bodyStart: number; props: FastProp[] };
+type FastLayout = { count: number; stride: number; bodyStart: number; props: FastProp[] };
 
 const HEADER_SCAN_BYTES = 1 << 20;
 const latin1 = new TextDecoder("latin1");
 
-/**
- * Parses the header of the layout mslam writes (binary little-endian, a single
- * `vertex` element, scalar properties). Returns null for anything else so the
- * caller can fall back to PLYLoader.
- */
-function parseFastHeader(bytes: Uint8Array): FastHeader | null {
+/** The header of any PLY file, or null when there is none to make sense of. */
+function parseHeader(bytes: Uint8Array): PlyHeader | null {
   const text = latin1.decode(bytes.subarray(0, Math.min(bytes.length, HEADER_SCAN_BYTES)));
-  const m = /(?:^|\n)end_header(\r?\n)/.exec(text);
+  // Any line ending PLYLoader accepts, so both paths see the same header.
+  const m = /(?:^|[\r\n])end_header(\r\n|\r|\n)/.exec(text);
   if (!m) return null;
   const bodyStart = m.index + m[0].length;
-  const lines = text.slice(0, m.index + m[0].indexOf("end_header")).split(/\r?\n/);
+  const lines = text.slice(0, m.index + m[0].indexOf("end_header")).split(/\r\n|\r|\n/);
   if (lines[0] !== "ply") return null;
 
-  let littleEndian = false;
-  let count = -1;
-  let stride = 0;
-  const props: FastProp[] = [];
-  const seen = new Set<string>();
+  let format = "";
+  const elements: HeaderElement[] = [];
 
   for (let li = 1; li < lines.length; li += 1) {
     const tok = lines[li].trim().split(/\s+/);
     switch (tok[0]) {
       case "format":
-        if (tok[1] !== "binary_little_endian") return null;
-        littleEndian = true;
+        format = tok[1];
         break;
       case "element":
-        if (tok[1] !== "vertex" || count !== -1) return null;
-        count = Number(tok[2]);
-        if (!Number.isInteger(count) || count < 0) return null;
+        elements.push({ name: tok[1], count: Number(tok[2]), props: [] });
         break;
       case "property": {
-        if (count === -1 || tok.length !== 3) return null; // list properties have 5 tokens
-        const type = SCALAR_TYPES[tok[1]];
-        if (!type || seen.has(tok[2])) return null;
-        seen.add(tok[2]);
-        props.push({ name: tok[2], type, offset: stride });
-        stride += type.size;
+        const element = elements[elements.length - 1];
+        if (!element) return null;
+        // `property <type> <name>`; list properties have 5 tokens.
+        const type = tok.length === 3 ? (SCALAR_TYPES[tok[1]] ?? null) : null;
+        element.props.push({ name: tok[tok.length - 1], type });
         break;
       }
       default:
@@ -84,17 +81,120 @@ function parseFastHeader(bytes: Uint8Array): FastHeader | null {
     }
   }
 
-  if (!littleEndian || count === -1) return null;
+  return { format, bodyStart, elements };
+}
+
+/**
+ * The layout mslam writes (binary little-endian, a single `vertex` element,
+ * scalar properties). Returns null for anything else so the caller can fall
+ * back to PLYLoader.
+ */
+function fastLayout(header: PlyHeader): FastLayout | null {
+  if (header.format !== "binary_little_endian" || header.elements.length !== 1) return null;
+  const { name, count, props: declared } = header.elements[0];
+  if (name !== "vertex" || !Number.isInteger(count) || count < 0) return null;
+
+  let stride = 0;
+  const props: FastProp[] = [];
+  const seen = new Set<string>();
+  for (const { name: propName, type } of declared) {
+    if (!type || seen.has(propName)) return null;
+    seen.add(propName);
+    props.push({ name: propName, type, offset: stride });
+    stride += type.size;
+  }
+
   if (!seen.has("x") || !seen.has("y") || !seen.has("z")) return null;
-  return { count, stride, bodyStart, props };
+  return { count, stride, bodyStart: header.bodyStart, props };
+}
+
+// PLYLoader's aliases, in its order of preference.
+const COLOR_ALIASES = [
+  ["red", "diffuse_red", "r", "diffuse_r"],
+  ["green", "diffuse_green", "g", "diffuse_g"],
+  ["blue", "diffuse_blue", "b", "diffuse_b"],
+];
+
+function findAlias<P extends HeaderProp>(props: P[], aliases: string[]): P | undefined {
+  for (const alias of aliases) {
+    const prop = props.find((p) => p.name === alias && p.type !== null);
+    if (prop) return prop;
+  }
+  return undefined;
+}
+
+/** The red, green and blue properties of an element, or null unless all three exist. */
+function findColorProps<P extends HeaderProp>(props: P[]): P[] | null {
+  const found = COLOR_ALIASES.map((aliases) => findAlias(props, aliases));
+  return found.every((p) => p !== undefined) ? (found as P[]) : null;
+}
+
+/** One colour channel: its declared type and the value of point `i` as stored. */
+type Channel = { type: ScalarType; value: (i: number) => number };
+
+const isFloating = (type: ScalarType): boolean => type === rd.f32 || type === rd.f64;
+
+/**
+ * Converts three channels to bytes. ushort spans 0..65535; floating channels
+ * are 0..1 when none of their finite values exceeds 1; everything else is
+ * already 0..255. Out of range values are clamped and NaN gives 0.
+ */
+function toRgbBytes(count: number, channels: Channel[]): Uint8Array {
+  const unitRange = channels.every(({ type, value }) => {
+    if (!isFloating(type)) return true;
+    for (let i = 0; i < count; i += 1) {
+      const v = value(i);
+      if (v > 1 && v !== Number.POSITIVE_INFINITY) return false;
+    }
+    return true;
+  });
+
+  const rgb = new Uint8Array(count * 3);
+  channels.forEach(({ type, value }, channel) => {
+    const scale = type === rd.u16 ? 1 / 257 : isFloating(type) && unitRange ? 255 : 1;
+    for (let i = 0; i < count; i += 1) {
+      const v = value(i) * scale;
+      rgb[i * 3 + channel] = v > 0 ? Math.min(255, Math.round(v)) : 0; // NaN fails v > 0
+    }
+  });
+  return rgb;
+}
+
+function readRgbFast(buffer: ArrayBuffer, layout: FastLayout): Uint8Array | null {
+  const colors = findColorProps(layout.props);
+  if (!colors) return null;
+  const { count, stride, bodyStart } = layout;
+
+  if (colors.every((p) => p.type === rd.u8)) {
+    const [r, g, b] = colors;
+    const bytes = new Uint8Array(buffer, bodyStart);
+    const rgb = new Uint8Array(count * 3);
+    for (let i = 0, base = 0; i < count; i += 1, base += stride) {
+      rgb[i * 3] = bytes[base + r.offset];
+      rgb[i * 3 + 1] = bytes[base + g.offset];
+      rgb[i * 3 + 2] = bytes[base + b.offset];
+    }
+    return rgb;
+  }
+
+  const view = new DataView(buffer, bodyStart);
+  return toRgbBytes(
+    count,
+    colors.map(({ type, offset }) => ({
+      type,
+      // PLYLoader hands doubles over as float32; round alike so both paths agree.
+      value: (i: number) => Math.fround(type.read(view, i * stride + offset)),
+    })),
+  );
 }
 
 /** Fast path: fills typed arrays straight from a DataView. Null when not applicable. */
 export function parsePlyFast(buffer: ArrayBuffer): ParsedPly | null {
-  const header = parseFastHeader(new Uint8Array(buffer));
-  if (!header) return null;
+  const header = parseHeader(new Uint8Array(buffer));
+  const layout = header && fastLayout(header);
+  if (!layout) return null;
 
-  const { count, stride, bodyStart, props } = header;
+  const { count, stride, bodyStart, props } = layout;
   if (bodyStart + count * stride > buffer.byteLength) {
     throw new Error("PLY body is shorter than the header declares");
   }
@@ -133,27 +233,56 @@ export function parsePlyFast(buffer: ArrayBuffer): ParsedPly | null {
     }
   }
 
-  return { positions, intensity };
+  return { positions, intensity, rgb: readRgbFast(buffer, layout) };
 }
 
 /** Generic path: PLYLoader handles ASCII, big-endian, faces, lists, ... */
 export function parsePlyFallback(buffer: ArrayBuffer): ParsedPly {
+  const header = parseHeader(new Uint8Array(buffer));
+  const vertex = header?.elements.find((e) => e.name === "vertex");
+  const colors = vertex ? findColorProps(vertex.props) : null;
+  // A face element with colours or texture coordinates makes PLYLoader expand
+  // `position` to one entry per face corner, but not the custom attributes:
+  // then read the positions as a custom one too, so all stay one per vertex.
+  const expandsPositions = header?.elements.some(
+    (e) => e.name === "face" && (findColorProps(e.props) || e.props.some((p) => p.name === "texcoord")),
+  );
+
+  // PLYLoader's own `color` is linearised and always divided by 255, so the raw
+  // values are read as a custom attribute instead.
+  const mapping: Record<string, string[]> = { intensity: ["intensity"] };
+  if (colors) mapping.rawRgb = colors.map((p) => p.name);
+  if (vertex && expandsPositions) {
+    mapping.vertexPosition = ["x", "y", "z"].map(
+      (axis) => findAlias(vertex.props, [axis, `p${axis}`, `pos${axis}`])?.name ?? axis,
+    );
+  }
+
   const loader = new PLYLoader();
-  loader.setCustomPropertyNameMapping({ intensity: ["intensity"] });
+  loader.setCustomPropertyNameMapping(mapping);
   const geometry = loader.parse(buffer);
 
-  const position = geometry.getAttribute("position");
+  const position = geometry.getAttribute(mapping.vertexPosition ? "vertexPosition" : "position");
   if (!position || position.count === 0) {
     geometry.dispose();
     throw new Error("PLY contains no vertices");
   }
+  const positions = position.array as Float32Array;
   const intensityAttr = geometry.getAttribute("intensity");
   // PLYLoader fills the custom attribute with NaN (undefined) when the file has
   // no `intensity` property; treat that as "no intensity".
   const intensity = intensityAttr ? (intensityAttr.array as Float32Array) : null;
+  const raw = colors ? (geometry.getAttribute("rawRgb").array as Float32Array) : null;
   const result: ParsedPly = {
-    positions: position.array as Float32Array,
+    positions,
     intensity: intensity && intensity.some((v) => !Number.isNaN(v)) ? intensity : null,
+    rgb:
+      colors && raw
+        ? toRgbBytes(
+            position.count,
+            colors.map((p, channel) => ({ type: p.type!, value: (i: number) => raw[i * 3 + channel] })),
+          )
+        : null,
   };
   geometry.dispose();
   return result;

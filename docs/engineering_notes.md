@@ -50,6 +50,62 @@ the resulting rule or current reference to `AGENTS.md`.
   - Rules to keep: the frozen map is never written (`freeze()` makes the four writers throw; `contentVersion()` is constant while localizing; the normal cache keys on map pointer + version, `NormalEstimator::begin`); odometry, pose-graph and `register_scans` outputs stay bit-identical (check `bench_slam` poses and `register_scans` against a baseline binary of the same toolchain after any change near `IcpWorkspace`, `VoxelHashMap`, `SlamPipeline` or the output interface); results are bit-identical at any thread count (`--threads` 1, 4, 0); the live loop equals the synchronous replay (`SlamRunnerOptions::before_scan` is the seam for requests); MSLAM-REQ-005 is read for Tracking only (Initializing, WaitingForPose, the Lost timeout and the synchronous frozen-map build at a switch are exempt, MSLAM-REQ-010 in `requirements.md` is the requirement itself, worded by the owner on 2026-12-14); `slam.strategy` is ignored while localizing and used again after a switch to mapping; a loaded map extended by a switch is a fixed background (no loop closure against it); the map frame must be z up. The Lost and recover defaults are untuned.
   - References, re-measured 2026-12-14 (dev container aarch64, GCC 16, `--threads 1`; map = `bench_slam test/integration/mslam_pose_graph.jsonc test/data/living_room_garden.pbscan 1 --save-map map.ply`, 90311 points, hash `4eedc0823b282f61`, mapping pose equal to the pose-graph reference above): self-localization `bench_slam test/integration/mslam_pose_graph.jsonc test/data/living_room_garden.pbscan 1 --threads 1 --map map.ply --initial-pose 0,0,0,0` gives pose `0.043895746 -0.000513901 0.001767714 -0.003593814 0.002298165 0.487170227`; `localization: state=tracking | windows=1 restarts=0 accepted=1 discarded=0 gave_up=0 | accepted_at_scan=10 confirmed_at_scan=11 | tracked=1119 lost=0 lost_runs=0 longest_lost_run=0 | map points=89492 voxels=38234`; `localization alignment: reason=accepted matched=100.0 % rms=6.21 mm uniqueness=inf information translation=0.2242 rotation=1.1704 m^2`, alignment 32 ms (coarse 10.5, fine 20.9); `normal cache: begins=1119 kept=1118 reset=1 over_cap=0 | entries=84633 bytes=9.44 MB`; 1119 tracked rows plus 10 window rows in the TUM file; total 1129.4 ms (minimum of 3 interleaved runs, in the same rounds as the odometry run `mslam.jsonc` 1683.8 ms and the pose-graph run 2310.6 ms). Switch run `--switch 800=localization,1000=mapping` with `mslam_pose_graph.jsonc`: frozen map 87772 points in 37185 voxels built in 3.3 ms, pose step 2.697 mm / 3.068 mrad at the first switch (the back end's final optimization) and 0.000 at the second, `normal cache: begins=1119 kept=200 reset=919`, final pose `0.043819816 -0.001097408 0.000904783 -0.003715304 0.002098472 0.487303094` (map = odom pose, 10 keyframes after the switch back, no loops), TUM header `# modes =` with three segments; the TUM files are byte-identical at `--threads` 1 and 4 (switch run) and at 1, 4 and 0 (self-localization). Live (`mslam -c config/mslam.jsonc`, `playback_publisher` at speed 1, replay started after `mslam`): mapping with `--save-map` wrote 143749 points and 1087 rows; localizing in that map accepted its first window (matched 100.0 %, RMS 10.4 mm) and tracked with no Lost scan; `client/tools/set_pose.py` after a far hint (6 4 0 2.6, rejected `low_matched_fraction`) was accepted (matched 100.0 %, RMS 10.4 mm), `set_mode.py mapping` / `localization` applied, a `set_pose` during motion timed out (exit 2) as designed.
 
+#### Whole-map start from points alone (2026-12-23)
+
+`InitialAligner` can find the start without a usable hint on these maps, with
+settings only: the hint at the middle of the map, a window over most of it, every
+heading, and a higher `init_max_candidates` (the code has no upper limit). The
+middle 98 % of the points span 12.6 x 11.4 m in the `full-house` map and
+19.1 x 14.9 m in the `living_room_garden` one.
+
+Binary of `95d1a42`, dev container aarch64 on the M3 host. Maps from `bench_slam
+test/integration/mslam_pose_graph.jsonc <recording> 1 --save-map`. Windows of 10
+scans, preprocessed as the pipeline does. Each row is 14 hints around the middle
+(0, 0.35 and 0.7 m, in 3 directions, at 0 and 15 deg), which shift the candidate
+grid. "3 / 6" and "10 / 20" are `init_refine_candidates` /
+`init_max_refinements`; the first is the default. Times are the median and the
+maximum at 2 threads, with four processes at once.
+
+| Window, map, position sigma | Candidates | Accepted at 3 / 6 | Time | Accepted at 10 / 20 | Time |
+| --- | --- | --- | --- | --- | --- |
+| `living_room_garden` in its own map, 10 m | 3516 | 11 of 14 | 0.42, 0.54 s | 14 of 14 | 1.19, 1.31 s |
+| `full-house` in its own map, 8 m | 2124 | 12 of 14 | 0.42, 0.61 s | 13 of 14 | 1.54, 1.75 s |
+| `full-house-fast` in `full-house`, 8 m | 2124 | 12 of 14 | 0.41, 0.62 s | 14 of 14 | 1.57, 1.75 s |
+| `living-room-v2` in `full-house`, 8 m | 2124 | 10 of 14 | 0.38, 0.51 s | 14 of 14 | 1.32, 1.60 s |
+| `living_room_garden` in `full-house` (no overlap), 8 m | 2124 | not run | | 0 of 14 | 0.78, 1.18 s |
+| `full-house` in `living_room_garden` (no overlap), 10 m | 3516 | not run | | 0 of 14 | 0.95, 1.56 s |
+
+- No accepted pose was wrong (over 0.1 m or 2 deg). The worst was 2.3 mm from
+  the reference: the identity for a recording in its own map, the poses of Step
+  0a (`docs/localization_history.md`) for the other two.
+- The misses come from the score order, not from the gates: the true place is
+  often not among the first starts refined. The candidate nearest to the true
+  pose ranked 11th, 123rd, 113th and 63rd in one run of each pair. A better score
+  would save ICPs, which are most of the time.
+- Scoring is cheap: 50 ms for 2124 candidates and 90 ms for 3516 at 2 threads,
+  about 25 us each. A hectare on the default grid (1 m, 30 deg) is 120,000
+  candidates, about 3 s [computed].
+- The pipeline does the same (`bench_slam --mode localization`, 4 threads,
+  `initial_pose` [-4.5, 1.5, 0, 0.26], sigmas 8 m and 3.1416,
+  `init_max_candidates` 5000, 10 / 20): `full-house-fast` and `living-room-v2`
+  were accepted in the `full-house` map at scan 10 and confirmed at 11, after
+  1.13 and 1.05 s of alignment. From there they ran as with a near hint:
+  `living-room-v2` tracked all 1465 scans, `full-house-fast` tracked 1200 and was
+  Lost where it leaves the map.
+- **Not covered:** every window is at the origin of its map, where all recordings
+  start, so this is one true place per map. Two of the pairs are a recording in
+  its own map, a perfect overlap. No look-alike place, no large map, no Pi 5.
+
+```bash
+build/gcc/test/bench_align -c test/integration/mslam_pose_graph.jsonc \
+  --map full-house.ply --preprocess --threads 2 \
+  --position-sigma 8 --heading-sigma 3.1416 --set init_max_candidates=20000 \
+  --set init_refine_candidates=10 --set init_max_refinements=20 \
+  --grid --label whole --center -4.5,1.5,0,0 \
+  --reference 0.011,0.013,0.003,0,-0.002,0.046 --grid-positions 0,0.35,0.7 \
+  --grid-directions 0,45,90 --grid-headings 0,15 test/data/full-house-fast.pbscan
+```
+
 ### `bench_slam`
 
 - `bench_slam` (`test/bench_slam.cc`) is the deterministic replay benchmark (built by default): `cmake --build --preset build-gcc --target bench_slam`, then `build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/<recording>.pbscan [repeats]`. It reads the recording synchronously through `SlamPipeline` (the same code the live loop runs), prints the scan count, total and per-stage times and the final pose (9 digits), then the register stage split (`register split: search= normals= assembly= solve= other=` ms, summed over both registrations; benchmark-only env knob: `MOPTIM_SPECULATIVE=0` turns speculative linear systems off), then the registration statistics (IMU-path vs LiDAR-only scans, mean first-round correction) and the IMU/scan synchronisation counters, and is not registered with CTest. `--threads <n>` overrides `slam.num_threads` (see "Threads" below); the pose must not change with it. `--imu-fusion <preintegration_factor|dead_reckoning>` overrides `slam.imu_fusion` of the config (the `registration:` line then shows `dead_reckoning=<n>` instead of `imu_path`). `--trajectory <out.csv>` writes one row per registered scan (timestamp, pose, velocity, biases, first-round correction in mm and mrad; last run only; the first `SlamPipeline::kInitScans` seed scans have no row, since the pipeline puts them in the map at the identity pose, tested with `SlamPipeline::seeding()`). `uv run test/plot_imu_fusion.py A.csv B.csv out.png` plots a mode A and a mode B trajectory file against each other. `--save-map <file.ply>` (anywhere on the command line) also writes the final accumulated map, i.e. all published map increments concatenated as `SlamServer::GetMap` serves them (not the bounded `VoxelHashMap`), as a binary PLY (`writePlyPointCloud`, readable by `viewer/`); with `repeats` > 1 it is the last run's map, and an unwritable path fails before the run. It pairs IMU samples with scans by timestamp (`SlamPipeline::pushImu` / `processSyncedScan`), like the live loop; see "Time convention" in `docs/arch.md`. For a refactor that must not change results the pose must match to the last digit; compare timings as minima over interleaved runs (the host is noisy).

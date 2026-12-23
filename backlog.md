@@ -21,8 +21,10 @@ opinion.
   ([below](#per-sensor-confidence-and-pose-covariance)).
 - [ ] IMU extrinsic: carry it with the recordings, simulate it, time offset
   ([below](#lidarimu-extrinsics-mid360)).
-- [ ] Camera: intrinsics and mounting pose, on-board camera, loop closure
-  ([below](#camera)).
+- [ ] Camera: intrinsics and mounting pose, on-board camera ([below](#camera)).
+- [ ] Localization that finds itself in a map from points and images: maps that
+  keep keyframes with images, loop closure from images
+  ([below](#keyframe-maps-with-images-loops-and-self-localization)).
 
 ## Open issues
 
@@ -78,7 +80,8 @@ From the step results in `docs/localization_history.md`; none was investigated.
   against 0.67 mm with the simulator configs.
 - **A Lost pose usually cannot recover by itself** (Step 4e): outside the map
   the pose diverges, and back inside the recover gates are never met, so the way
-  back is a `SetPose`. The Lost and recover values are untuned.
+  back is a `SetPose`. The Lost and recover values are untuned. Step 1 of
+  [the keyframe-map idea](#keyframe-maps-with-images-loops-and-self-localization) would bring it back.
 
 ### msensor and the simulator
 
@@ -231,6 +234,137 @@ estimator uses no images.
 - [ ] Check on real hardware: a real camera end to end, and that image and scan
   stamps are comparable. `OpenCvCamera` stamps on the host's wall clock (msensor
   `24dbd8b`), which a Mid360 follows only when the host is its PTP master.
-- [ ] Camera loop closure: the camera proposes a candidate and a relative pose,
-  the LiDAR verification of `LoopCloser` accepts it. First with AprilTags on the
-  columns, then with image features.
+- Loop closure and localization from images:
+  [Keyframe maps with images](#keyframe-maps-with-images-loops-and-self-localization).
+
+## Keyframe maps with images: loops and self-localization
+
+Idea of 2026-12-23; nothing is built. Localization mode gets a map and, when
+known, a rough pose, and finds itself from what it has: points, images, later
+GNSS or a tag. So the map keeps its keyframes, with their images, beside the
+point cloud. The same image matching proposes loop closures while mapping.
+
+**Principle [judgment]: images propose, points decide.** An image names the
+keyframes that look like the current view and gives a rough relative pose. The
+LiDAR checks of today then accept or refuse it: the gates of `InitialAligner` in
+localization, the ICP of `LoopCloser` in mapping. A wrong match is refused like
+any wrong hint: it costs time, not the pose.
+[LVI-SAM](https://arxiv.org/abs/2104.10831) and
+[RTAB-Map](https://arxiv.org/abs/2403.06341) use this order too: the image finds
+the loop, the scan refines it. One exception: when a start fits two places
+equally well (`ambiguous`, refused today), the image may choose.
+
+### Where it stands
+
+- **Points alone already find the start in a house-sized map**, with a config
+  change only: a search window over the map and more refinements. 55 of 56
+  starts were found, none wrong, in 1.2 to 1.6 s at 2 threads on the dev
+  machine; in the wrong map all 28 were refused. But every start was at the same
+  spot of its map (`docs/engineering_notes.md`, "Whole-map start from points
+  alone").
+- So images are for what points cannot do: aisles or rooms of the same shape,
+  maps too large to search, and loops after more drift than the search radius.
+- A camera knows a place only when it faces about the same way, while the Mid360
+  sees all around. On the way back along an aisle the points must do it.
+- Missing in the code [code]:
+  - Localization has one hint. `Localizer` takes a list, but stops at the first
+    accepted one, so it would not notice a second place that also fits.
+  - A Lost pose comes back only by `SetPose`.
+  - `LoopCloser` tries one keyframe, the nearest within 2 m of the drifted pose,
+    so a loop after more drift is never tried.
+  - `--save-map` writes the merged cloud only. The keyframes, their clouds and
+    the graph's edges are dropped.
+  - Images stop at `CameraRelay`, without intrinsics or a mounting pose.
+
+### Map format
+
+Known formats, read on the web on 2026-12-23:
+
+| Format | Holds | Problem for us | Use |
+| --- | --- | --- | --- |
+| [LaMAR Capture](https://github.com/microsoft/lamar-benchmark/blob/main/CAPTURE.md) | text files, PLY clouds and JPEG images with stamps, camera models, mounting poses, trajectory with covariance, several sessions | no graph edges; Python only | **base of ours** |
+| [kapture](https://github.com/naver/kapture/blob/main/kapture_format.adoc) | the same idea, plus GNSS, Wi-Fi and image descriptors | no graph edges; its stamps are uint32, ours are ns | convert from Capture |
+| [COLMAP](https://colmap.github.io/format.html) | cameras, image poses, sparse points | no stamps, no cloud per keyframe, no edges | export, for [hloc](https://github.com/cvg/Hierarchical-Localization) and Gaussian splatting |
+| [RTAB-Map `.db`](https://github.com/introlab/rtabmap/blob/master/corelib/src/resources/DatabaseSchema.sql.in) | everything, in one SQLite file: image, scan, calibration and pose per node, links with their information | the encoding of the data is defined only in its source | compare results, borrow ideas |
+| [E57](https://www.loc.gov/preservation/digital/formats/fdd/fdd000563.shtml) (ASTM E2807) | scans and images, each with its pose | no edges; lens distortion only as an extension | export, for survey tools and CloudCompare |
+| [maplab](https://github.com/ethz-asl/maplab), [GLIM](https://github.com/koide3/glim) | pose graph and clouds; images only in maplab | tied to their own code | borrow ideas |
+| [MCAP](https://mcap.dev/spec) | any stamped messages | a container for recordings, not a map | could replace `.pbscan` |
+
+**Proposal [judgment]:** a folder in the Capture layout, plus what it lacks
+(marked `+`). It is text, PLY and JPEG, so it needs no new dependency and any
+tool can read it, and its poses are sensor-to-world, like ours.
+
+```
+map.ply            + the merged cloud, as today (--map still takes a bare PLY)
+map.json           + version, provenance, hash of map.ply
+sensors.txt          camera model and intrinsics
+rigs.txt             mounting poses of the sensors
+trajectories.txt     a pose per keyframe and per image, stamps in ns
+images.txt           stamp, camera, file
+pointclouds.txt      stamp, LiDAR, file
+edges.g2o          + odometry and loop edges with their information
+raw_data/            images/*.jpg, clouds/*.ply
+descriptors/       + a cache, rebuilt from the images when missing
+```
+
+Size [computed]: the 411 keyframes of `neighboorhood` need 8 MB of images at
+20 kB each (msim, 640x480) or 123 MB at 300 kB. The clouds of the 75 keyframes
+of `living_room_garden` are 288,000 points, 4.6 MB.
+
+### Steps
+
+- [ ] **1. Start anywhere, from points.** Needs no camera. A setting makes the
+  whole map the window (a missing `initial_pose` means the map's origin today).
+  The same search brings a Lost pose back, once the sensor is still as at the
+  start. The accepted poses of all hints are compared before one is taken.
+  - First measure other starts (`two_rooms_relocalize.yaml`, recordings cut to
+    begin elsewhere), similar rooms (msim's `office`) and the Pi 5.
+  - If the scoring does not scale:
+    [MapClosures](https://github.com/PRBonn/MapClosures) (MIT, C++ with OpenCV;
+    matches bird's-eye images of the points, by default in 0.5 m cells) or
+    [3D-BBS](https://github.com/KOKIAOKI/3d_bbs) (MIT; branch and bound over the
+    whole map; has a CPU build, but publishes only GPU times).
+- [ ] **2. Save the keyframe map.** First offline, so the live path stays as it
+  is: a tool like `dense_cloud` that takes a recording with frames
+  (`remote_recorder --camera`) and its TUM trajectory. Then `--save-map
+  <folder>`, and `--map` reads both.
+  - Needs the intrinsics and the mounting pose ([Camera](#camera)).
+  - An image gets the pose at its own stamp: at 10 Hz it is up to 50 ms from the
+    keyframe's, 5 cm at 1 m/s [computed].
+- [ ] **3. Choose the image matcher, offline.** For each image of a second run,
+  is a keyframe of the same place among the first k? Needs real recordings: only
+  some surfaces of msim have photo textures.
+  - Compare a bag of words ([DBoW2](https://github.com/dorian3d/DBoW2), as in
+    LVI-SAM; its own BSD-like licence) with a learned descriptor
+    ([EigenPlaces](https://github.com/gmberton/EigenPlaces) with a ResNet-18,
+    MIT), and [MegaLoc](https://github.com/gmberton/MegaLoc) (MIT, much heavier)
+    as the upper bound.
+  - Time them on the Pi 5: the learned ones state no CPU speed.
+- [ ] **4. Images in localization.** The best k keyframes become hints, limited
+  to the window of the given pose if there is one. The relative pose comes from
+  PnP, with the keypoints' depth from the keyframe's cloud, as hloc does with
+  [laser scans](https://github.com/cvg/Hierarchical-Localization/blob/master/hloc/localize_inloc.py).
+- [ ] **5. Images in loop closure**, opt-in, because the loop policy stays as it
+  is. The candidate goes through the ICP of `LoopCloser`, started from the
+  image's relative pose. After the optimization, drop a loop whose error is out
+  of proportion (RTAB-Map's `RGBD/OptimizeMaxError`). AprilTags on the columns
+  are the simplest first source.
+- Later: camera residuals in the estimator; loops against a loaded map, to join
+  sessions.
+
+**Acceptance [judgment]:**
+
+- With no hint, the start is found anywhere in the simulator's `office` and in
+  the house, with no wrong pose accepted, and refused in another map.
+- A run that leaves the map and comes back localizes itself again, without a
+  `SetPose`.
+- With the feature off, the poses are equal to the last digit. With it on, live
+  equals replay: frames are paired by stamp and RANSAC has a fixed seed.
+
+**To decide (owner):**
+
+- The format: the Capture folder, or RTAB-Map's database.
+- Dependencies: OpenCV for features and PnP, ONNX Runtime for a learned
+  descriptor. Either would sit in an optional library, so `slam` links neither.
+- Where recordings with images live. They show people and rooms, and this
+  repository is public, Git LFS included.

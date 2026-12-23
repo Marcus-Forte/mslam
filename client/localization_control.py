@@ -10,21 +10,15 @@ This module is what the two command-line tools (`tools/set_pose.py`, `tools/set_
 has no viser; the stub is whatever has `SetPose`, `SetMode` and `GetStatus` (a fake in the tests).
 """
 
-import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
 from typing import Any
 
 import grpc
 
-PROTO_GEN_DIR = Path(__file__).resolve().parent / "proto_gen"
-if str(PROTO_GEN_DIR) not in sys.path:
-    sys.path.insert(0, str(PROTO_GEN_DIR))
-
-from proto_gen import slam_pb2  # noqa: E402
+from proto_gen import slam_pb2
 
 DEFAULT_POSITION_SIGMA_M = 0.5
 DEFAULT_HEADING_SIGMA_RAD = 0.26
@@ -283,19 +277,3 @@ def await_outcome(
             seen = f" (last seen: {found.text()})" if found.applied else ""
             return Outcome(Result.TIMEOUT, request_id, f"no outcome in {timeout:g} s{seen}")
         sleep(poll_interval)
-
-
-def run_set_pose(stub: Any, hint: PoseHint, timeout: float = DEFAULT_TIMEOUT_SEC, **kwargs: Any) -> tuple[int, Outcome]:
-    """Sends `SetPose` and waits for its outcome; `(request id, outcome)`, id 0 when the call itself failed."""
-    sent = send_set_pose(stub, hint)
-    if isinstance(sent, Outcome):
-        return 0, sent
-    return sent, await_outcome(stub, RequestKind.SET_POSE, sent, timeout, **kwargs)
-
-
-def run_set_mode(stub: Any, mode: str, timeout: float = DEFAULT_TIMEOUT_SEC, **kwargs: Any) -> tuple[int, Outcome]:
-    """Sends `SetMode` and waits for its outcome; `(request id, outcome)`, id 0 when the call itself failed."""
-    sent = send_set_mode(stub, mode)
-    if isinstance(sent, Outcome):
-        return 0, sent
-    return sent, await_outcome(stub, RequestKind.SET_MODE, sent, timeout, **kwargs)

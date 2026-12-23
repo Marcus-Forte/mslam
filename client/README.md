@@ -1,7 +1,10 @@
 # MSLAM client
 
 This client subscribes to the mslam gRPC server and renders map snapshots,
-transformed scans, correspondences, and poses in viser.
+transformed scans and poses in viser.
+
+`viewer.py` wires the parts: the scene objects (`scene.py`), the pose on screen and the follow view (`pose_view.py`),
+the GUI controls (`control_panel.py` and the `*_panel.py` folders) and the stream consumers (`stream_consumers.py`).
 
 The LED at the top of the panel shows the connection to the SLAM server (`connection.py`): green when connected,
 amber while connecting, red when unreachable (retried every 1 to 2 s, so it turns green within about 2 s of the
@@ -233,8 +236,10 @@ viewer logs one error ("too old for this viewer") and keeps retrying at the norm
 - `map_store.py` is the model (no viser, no gRPC). `MapStore.apply(chunk)` implements the client side of the
   contract and returns a `MapChange`. Points live in blocks of 200,000: points are appended to one open block, a full
   block is sealed and never modified again, so an append costs time proportional to the appended points.
-- `map_stream.py` runs one `StreamMap` call against a store (`stream_map`).
-- `map_renderer.py` shows a store in viser. Each sealed block is one point-cloud node, created once. The open block is
+- `map_stream.py` runs one `StreamMap` call against a store (`stream_map`); `resumable_stream.py` is the loop it shares
+  with the keyframe stream (stop, protocol violation, server too old).
+- `map_renderer.py` shows a store in viser (the dirty flag and flush loop are `store_renderer.py`'s, shared with the
+  keyframe renderer). Each sealed block is one point-cloud node, created once. The open block is
   one node, re-sent when it changed, at most twice per second (a flush thread; many chunks between two flushes cause one
   update), so the data sent per update is bounded by the block size however large the map is. Points and colours of
   the open node are assigned inside `ViserServer.atomic()` (viser, as of 1.1.1, has no single-message update).
@@ -269,7 +274,7 @@ Resume and reset:
 - Every request carries the stored `(epoch, next_offset)`. After a stream error the viewer reconnects (every 5 s) and
   continues from there; the local map stays on screen while disconnected. A new server process or a reset changes the
   epoch, and the map is cleared when the stream announces it.
-- The **Reset** button calls the `Reset` RPC and clears the scan, correspondence and pose visuals. The map clears
+- The **Reset** button calls the `Reset` RPC and clears the scan and pose visuals. The map clears
   when the stream announces the new epoch, so every connected viewer clears, not only the one that clicked. In
   localization a Reset also leaves it: the map is dropped and the server is in mapping with an empty map (use Set pose
   to keep the map).
@@ -277,7 +282,7 @@ Resume and reset:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (standard library `unittest`, no server or browser needed; 193 on 2026-12-23), from this directory:
+Tests (standard library `unittest`, no server or browser needed; 206 on 2026-12-23), from this directory:
 
 ```bash
 uv run python -m unittest

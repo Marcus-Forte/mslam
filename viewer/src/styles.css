@@ -117,35 +117,6 @@ h1 {
   margin-top: 18px;
 }
 
-.control {
-  display: grid;
-  gap: 8px;
-  padding: 14px 16px;
-  border-radius: 18px;
-  background: rgba(243, 234, 220, 0.9);
-}
-
-.control > span {
-  font-size: 0.78rem;
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
-  color: #816f5f;
-}
-
-.control-row {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 12px;
-  align-items: center;
-}
-
-.control-row output {
-  min-width: 3.6rem;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-
 .tool-row {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -1,15 +1,7 @@
-import sys
-from pathlib import Path
-
 import numpy as np
 
 from colormap import rainbow_colormap
-
-PROTO_GEN_DIR = Path(__file__).resolve().parent / "proto_gen"
-if str(PROTO_GEN_DIR) not in sys.path:
-    sys.path.insert(0, str(PROTO_GEN_DIR))
-
-from proto_gen import lidar_pb2  # noqa: E402
+from proto_gen import lidar_pb2
 
 
 def to_viser_points(point_cloud: lidar_pb2.PointCloud3) -> np.ndarray:

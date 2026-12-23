@@ -15,7 +15,7 @@ from typing import Protocol
 
 import numpy as np
 
-from .scene import Scene
+from .scene import KINDS, Scene
 
 
 class Caster(Protocol):
@@ -102,7 +102,7 @@ class MujocoCaster:
         for g in range(self.model.ngeom):
             name = mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_GEOM, g) or ""
             tail = name.rsplit("_", 1)[-1]
-            if name.split("_", 1)[0] in ("wall", "obstacle", "floor", "ceiling") and tail.isdigit():
+            if name.split("_", 1)[0] in KINDS and tail.isdigit():
                 self._box_of_geom[g] = int(tail)
         self.n_surfaces = len(scene.boxes)
         self._boxes = [(np.array(b.center), np.array(b.half), math.cos(b.yaw), math.sin(b.yaw)) for b in scene.boxes]

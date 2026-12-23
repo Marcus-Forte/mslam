@@ -45,7 +45,11 @@ add_library(slam_io
 SlamServer.cc
 CameraRelay.cc
 Conversion.cc
-PointCloudIO.cc)
+PointCloudIO.cc
+server/KeyframeStream.cc
+server/MapStream.cc
+server/StatusConversion.cc
+server/StreamCursor.cc)
 target_link_libraries(slam_io
   PUBLIC spdlog::spdlog slam_grpc
   PRIVATE msensor::msensor msensor::scan_recorder msensor::sensors_proto

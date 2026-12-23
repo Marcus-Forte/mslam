@@ -39,7 +39,6 @@ from ._proto import ensure_generated
 ensure_generated()
 import camera_pb2  # noqa: E402
 import camera_pb2_grpc  # noqa: E402
-import header_pb2  # noqa: E402,F401
 import imu_pb2  # noqa: E402
 import imu_pb2_grpc  # noqa: E402
 import lidar_pb2  # noqa: E402
@@ -113,10 +112,14 @@ class Subscription:
             return CLOSED if self._closed else None
 
     def close(self) -> None:
+        self.shut()
+        self._owner._remove(self)
+
+    def shut(self) -> None:
+        """No more items will come: wake whoever waits in `put` or `get`."""
         with self._cv:
             self._closed = True
             self._cv.notify_all()
-        self._owner._remove(self)
 
 
 class Stream:
@@ -158,23 +161,17 @@ class Stream:
         with self._lock:
             subs = list(self._subs)
         for s in subs:
-            with s._cv:
-                s._closed = True
-                s._cv.notify_all()
+            s.shut()
 
 
-def _fill_scan(msg: "lidar_pb2.PointCloud3", scan: ScanData) -> None:
+def scan_to_proto(scan: ScanData) -> "lidar_pb2.PointCloud3":
+    msg = lidar_pb2.PointCloud3()
     msg.header.timestamp = scan.t0_ns
     msg.header.sequence_number = scan.seq & 0xFFFFFFFF
     msg.x.extend(scan.xyz[:, 0].tolist())
     msg.y.extend(scan.xyz[:, 1].tolist())
     msg.z.extend(scan.xyz[:, 2].tolist())
     msg.intensity.extend(scan.intensity.tolist())
-
-
-def scan_to_proto(scan: ScanData) -> "lidar_pb2.PointCloud3":
-    msg = lidar_pb2.PointCloud3()
-    _fill_scan(msg, scan)
     return msg
 
 

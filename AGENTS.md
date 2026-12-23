@@ -29,7 +29,6 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - `playback_publisher -f <file>.pbscan [-s speed] [-p port] [--autoplay]` (target `replay-server`) and `remote_recorder -a <host:port>` (target `remote-recorder`): msensor tools, wired in `cmake/msensor_tools.cmake`.
 - `mslam -c config/mslam.jsonc`: live run. `remote_scanner` is `"local"` for the on-board Mid360 or the `host:port` of a sensor server. The owner edits `config/mslam.jsonc` for live runs; do not gate on its contents.
 - `bench_align`, `bench_coverage`, `test/localization_{align,basin,truth}.py`: localization. Run `test/localization_truth.py --check` (host) after any change to localization or to the simulator's conventions.
-- `register_scans2d` is `EXCLUDE_FROM_ALL`.
 
 ## Rules to keep
 - **Same results:** a refactor must keep `bench_slam` poses equal to the last digit, against a baseline binary of the same toolchain (compiler, flags and CPU change the last digits). After a change near `IcpWorkspace`, `VoxelHashMap`, `SlamPipeline` or the output interface, check odometry, pose graph and `register_scans`. Compare timings as minima over interleaved runs; the host is noisy.

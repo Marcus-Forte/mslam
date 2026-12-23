@@ -3,7 +3,7 @@
 
 Run it on the macOS host, from anywhere:
 
-    uv run --project simulator python test/localization_truth.py [--container bold_lichterman] [--check]
+    uv run --project simulator python test/localization_truth.py [--container mslam-claude] [--check]
         [--perturbed] [--record]
 
 Host side: `msim gt-to-tum` (the ground truth as a TUM trajectory) and `msim compare` (the errors). Container side
@@ -165,12 +165,10 @@ def row(label: str, run: Run, err) -> str:
         return f"{label:<34} REJECTED ({run.reason or run.state}), no pose"
     a, i = err.stats("after"), err.stats("init")
     init = f"{1e3 * i['pos_mean']:7.2f}" if i["n"] else "      -"
-    return (f"{label:<34} {a['n']:5d} {err.n_unmatched:4d} {init} {1e3 * a['pos_mean']:7.2f} "
-            f"{1e3 * a['pos_rms']:7.2f} {1e3 * a['pos_max']:7.2f} {1e3 * a['pos_final']:7.2f} "
-            f"{1e3 * a['rot_mean']:6.2f} {1e3 * a['rot_max']:6.2f}  lost {run.lost}" if run.localized else
-            f"{label:<34} {a['n']:5d} {err.n_unmatched:4d} {init} {1e3 * a['pos_mean']:7.2f} "
+    line = (f"{label:<34} {a['n']:5d} {err.n_unmatched:4d} {init} {1e3 * a['pos_mean']:7.2f} "
             f"{1e3 * a['pos_rms']:7.2f} {1e3 * a['pos_max']:7.2f} {1e3 * a['pos_final']:7.2f} "
             f"{1e3 * a['rot_mean']:6.2f} {1e3 * a['rot_max']:6.2f}")
+    return f"{line}  lost {run.lost}" if run.localized else line
 
 
 HEADER = (f"{'run':<34} {'rows':>5} {'unm':>4} {'init mm':>7} {'mean mm':>7} {'rms mm':>7} {'max mm':>7} "
@@ -203,9 +201,26 @@ def within_bound(err) -> list[str]:
     return bad
 
 
+def print_perturbed(ctr: str) -> None:
+    """Run (a) from each of `perturbed_hints()`, one row per hint."""
+    print("\nPerturbed hints, run (a), mslam_sim.jsonc (default window 0.5 m, 15 deg)")
+    print(f"{'hint error':<30} {'accepted':<10} {'init mm':>8} {'init mrad':>9} {'mean mm':>8} {'rms mm':>7} "
+          f"{'max mm':>7} {'final mm':>8} {'rot mean':>8} {'rot max':>8}")
+    for k, (label, hint) in enumerate(perturbed_hints()):
+        run = bench(f"p{k:02d}", ctr, CONFIG, REL_REC, map_path=GT_MAP, hint=hint)
+        err = errors(run, REL_GT, "world")
+        if err is None:
+            print(f"{label:<30} no ({run.reason or run.state})")
+            continue
+        a, i = err.stats("after"), err.stats("init")
+        print(f"{label:<30} {'yes':<10} {1e3 * i['pos_mean']:8.2f} {1e3 * i['rot_mean']:9.2f} "
+              f"{1e3 * a['pos_mean']:8.2f} {1e3 * a['pos_rms']:7.2f} {1e3 * a['pos_max']:7.2f} "
+              f"{1e3 * a['pos_final']:8.2f} {1e3 * a['rot_mean']:8.2f} {1e3 * a['rot_max']:8.2f}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--container", default="bold_lichterman", help="the running dev container (repo at /workspaces/mslam)")
+    ap.add_argument("--container", default="mslam-claude", help="the running dev container (repo at /workspaces/mslam)")
     ap.add_argument("--check", action="store_true", help="exit 1 when run (a) is not accepted or exceeds BOUND")
     ap.add_argument("--perturbed", action="store_true", help="also run (a) with perturbed hints")
     ap.add_argument("--record", action="store_true", help="re-record the recordings and ground-truth logs")
@@ -250,19 +265,7 @@ def main() -> int:
         print(row(f"({tag}) mapping, {Path(config).name}", run, errors(run, LOOP_GT, "first")))
 
     if args.perturbed:
-        print("\nPerturbed hints, run (a), mslam_sim.jsonc (default window 0.5 m, 15 deg)")
-        print(f"{'hint error':<30} {'accepted':<10} {'init mm':>8} {'init mrad':>9} {'mean mm':>8} {'rms mm':>7} "
-              f"{'max mm':>7} {'final mm':>8} {'rot mean':>8} {'rot max':>8}")
-        for k, (label, hint) in enumerate(perturbed_hints()):
-            run = bench(f"p{k:02d}", ctr, CONFIG, REL_REC, map_path=GT_MAP, hint=hint)
-            err = errors(run, REL_GT, "world")
-            if err is None:
-                print(f"{label:<30} no ({run.reason or run.state})")
-                continue
-            a, i = err.stats("after"), err.stats("init")
-            print(f"{label:<30} {'yes':<10} {1e3 * i['pos_mean']:8.2f} {1e3 * i['rot_mean']:9.2f} "
-                  f"{1e3 * a['pos_mean']:8.2f} {1e3 * a['pos_rms']:7.2f} {1e3 * a['pos_max']:7.2f} "
-                  f"{1e3 * a['pos_final']:8.2f} {1e3 * a['rot_mean']:8.2f} {1e3 * a['rot_max']:8.2f}")
+        print_perturbed(ctr)
 
     if failures:
         print("\nOUTSIDE THE BOUND:\n  " + "\n  ".join(failures))

@@ -6,21 +6,14 @@ reconnect policy and the threads.
 """
 
 import logging
-import sys
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import grpc
 
 from keyframe_store import KeyframeChange, KeyframeStore
-from map_stream import ServerTooOldError, StreamEnd
-
-PROTO_GEN_DIR = Path(__file__).resolve().parent / "proto_gen"
-if str(PROTO_GEN_DIR) not in sys.path:
-    sys.path.insert(0, str(PROTO_GEN_DIR))
-
-from proto_gen import slam_pb2  # noqa: E402
+from proto_gen import slam_pb2
+from resumable_stream import StreamEnd, consume_stream
 
 logger = logging.getLogger(__name__)
 
@@ -53,26 +46,11 @@ def stream_keyframes(
     request = slam_pb2.KeyframeStreamRequest(epoch=epoch, next_keyframe_id=next_id)
     logger.info("Streaming keyframes from epoch %d, keyframe %d", epoch, next_id)
 
-    call = stub.StreamKeyframes(request)
-    try:
-        for message in call:
-            if should_stop():
-                call.cancel()
-                return StreamEnd.STOPPED
-            change = store.apply(message)
-            logger.debug(
-                "Keyframe message %s: +%d keyframes, %d moved",
-                message.WhichOneof("payload"),
-                change.added,
-                change.moved,
-            )
-            if on_change is not None:
-                on_change(change)
-            if change.resync:
-                call.cancel()
-                return StreamEnd.RESYNC
-    except grpc.RpcError as exc:
-        if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
-            raise ServerTooOldError("the server does not implement StreamKeyframes") from exc
-        raise
-    return StreamEnd.COMPLETED
+    def apply(message: slam_pb2.KeyframeStreamMessage) -> KeyframeChange:
+        change = store.apply(message)
+        logger.debug(
+            "Keyframe message %s: +%d keyframes, %d moved", message.WhichOneof("payload"), change.added, change.moved
+        )
+        return change
+
+    return consume_stream("StreamKeyframes", stub.StreamKeyframes(request), apply, on_change, should_stop)

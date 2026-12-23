@@ -24,12 +24,13 @@ from confidence_status import (
     ConfidenceHistory,
     ConfidenceView,
     bar_html,
+    ellipsoid_for,
     led_html,
     localizability_html,
     numbers_html,
-    ellipsoid_for,
     window_html,
 )
+from led import ORANGE
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ class ConfidencePanel:
                 data=(empty, empty.copy(), empty.copy()),
                 series=(
                     uplot.Series(label="s"),
-                    uplot.Series(label="window max σ (mm)", stroke="#f76707", width=2, scale="mm"),
+                    uplot.Series(label="window max σ (mm)", stroke=ORANGE, width=2, scale="mm"),
                     uplot.Series(label="window min LiDAR pose share", stroke=LIDAR_COLOR, width=2, scale="share"),
                 ),
                 scales={

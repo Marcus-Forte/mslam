@@ -26,6 +26,7 @@ needs. Sensor frame: x forward, y left, z up; azimuth is measured from +x toward
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Protocol
 
@@ -38,9 +39,10 @@ MID360_BEAMS = 4
 
 MID360_POINTS_PER_SCAN = 9600
 MID360_POINTS_PER_SECOND = 200_000
-MID360_SCAN_PERIOD_NS = 48_000_000
 MID360_EL_MIN_DEG = -7.0
 MID360_EL_MAX_DEG = 52.0
+
+log = logging.getLogger("msim.pattern")
 
 
 class ScanPattern(Protocol):
@@ -210,9 +212,6 @@ def load_pattern(spec: str | None, points_per_second: int = MID360_POINTS_PER_SE
     * `rosette`: the synthetic approximation.
     * a file path: an .npz written by `msim gen-pattern` (e.g. from another recording), or an .npy table.
     """
-    import logging
-
-    log = logging.getLogger("msim.pattern")
     if spec == "rosette":
         return RosettePattern(points_per_second)
     if spec is None or spec == "measured":

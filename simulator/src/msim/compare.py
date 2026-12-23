@@ -160,12 +160,12 @@ class Errors:
     def stats(self, rows: str = "all") -> dict:
         """Figures of `all`, `init` (the rows before the first tracked one) or `after` (from it on) matched rows."""
         mask = {"all": np.ones(self.n, bool), "init": ~self._after(), "after": self._after()}[rows]
-        pe, re = self.pos_err[mask], self.rot_err[mask]
+        pe, rot = self.pos_err[mask], self.rot_err[mask]
         if len(pe) == 0:
             return {"n": 0}
         return {"n": int(len(pe)), "pos_mean": float(pe.mean()), "pos_rms": float(np.sqrt((pe ** 2).mean())),
-                "pos_max": float(pe.max()), "pos_final": float(pe[-1]), "rot_mean": float(re.mean()),
-                "rot_max": float(re.max()), "rot_final": float(re[-1])}
+                "pos_max": float(pe.max()), "pos_final": float(pe[-1]), "rot_mean": float(rot.mean()),
+                "rot_max": float(rot.max()), "rot_final": float(rot[-1])}
 
     @staticmethod
     def _line(s: dict) -> str:
@@ -187,6 +187,22 @@ class Errors:
         return text
 
 
+def init_split(header: list[str], est: Trajectory, after_init: int | None = None) -> tuple[int, str]:
+    """How many leading estimate rows are not tracked ones, and the rule that says so (0, "": no split).
+
+    `after_init` if given, else what the TUM header tells: a localization's repeated accepted pose, or the seed
+    scans of a mapping run."""
+    if after_init is not None:
+        return after_init, f"first {after_init} rows, given"
+    if any(h.startswith("frame = map (localized against") for h in header):
+        rows = leading_identical_rows(est)
+        return rows, f"first {rows} rows, the repeated accepted pose"
+    rows = seed_rows(header)
+    if rows > 0:
+        return rows, f"first {rows} rows, the mapping's seed scans at the identity"
+    return 0, ""
+
+
 def compare(gt: Trajectory, est: Estimate | Trajectory, est_offset_ns: int | None = None, frame: str = "first",
             frame_of: Trajectory | None = None, after_init: int | None = None) -> Errors:
     """Match each estimate row to the GT row at `stamp + offset` and measure the pose errors in the frame of the estimate.
@@ -194,8 +210,7 @@ def compare(gt: Trajectory, est: Estimate | Trajectory, est_offset_ns: int | Non
     The offset is the estimate's own (47.995 ms for the bench_slam CSV, stamped with the first point, 0 for a TUM
     file, stamped with the last point like the ground truth) unless `est_offset_ns` is given. `frame` and `frame_of`
     choose the ground truth's frame, see `reference_frame`. `after_init` is the number of leading estimate rows that
-    belong to the localization's init window or to the mapping's seed scans (None: found by `leading_identical_rows`
-    when the TUM header says the run localized, or the header's `seed rows = N`; 0: no split)."""
+    belong to the localization's init window or to the mapping's seed scans (None: see `init_split`; 0: no split)."""
     header: list[str] = []
     if isinstance(est, Estimate):
         header, offset, traj = est.header, est.offset_ns, est.traj
@@ -212,12 +227,5 @@ def compare(gt: Trajectory, est: Estimate | Trajectory, est_offset_ns: int | Non
     perr = np.linalg.norm(traj.p[ei] - ref.p[gi], axis=1)
     rerr = np.array([np.linalg.norm(so3_log(ref.R[g].T @ traj.R[e])) for e, g in zip(ei, gi)])
     path = float(np.linalg.norm(np.diff(ref.p, axis=0), axis=1).sum())
-    init, rule = 0, ""
-    if after_init is not None:
-        init, rule = after_init, f"first {after_init} rows, given"
-    elif any(h.startswith("frame = map (localized against") for h in header):
-        init = leading_identical_rows(traj)
-        rule = f"first {init} rows, the repeated accepted pose"
-    elif seed_rows(header) > 0:
-        init, rule = seed_rows(header), f"first {seed_rows(header)} rows, the mapping's seed scans at the identity"
+    init, rule = init_split(header, traj, after_init)
     return Errors(len(pairs), perr, rerr, path, len(traj.t_ns), ei, init, rule)

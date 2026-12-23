@@ -6,7 +6,8 @@ import grpc
 
 from tests.helpers import make_chunk, slam_pb2
 from map_store import MapChange, MapStore, ResumePosition
-from map_stream import ServerTooOldError, StreamEnd, stream_map
+from map_stream import stream_map
+from resumable_stream import ServerTooOldError, StreamEnd
 
 
 class FakeCall:

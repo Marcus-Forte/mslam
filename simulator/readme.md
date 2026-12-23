@@ -172,7 +172,7 @@ It prints the matched rows and position error (mean, rms, max, final) and rotati
 
 `test/localization_truth.py` (repo root; host, drives the dev container) builds the ground-truth map and measures the localization of Step 8 of `docs/localization_history.md`:
 
-    uv run --project simulator python test/localization_truth.py [--container bold_lichterman] [--check] [--perturbed] [--record]
+    uv run --project simulator python test/localization_truth.py [--container mslam-claude] [--check] [--perturbed] [--record]
 
 It converts `out/localization/loop_gt.csv` to TUM (`gt-to-tum`, world), builds the map from it with `dense_cloud` (0.05 m voxels) and a SLAM map of the loop (`bench_slam --save-map`, pose graph) if they are missing, runs `bench_slam --map ... --initial-pose ...` with the true start for the relocalize trajectory in each map (a, c), for the loop in the truth map (d) and the mapping runs against truth (e), compares them with `msim compare` and prints one table. `--perturbed` adds hints off by 0.1 to 0.5 m and 5 to 15 deg; `--check` exits 1 when run (a) is not accepted, loses a scan, or exceeds its bound (`BOUND` in the script); `--record` re-records `out/localization/*.pbscan` and the logs (headless, unpaced, `--no-wait-for-clients`, measured pattern, no noise, seed 0: byte-identical to the files of Step 0b). It needs the recordings in `out/localization/` (git-ignored) and uses `test/integration/mslam_sim.jsonc` and `mslam_sim_pose_graph.jsonc`: the integration configs with `min_intensity` 0 (with 50 the scene's start view is rejected as degenerate; see the note in them).
 

@@ -1,33 +1,22 @@
 // Dense point cloud from a recording and a trajectory. No SLAM runs.
 //
-//   dense_cloud -c <mslam config.jsonc> -t <trajectory> -o <out.ply>
-//               [--voxel <m>] [--min-distance <m>] [--max-distance <m>]
-//               [--min-intensity <v>] [--every <n>] [--no-deskew]
-//               [--deskew-translation <on|off>] [--max-time-diff <ms>]
-//               <recording.pbscan>
+// The cloud is written as it goes, so it is never held in memory; a failed run
+// leaves no output file. The exact semantics are in mslam/slam/DenseCloud.hh.
 //
-// Every scan of the recording that has a pose in the trajectory (the CSV
-// `bench_slam --trajectory` writes, or the TUM file `bench_slam --tum` and
-// `mslam -t` write; run with the same config) is deskewed as the SLAM pipeline
-// deskews it, range and intensity filtered but not voxel thinned (unless
-// --voxel is given), and moved by its pose into one binary PLY that is written
-// as it goes, so the cloud is never held in memory. Points that are exactly
-// (0, 0, 0), the driver's misses, are never written. See
-// mslam/slam/DenseCloud.hh for the exact semantics and readme.md.
-//
-// A summary goes to stdout, warnings and errors to stderr. The exit code is 1
-// on an error, also when no scan of the recording has a pose in the trajectory
-// (then no output file is left).
+// Synopsis: usage() below. Options and output: readme, "Dense point cloud from
+// a trajectory".
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/slam/DenseCloud.hh"
 #include "mslam/slam/DenseCloudExport.hh"
 #include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PointCloudIO.hh"
+#include "mslam/utils/CommandLine.hh"
 
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
-#include <charconv>
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -86,7 +75,7 @@ struct Arguments {
   std::string config_path;
   std::string trajectory_path;
   std::string output_path;
-  std::string recording_path;
+  std::optional<std::string> recording_path;
   std::optional<float> voxel;
   std::optional<float> min_distance;
   std::optional<float> max_distance;
@@ -97,125 +86,99 @@ struct Arguments {
   std::optional<double> max_time_diff_ms;
 };
 
+/// cli::parseNumber() with the messages of this tool; a floating-point value
+/// must be finite.
 template <typename T>
-bool parseNumber(std::string_view option, std::string_view text, T &value) {
-  const auto [end, error] =
-      std::from_chars(text.data(), text.data() + text.size(), value);
-  if (text.empty() || error != std::errc{} ||
-      end != text.data() + text.size()) {
+std::optional<T> parseValue(std::string_view option, std::string_view text) {
+  const std::optional<T> value = mslam::cli::parseNumber<T>(text);
+  if (!value) {
     std::fprintf(stderr, "error: invalid value '%.*s' for %.*s\n",
                  static_cast<int>(text.size()), text.data(),
                  static_cast<int>(option.size()), option.data());
-    return false;
+    return std::nullopt;
   }
   if constexpr (std::is_floating_point_v<T>) {
-    if (!std::isfinite(value)) {
+    if (!std::isfinite(*value)) {
       std::fprintf(stderr, "error: %.*s must be finite\n",
+                   static_cast<int>(option.size()), option.data());
+      return std::nullopt;
+    }
+  }
+  return value;
+}
+
+/// The options that take a value (--no-deskew is the only one that does not).
+constexpr std::array<std::string_view, 10> k_value_options{
+    "-c",
+    "-t",
+    "-o",
+    "--voxel",
+    "--min-distance",
+    "--max-distance",
+    "--min-intensity",
+    "--every",
+    "--deskew-translation",
+    "--max-time-diff"};
+
+/// Stores @p text, the value of @p option (one of k_value_options). Reports a
+/// bad value and returns false.
+bool applyOption(std::string_view option, std::string_view text,
+                 Arguments &arguments) {
+  const auto set_float = [&](std::optional<float> &target) {
+    const auto value = parseValue<float>(option, text);
+    if (value) {
+      target = *value;
+    }
+    return value.has_value();
+  };
+  if (option == "-c") {
+    arguments.config_path = text;
+  } else if (option == "-t") {
+    arguments.trajectory_path = text;
+  } else if (option == "-o") {
+    arguments.output_path = text;
+  } else if (option == "--voxel") {
+    return set_float(arguments.voxel);
+  } else if (option == "--min-distance") {
+    return set_float(arguments.min_distance);
+  } else if (option == "--max-distance") {
+    return set_float(arguments.max_distance);
+  } else if (option == "--min-intensity") {
+    return set_float(arguments.min_intensity);
+  } else if (option == "--every") {
+    const auto every = parseValue<unsigned int>(option, text);
+    if (!every) {
+      return false;
+    }
+    if (*every < 1) {
+      std::fprintf(stderr, "error: --every must be at least 1\n");
+      return false;
+    }
+    arguments.every = *every;
+  } else if (option == "--deskew-translation") {
+    arguments.deskew_translation = mslam::cli::parseOnOff(text);
+    if (!arguments.deskew_translation) {
+      std::fprintf(stderr, "error: invalid value '%.*s' for %.*s (on|off)\n",
+                   static_cast<int>(text.size()), text.data(),
                    static_cast<int>(option.size()), option.data());
       return false;
     }
+  } else { // --max-time-diff
+    const auto value = parseValue<double>(option, text);
+    if (!value) {
+      return false;
+    }
+    if (*value < 0.0) {
+      std::fprintf(stderr, "error: --max-time-diff must not be negative\n");
+      return false;
+    }
+    arguments.max_time_diff_ms = *value;
   }
   return true;
 }
 
-// Returns false (after the caller prints the usage) on a malformed command
-// line. Options may appear anywhere.
-bool parseArguments(int argc, char **argv, Arguments &arguments) {
-  bool has_recording = false;
-  for (int i = 1; i < argc; ++i) {
-    const std::string_view arg = argv[i];
-    if (arg == "--no-deskew") {
-      arguments.no_deskew = true;
-      continue;
-    }
-    if (arg == "--deskew-translation") {
-      if (i + 1 >= argc) {
-        std::fprintf(stderr, "error: %s needs a value\n", argv[i]);
-        return false;
-      }
-      const std::string_view value = argv[++i];
-      if (value != "on" && value != "off") {
-        std::fprintf(stderr, "error: invalid value '%.*s' for %s (on|off)\n",
-                     static_cast<int>(value.size()), value.data(), argv[i - 1]);
-        return false;
-      }
-      arguments.deskew_translation = value == "on";
-      continue;
-    }
-    if (arg == "--max-time-diff") {
-      if (i + 1 >= argc) {
-        std::fprintf(stderr, "error: %s needs a value\n", argv[i]);
-        return false;
-      }
-      double value = 0.0;
-      if (!parseNumber(arg, argv[++i], value)) {
-        return false;
-      }
-      if (value < 0.0) {
-        std::fprintf(stderr, "error: --max-time-diff must not be negative\n");
-        return false;
-      }
-      arguments.max_time_diff_ms = value;
-      continue;
-    }
-    std::string *text_target = nullptr;
-    std::optional<float> *float_target = nullptr;
-    if (arg == "-c") {
-      text_target = &arguments.config_path;
-    } else if (arg == "-t") {
-      text_target = &arguments.trajectory_path;
-    } else if (arg == "-o") {
-      text_target = &arguments.output_path;
-    } else if (arg == "--voxel") {
-      float_target = &arguments.voxel;
-    } else if (arg == "--min-distance") {
-      float_target = &arguments.min_distance;
-    } else if (arg == "--max-distance") {
-      float_target = &arguments.max_distance;
-    } else if (arg == "--min-intensity") {
-      float_target = &arguments.min_intensity;
-    } else if (arg == "--every") {
-      if (i + 1 >= argc) {
-        std::fprintf(stderr, "error: %s needs a value\n", argv[i]);
-        return false;
-      }
-      unsigned int every = 0;
-      if (!parseNumber(arg, argv[++i], every)) {
-        return false;
-      }
-      if (every < 1) {
-        std::fprintf(stderr, "error: --every must be at least 1\n");
-        return false;
-      }
-      arguments.every = every;
-      continue;
-    } else if (arg.size() > 1 && arg[0] == '-') {
-      std::fprintf(stderr, "error: unknown option %s\n", argv[i]);
-      return false;
-    } else {
-      if (has_recording) {
-        std::fprintf(stderr, "error: only one recording is accepted\n");
-        return false;
-      }
-      arguments.recording_path = arg;
-      has_recording = true;
-      continue;
-    }
-    if (i + 1 >= argc) {
-      std::fprintf(stderr, "error: %s needs a value\n", argv[i]);
-      return false;
-    }
-    if (text_target != nullptr) {
-      *text_target = argv[++i];
-    } else {
-      float value = 0.0F;
-      if (!parseNumber(arg, argv[++i], value)) {
-        return false;
-      }
-      *float_target = value;
-    }
-  }
-
+/// What must hold once every argument is read.
+bool checkArguments(const Arguments &arguments) {
   const auto require = [](bool present, const char *what) {
     if (!present) {
       std::fprintf(stderr, "error: %s is required\n", what);
@@ -225,7 +188,7 @@ bool parseArguments(int argc, char **argv, Arguments &arguments) {
   if (!(require(!arguments.config_path.empty(), "-c <config>") &&
         require(!arguments.trajectory_path.empty(), "-t <trajectory>") &&
         require(!arguments.output_path.empty(), "-o <out.ply>") &&
-        require(has_recording, "the recording"))) {
+        require(arguments.recording_path.has_value(), "the recording"))) {
     return false;
   }
   if (arguments.voxel.has_value() && *arguments.voxel < 0.0F) {
@@ -233,6 +196,35 @@ bool parseArguments(int argc, char **argv, Arguments &arguments) {
     return false;
   }
   return true;
+}
+
+// Returns false (after the caller prints the usage) on a malformed command
+// line. Options may appear anywhere.
+bool parseArguments(int argc, char **argv, Arguments &arguments) {
+  mslam::cli::Arguments command_line(argc, argv);
+  while (command_line.next()) {
+    const std::string_view argument = command_line.current();
+    if (argument == "--no-deskew") {
+      arguments.no_deskew = true;
+    } else if (command_line.isOption()) {
+      if (std::ranges::find(k_value_options, argument) ==
+          k_value_options.end()) {
+        std::fprintf(stderr, "error: unknown option %s\n",
+                     command_line.current());
+        return false;
+      }
+      const char *value = command_line.requiredValue();
+      if (value == nullptr || !applyOption(argument, value, arguments)) {
+        return false;
+      }
+    } else if (arguments.recording_path) {
+      std::fprintf(stderr, "error: only one recording is accepted\n");
+      return false;
+    } else {
+      arguments.recording_path = argument;
+    }
+  }
+  return checkArguments(arguments);
 }
 
 void requireFile(const std::string &path, const char *what) {
@@ -270,22 +262,26 @@ denseCloudProvenance(const Arguments &arguments,
                      provenanceFloat(parameters.max_distance)),
       provenanceLine("dense.every", provenanceInteger(parameters.every)),
       provenanceLine("trajectory", arguments.trajectory_path),
-      provenanceLine("recording", arguments.recording_path),
+      provenanceLine("recording", *arguments.recording_path),
       provenanceLine("config", arguments.config_path),
   };
 }
 
-int run(const Arguments &arguments) {
-  // Everything that can fail cheaply fails before the recording is read.
-  if (std::filesystem::path(arguments.recording_path).extension() !=
-      ".pbscan") {
-    throw std::runtime_error("unsupported recording " +
-                             arguments.recording_path + " (expected .pbscan)");
+/// The run's inputs exist and are of a kind that can be read; checked before
+/// anything is loaded.
+void checkInputs(const Arguments &arguments) {
+  const std::string &recording = *arguments.recording_path;
+  if (std::filesystem::path(recording).extension() != ".pbscan") {
+    throw std::runtime_error("unsupported recording " + recording +
+                             " (expected .pbscan)");
   }
-  requireFile(arguments.recording_path, "recording");
+  requireFile(recording, "recording");
   requireFile(arguments.config_path, "config");
   requireFile(arguments.trajectory_path, "trajectory");
+}
 
+/// The config file with the command line's deskew switches applied.
+mslam::SlamConfiguration loadConfiguration(const Arguments &arguments) {
   mslam::JsonConfig json_config(arguments.config_path);
   json_config.load();
   auto config = json_config.getConfig();
@@ -307,6 +303,14 @@ int run(const Arguments &arguments) {
                                error.what());
     }
   }
+  return config;
+}
+
+/// The SLAM run's preprocessing with the overrides and the export's own
+/// settings of the command line.
+mslam::DenseCloudParameters
+exportParameters(const Arguments &arguments,
+                 const mslam::SlamConfiguration &config) {
   auto parameters = mslam::DenseCloudParameters::fromConfig(config);
   if (arguments.max_time_diff_ms.has_value()) {
     parameters.max_time_diff_ns = static_cast<std::uint64_t>(
@@ -321,8 +325,14 @@ int run(const Arguments &arguments) {
   parameters.max_distance = arguments.max_distance.value_or(0.0F);
   parameters.voxel_size = arguments.voxel.value_or(0.0F);
   parameters.every = arguments.every.value_or(1U);
+  return parameters;
+}
 
-  const auto trajectory = mslam::loadTrajectory(arguments.trajectory_path);
+/// Loads the trajectory, warning when it was made with another deskew mode.
+mslam::Trajectory
+loadRunTrajectory(const Arguments &arguments,
+                  const mslam::DenseCloudParameters &parameters) {
+  auto trajectory = mslam::loadTrajectory(arguments.trajectory_path);
   if (trajectory.size() == 0) {
     throw std::runtime_error("trajectory has no rows: " +
                              arguments.trajectory_path);
@@ -331,29 +341,45 @@ int run(const Arguments &arguments) {
           mslam::trajectoryModeWarning(trajectory, parameters.deskewMode())) {
     std::fprintf(stderr, "warning: %s\n", warning->c_str());
   }
+  return trajectory;
+}
 
-  auto logger = spdlog::stderr_color_mt("dense_cloud");
-  logger->set_level(spdlog::level::warn);
+std::string noScanHasAPose(const Arguments &arguments,
+                           mslam::TrajectoryStamp stamp) {
+  return "no scan of " + *arguments.recording_path + " has a pose in " +
+         arguments.trajectory_path +
+         (stamp == mslam::TrajectoryStamp::ScanEnd
+              ? " (the scan end is matched to the row's time within "
+                "--max-time-diff; is it the trajectory of this recording, "
+                "and the config's preprocessor.points_per_second the one "
+                "of that run?)"
+              : " (timestamps are matched exactly; is it the trajectory of "
+                "this recording?)");
+}
 
+/// What the export wrote.
+struct Export {
+  mslam::DenseCloudExportResult result;
+  std::uintmax_t bytes = 0;
+  double seconds = 0.0;
+};
+
+/// Writes the cloud. Leaves no output file when it fails or when no scan has a
+/// pose.
+Export writeCloud(const Arguments &arguments,
+                  const mslam::Trajectory &trajectory,
+                  const mslam::DenseCloudParameters &parameters,
+                  const std::shared_ptr<spdlog::logger> &logger) {
   const auto start = std::chrono::steady_clock::now();
   // Opened first, so an unwritable path fails before the recording is read.
   mslam::PlyPointCloudWriter writer(
       arguments.output_path, denseCloudProvenance(arguments, parameters));
-  mslam::DenseCloudExportResult result;
+  Export written;
   try {
-    result = mslam::exportDenseCloud(arguments.recording_path, trajectory,
-                                     parameters, writer, logger);
-    if (result.stats.scans_with_pose == 0) {
-      throw std::runtime_error(
-          "no scan of " + arguments.recording_path + " has a pose in " +
-          arguments.trajectory_path +
-          (trajectory.stamp() == mslam::TrajectoryStamp::ScanEnd
-               ? " (the scan end is matched to the row's time within "
-                 "--max-time-diff; is it the trajectory of this recording, "
-                 "and the config's preprocessor.points_per_second the one "
-                 "of that run?)"
-               : " (timestamps are matched exactly; is it the trajectory of "
-                 "this recording?)"));
+    written.result = mslam::exportDenseCloud(
+        *arguments.recording_path, trajectory, parameters, writer, logger);
+    if (written.result.stats.scans_with_pose == 0) {
+      throw std::runtime_error(noScanHasAPose(arguments, trajectory.stamp()));
     }
   } catch (...) {
     // Do not leave a cloud that is not the one asked for.
@@ -361,11 +387,17 @@ int run(const Arguments &arguments) {
     std::filesystem::remove(arguments.output_path, ignored);
     throw;
   }
-  const auto bytes = writer.finish();
-  const double seconds =
+  written.bytes = writer.finish();
+  written.seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
           .count();
+  return written;
+}
 
+void printSummary(const Arguments &arguments, const Export &written,
+                  mslam::TrajectoryStamp stamp,
+                  const mslam::DenseCloudParameters &parameters) {
+  const auto &result = written.result;
   if (result.unmatched_rows > 0) {
     std::fprintf(stderr,
                  "warning: %zu of %zu trajectory rows match no scan of the "
@@ -378,7 +410,7 @@ int run(const Arguments &arguments) {
               stats.scans, stats.scans_with_pose, stats.scans_used,
               stats.scans_deskewed, result.trajectory_rows,
               result.unmatched_rows);
-  if (trajectory.stamp() == mslam::TrajectoryStamp::ScanEnd) {
+  if (stamp == mslam::TrajectoryStamp::ScanEnd) {
     std::printf("match: scan end exact=%zu near=%zu unmatched=%zu (max time "
                 "diff %.3f ms)\n",
                 stats.matched_exact, stats.matched_near, result.unmatched_rows,
@@ -400,7 +432,21 @@ int run(const Arguments &arguments) {
   std::printf("points: read=%zu kept=%zu\n", stats.points_read,
               stats.points_kept);
   std::printf("out: %s size=%ju bytes (%.1f s)\n",
-              arguments.output_path.c_str(), bytes, seconds);
+              arguments.output_path.c_str(), written.bytes, written.seconds);
+}
+
+int run(const Arguments &arguments) {
+  // Everything that can fail cheaply fails before the recording is read.
+  checkInputs(arguments);
+  const auto config = loadConfiguration(arguments);
+  const auto parameters = exportParameters(arguments, config);
+  const auto trajectory = loadRunTrajectory(arguments, parameters);
+
+  auto logger = spdlog::stderr_color_mt("dense_cloud");
+  logger->set_level(spdlog::level::warn);
+
+  const Export written = writeCloud(arguments, trajectory, parameters, logger);
+  printSummary(arguments, written, trajectory.stamp(), parameters);
   return 0;
 }
 

@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from camera_stream import STALE_AFTER_SEC, CameraSnapshot, CameraState, CameraStream
-from connection import led_row_html
+from led import led_row_html
 
 DISPLAY_RATE_HZ = 15.0
 

@@ -95,10 +95,10 @@ class MonitorTest(unittest.TestCase):
         stub = FakeStub([make_status(P.LOCALIZATION_STATE_TRACKING)])
         monitor = self.monitor(stub, [])
         monitor.poll_once()
-        self.assertEqual(monitor._latest_localization.state, P.LOCALIZATION_STATE_TRACKING)
+        self.assertEqual(monitor._localization.latest.state, P.LOCALIZATION_STATE_TRACKING)
         stub.status_error = FakeRpcError(grpc.StatusCode.UNAVAILABLE, "gone")
         monitor.poll_once()
-        self.assertEqual(monitor._latest_localization, LocalizationView())
+        self.assertEqual(monitor._localization.latest, LocalizationView())
 
     def test_the_callback_runs_at_start_and_on_changes_only(self) -> None:
         stub = FakeStub([make_status(P.LOCALIZATION_STATE_INITIALIZING), make_status(P.LOCALIZATION_STATE_TRACKING)])

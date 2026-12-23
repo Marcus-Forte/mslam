@@ -18,8 +18,8 @@ from typing import Any
 
 import numpy as np
 
-from connection import led_row_html
-from placement import matrix_to_wxyz
+from geometry import matrix_to_wxyz
+from led import AMBER, BLUE, GREEN, GREY, RED, led_row_html
 
 TRANSLATION_LOCALIZABILITY_GATE = 0.03
 """Fallback only: the server sends its gates in the window (`translation_localizability_gate`, the configured
@@ -31,11 +31,7 @@ ELLIPSOID_SIGMAS = 3.0
 """The ellipsoid is drawn at this many standard deviations."""
 HISTORY_SECONDS = 120.0
 
-GREEN = "#2fb344"
-AMBER = "#f59f00"
-RED = "#e03131"
-GREY = "#868e96"
-LIDAR_COLOR = "#228be6"
+LIDAR_COLOR = BLUE
 GROUP_COLORS = {"lidar": LIDAR_COLOR, "imu": "#be4bdb", "imu_prior": "#e64980"}
 """Fixed colours for the groups this viewer knows; any other name takes the next colour of FALLBACK_COLORS."""
 FALLBACK_COLORS = ("#12b886", "#fab005", "#fd7e14", "#15aabf", "#82c91e", "#7950f2")
@@ -102,11 +98,6 @@ class ScanView:
 
     def group(self, name: str) -> GroupView | None:
         return next((g for g in self.groups if g.name == name), None)
-
-    @property
-    def lidar_share(self) -> float:
-        lidar = self.group("lidar")
-        return lidar.share if lidar is not None else 0.0
 
     def sensor_covariance_matrix(self) -> np.ndarray | None:
         if len(self.sensor_covariance) != 36:

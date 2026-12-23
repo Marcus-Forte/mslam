@@ -1,8 +1,9 @@
-# mslam Core Class Model
+# mslam architecture
 
-This document summarizes the main runtime structure: the estimator (`Slam`),
-the per-scan sequence (`SlamPipeline`), the live loop (`SlamRunner`), the map
-(`IMap`) and the gRPC endpoint (`SlamServer`).
+The main runtime structure: the estimator (`Slam`), the per-scan sequence
+(`SlamPipeline`), the live loop (`SlamRunner`), the map (`IMap`) and the gRPC
+endpoint (`SlamServer`). Then one section per subject: scan data flow, time,
+deskew, IMU fusion, confidence, threads, pose graph, localization, switching.
 
 At a high level:
 - `Slam` is the state estimator: `Predict` (IMU dead reckoning) and `Update`
@@ -24,8 +25,10 @@ At a high level:
   `max_queued_scans` 1, and the comment in `main.cc` says a deeper queue is
   discarded on arrival, which disagrees with the 5: an open point).
 - `SlamServer` implements `ISlamOutput` (the pipeline publishes pose, scan and
-  map increment to it) and forwards the `Start` / `Stop` / `Reset` RPCs to an
-  `ISlamControl`. Neither the pipeline nor the runner depend on the server.
+  map increment to it) and forwards the control RPCs to an `ISlamControl`.
+  Neither the pipeline nor the runner depend on the server. Its two resumable
+  streams are classes of their own, each with its data, lock and epoch:
+  `MapStream` and `KeyframeStream`.
 - `CameraRelay` (config `camera`, remote sensor server only) is an
   `msensor::ICamera` over msensor's `RemoteCameraClient`, outside the SLAM
   layers: `SlamServer` serves it with msensor's `CameraServiceImpl` on the same
@@ -37,14 +40,16 @@ At a high level:
   loaded map, frozen) and an `IInitialAligner`, and decides when the estimator may
   run. Mapping with either strategy never creates it; see "Localization" and
   "Switching modes" below.
-- `VoxelHashMap` is the concrete `IMap` implementation and is selected by
-  configuration. Its points live in one contiguous pool, one fixed-size chunk
-  per voxel, behind a `tsl::robin_map`.
-- Registration: `IRegistration` is a pure interface (`Align(state, map, scan)`).
-  `PointToPlaneRegistration` implements it. `ImuRegistration` needs the
-  previous state and the preintegrated IMU data, so it is not an
-  `IRegistration` and exposes only its own `Align`. Both own an `IcpWorkspace`
-  (configuration, correspondence search, normals, constraint buffers).
+- With the pose-graph strategy the pipeline owns a `PoseGraphPublisher`: the back
+  end (`PoseGraphBackend`), the correction it gives to everything published, and
+  the record of what the output already has. See "Pose-graph strategy".
+- `VoxelHashMap` is the `IMap` implementation. Its points live in one contiguous
+  pool, one fixed-size chunk per voxel, behind a `tsl::robin_map`.
+- Registration: `PointToPlaneRegistration` registers a scan from a first guess;
+  `ImuRegistration` also takes the previous state and the preintegrated IMU data
+  and solves for both states. Each owns an `IcpWorkspace` (configuration,
+  correspondence search, normals, constraint buffers), which also holds the loop
+  over the ICP rounds that they share.
 - `SE3Manifold` (`SE3Manifold.hh`) is the pose manifold the registrations hand
   to moptim: 12 doubles `[R | t]` (the 3x4 matrix, column-major), a 6-vector
   tangent `[rho, omega]`, `plus(T, delta) = se3Exp(delta) * T`. The optimizer
@@ -60,169 +65,97 @@ At a high level:
 classDiagram
 direction LR
 
-class ISlam {
-	<<interface>>
-	+ResetPose()
-	+Predict(imuData)
-	+Update(lidarData)
+class SlamRunner {
+	live loop
 }
-
+class SensorInput {
+	queues of the sensor callbacks
+}
+class SlamPipeline {
+	per-scan sequence
+}
+class ImuScanSynchronizer {
+	IMU samples of a scan, by timestamp
+}
+class Preprocessor {
+	deskew and voxel filter
+}
+class ConfidenceMonitor {
+	log and warning
+}
+class Slam {
+	estimator: Predict, Update
+}
+class ImuRegistration {
+	pose, velocity and biases
+}
+class PointToPlaneRegistration {
+	pose only
+}
+class IcpWorkspace {
+	ICP rounds, constraints
+}
 class IMap {
 	<<interface>>
-	+addScan(scan) PointCloud
-	+getClosestNeighbor(query) Neighbor
-	+findClosestNeighbors(query, span~Neighbor~) size_t
-	+getClosestNNeighbors(query, N) vector~Neighbor~
-	+getPointCloudRepresentation() PointCloud
-	+prune(center, max_range, max_voxels)
-	+clear()
 }
-
-class Slam {
-	+Slam(logger, config, map)
-	+Predict(imuData)
-	+Update(scan)
-	+getPose() Pose3D
-	+getTransform() Affine3d
-	+resetTo(T, stampNs)
-	+changeFrame(T_new_old)
-	+setMap(map)
-	+map() shared_ptr~IMap~
-	-registration_ unique_ptr~IRegistration~
-	-imu_registration_ unique_ptr~ImuRegistration~
+class VoxelHashMap
+class PoseGraphPublisher {
+	correction, map re-sends
 }
-
-class SlamPipeline {
-	+SlamPipeline(slam, config, logger, output)
-	+pushImu(imu)
-	+imuCovers(scan) bool
-	+processSyncedScan(scan)
-	+processImu(imu)
-	+processScan(scan, imuSamples)
-	+reset()
-	+setMode(mode) ModeChange
-	+setPose(hint, hasZ, id) RequestOutcome
-	+timings() StageTimings
-	-preprocessor_ Preprocessor
-	-sync_ ImuScanSynchronizer
-	-localizer_ unique_ptr~Localizer~
+class PoseGraphBackend {
+	keyframes, loops, optimizer
 }
-
 class Localizer {
-	+wantsScan() bool
-	+onScan(imu, cloud, endNs) LocalizerDecision
-	+onTracked(fit, estimate, endNs) TrackTransition
-	+setPose(hint)
-	+reset()
-	+output() LocalizerOutput
+	state machine
 }
-
+class LocalizationMap {
+	frozen fine and coarse map
+}
 class IInitialAligner {
 	<<interface>>
-	+align(fine, coarse, window, force, hint) InitialAlignment
 }
 class InitialAligner
-
-class LocalizationMap {
-	+forStartup(clouds, params)$
-	+forSwitch(clouds, params)$
-	+registrationMap() shared_ptr~IMap~
-	+releaseForMapping() shared_ptr~VoxelHashMap~
-}
-
-class ImuScanSynchronizer {
-	+push(imu)
-	+covers(scan) bool
-	+take(scan, window)
-	+scanEndTimestamp(scan, pps)$ optional~uint64~
-}
-
-class SlamRunner {
-	+SlamRunner(pipeline, lidar, imu, config, logger)
-	+run(stopRequested)
-	+startProcessing()
-	+stopProcessing()
-	+requestReset()
-	+requestSetPose(hint, hasZ) id
-	+requestSetMode(mode) id
-}
-
 class ISlamOutput {
 	<<interface>>
-	+updatePose(pose)
-	+updateTransformedScan(scan)
-	+updateMapIncrement(increment)
-	+reset()
 }
-
 class ISlamControl {
 	<<interface>>
-	+startProcessing()
-	+stopProcessing()
-	+requestReset()
-	+requestSetPose(hint, hasZ) id
-	+requestSetMode(mode) id
-	+modeSwitchUnavailable() optional~string~
 }
-
-class IRegistration {
-	<<interface>>
-	+Align(state, map, scan) SlamState
-}
-
-class PointToPlaneRegistration
-class ImuRegistration {
-	+Align(state, map, scan, prev_state, preintegrator) SlamState
-}
-class IcpWorkspace
-
-class VoxelHashMap
-
-class SlamService_Service {
-	<<gRPC generated base>>
-	+GetMap(...)
-	+GetMapIncrements(...)
-	+StreamMap(...)
-	+GetTransformedScan(...)
-	+GetCorrespondences(...)
-	+GetPose(...)
-	+Start(...)
-	+Stop(...)
-	+Reset(...)
-}
-
 class SlamServer {
-	+start()
-	+stop()
-	+setControl(control)
-	-map_history_ vector~shared_ptr~PointCloud~~
-	-map_epoch_ uint64
-	-control_ ISlamControl*
-	-server_ unique_ptr~grpc::Server~
+	gRPC
 }
+class MapStream
+class KeyframeStream
+class CameraRelay
 
-ISlam <|.. Slam
-IMap <|.. VoxelHashMap
-IInitialAligner <|.. InitialAligner
-IRegistration <|.. PointToPlaneRegistration
-ISlamOutput <|.. SlamServer
-ISlamControl <|.. SlamRunner
-SlamService_Service <|-- SlamServer
-
+SlamRunner *-- SensorInput
 SlamRunner --> SlamPipeline : feeds
+ISlamControl <|.. SlamRunner
 SlamPipeline *-- ImuScanSynchronizer
+SlamPipeline *-- Preprocessor
+SlamPipeline *-- ConfidenceMonitor
 SlamPipeline --> Slam : Predict / Update
 SlamPipeline --> IMap : inserts scans (mapping only)
-SlamPipeline o-- Localizer : localization mode only
-Localizer *-- LocalizationMap : frozen fine and coarse VoxelHashMap
-Localizer --> IInitialAligner : first alignment
+SlamPipeline o-- PoseGraphPublisher : pose_graph only
+SlamPipeline o-- Localizer : localization only
 SlamPipeline --> ISlamOutput : publishes
-Slam --> IMap : registration map
-Slam --> IRegistration : scan matching
-Slam --> ImuRegistration : IMU+LiDAR optimization
-PointToPlaneRegistration *-- IcpWorkspace
+PoseGraphPublisher *-- PoseGraphBackend
+PoseGraphPublisher --> ISlamOutput : keyframes, map re-sends
+Slam --> IMap : registers against
+Slam *-- ImuRegistration
+Slam *-- PointToPlaneRegistration
 ImuRegistration *-- IcpWorkspace
-SlamServer --> ISlamControl : Start/Stop/Reset
+PointToPlaneRegistration *-- IcpWorkspace
+IMap <|.. VoxelHashMap
+Localizer *-- LocalizationMap
+Localizer --> IInitialAligner : first alignment
+IInitialAligner <|.. InitialAligner
+LocalizationMap *-- VoxelHashMap
+ISlamOutput <|.. SlamServer
+SlamServer --> ISlamControl : control RPCs
+SlamServer *-- MapStream
+SlamServer *-- KeyframeStream
+SlamServer --> CameraRelay : serves its frames
 ```
 
 ## Scan data flow
@@ -296,7 +229,7 @@ last point's time.
   the first point (the first packet), and
   `t_end = t0 + (N - 1) / preprocessor.points_per_second` the last. This is the
   rule `deskewInto` uses for the point times.
-- **Deskew reference.** All deskew overloads express the points in the sensor
+- **Deskew reference.** Both deskew modes express the points in the sensor
   frame at `t_end` (the last point is unchanged, the first is moved the most).
   Two modes, see "Deskew" below.
 - **Which IMU samples belong to a scan.** Those with `timestamp <= t_end`, not
@@ -317,8 +250,8 @@ last point's time.
   data and register LiDAR-only.
 - **Waiting.** `SlamRunner` feeds every IMU sample to `pushImu` as it arrives
   and holds a scan until `imuCovers(scan)` (the newest IMU timestamp reached
-  `t_end`), for at most `SlamRunner::kMaxImuWait` (50 ms: half a scan period,
-  ten IMU periods). On expiry it logs a warning, counts it and processes the
+  `t_end`), for at most `kMaxImuWait` (`SlamRunner.hh`; 50 ms: about one
+  scan period, ten IMU periods). On expiry it logs a warning, counts it and processes the
   scan with what has arrived. Scans are never reordered; the sensor input keeps
   one waiting scan, replacing it counts a dropped scan (logged). `bench_slam`
   holds a scan until coverage arrives or the recording ends.
@@ -740,7 +673,7 @@ re-send.
 
 ## Offline benchmark
 
-`test/bench_slam.cc` (target `bench_slam`, built on demand, not in CTest) reads a
+`test/bench_slam.cc` (target `bench_slam`, not in CTest) reads a
 `.pbscan` synchronously and drives `SlamPipeline` as fast as possible; see the
 readme for how to run it. `--strategy pose_graph` adds the back end's counters
 and the final pose in both frames.
@@ -849,7 +782,7 @@ so this is enforced in the types and not left as a convention.
   copy keep it. While localizing it is constant, from load to the end of the run.
   An `IMap` that does not keep one returns `nullopt` ("unknown").
 - What depends on it: the normal cache. `IcpWorkspace::begin` calls
-  `NormalEstimator::begin(map, max_entries)`, which keeps the cache when the map
+  `NormalEstimator::begin(map, max_cached_entries)`, which keeps the cache when the map
   pointer and the version are equal and not `nullopt` (a pointer alone is not
   enough: a new map can sit at the address of a destroyed one) and drops it
   otherwise, or above 2^18 entries. A normal is a pure function of the map's
@@ -986,10 +919,3 @@ they become the background, in order, so the frozen map is built the same and
 the stream does not carry hundreds of one-scan keyframes. `reset()` clears
 everything (the background, the segments and the offset included) in every mode; in
 localization it also leaves localization, see "Reset" above.
-
-## Notes
-
-- `SlamServer` is both a transport adapter (gRPC) and a live data publisher
-	for pose and point-cloud streams.
-- The map abstraction allows switching map backends without changing the SLAM
-	pipeline logic.

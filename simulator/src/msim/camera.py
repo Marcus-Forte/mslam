@@ -97,17 +97,6 @@ class CameraConfig:
                                      math.radians(self.roll_deg))
         return r_mount @ R_SENSOR_OPTICAL
 
-    def project(self, p_optical: np.ndarray) -> np.ndarray:
-        """Pixel (u, v), pixel-edge convention, of points (N, 3) in the optical frame."""
-        p = np.atleast_2d(p_optical)
-        cx, cy = self.principal_point
-        f = self.focal_px
-        return np.stack([f * p[:, 0] / p[:, 2] + cx, f * p[:, 1] / p[:, 2] + cy], axis=1)
-
-    def describe(self) -> str:
-        return (f"{self.width}x{self.height}, fovy {self.fovy_deg:g} deg, {self.rate_hz:g} Hz, position "
-                f"{self.position} m, yaw/pitch/roll {self.yaw_deg:g}/{self.pitch_deg:g}/{self.roll_deg:g} deg")
-
 
 @dataclass
 class CameraFrame:

@@ -7,8 +7,8 @@ import numpy as np
 
 from tests import helpers  # noqa: F401  (puts the client directory on sys.path)
 
-from follow import FollowMode, FollowView, apply, compose, heading, inverse  # noqa: E402
-from geometry import euler_xyz_to_wxyz  # noqa: E402
+from follow import FollowMode, FollowView  # noqa: E402
+from geometry import apply, compose, euler_xyz_to_wxyz, inverse, quaternion_heading  # noqa: E402
 
 
 def pose(x: float, y: float, z: float, roll: float = 0.0, pitch: float = 0.0, yaw: float = 0.0):
@@ -52,13 +52,13 @@ class FollowViewTest(unittest.TestCase):
     def test_position_yaw_follows_the_heading_but_not_roll_and_pitch(self) -> None:
         view = FollowView()
         view.set_mode(FollowMode.POSITION_YAW, wiggle(0))
-        start_heading = heading(on_screen_pose(view, wiggle(0))[0])
+        start_heading = quaternion_heading(on_screen_pose(view, wiggle(0))[0])
         for k in range(1, 50):
             p = wiggle(k)
             view.update(p)
             screen = on_screen_pose(view, p)
             np.testing.assert_allclose(screen[1], wiggle(0)[1], atol=1e-12)
-            self.assertAlmostEqual(heading(screen[0]), start_heading, places=9)
+            self.assertAlmostEqual(quaternion_heading(screen[0]), start_heading, places=9)
             # The world stays upright: its z axis is drawn vertical.
             np.testing.assert_allclose(rotation(view.root[0])[:, 2], [0, 0, 1], atol=1e-12)
 
@@ -101,7 +101,7 @@ class FollowViewTest(unittest.TestCase):
         view.set_mode(FollowMode.POSITION_YAW, pose(0, 0, 0, yaw=0.7))
         root = view.update(pose(1, 0, 0, yaw=0.7))
         up = pose(1, 0, 0, pitch=-math.pi / 2)  # x axis straight up
-        self.assertIsNone(heading(up[0]))
+        self.assertIsNone(quaternion_heading(up[0]))
         np.testing.assert_allclose(view.update(up)[0], root[0], atol=1e-12)
 
     def test_inverse(self) -> None:

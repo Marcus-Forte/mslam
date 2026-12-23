@@ -17,8 +17,9 @@
 
 ## Known gaps (current code)
 
-- **MSLAM-REQ-005/006:** The total per-scan time is not measured or checked. The logger is synchronous (stdout), the shipped config uses `debug`, and the SLAM thread copies data to the server under mutexes.
-- **MSLAM-REQ-004:** `GetCorrespondences` is declared but never published, and Start/Stop/Reset are unsynchronized with the SLAM loop.
-- **MSLAM-REQ-007:** No ground-truth data exists. The only check is a final-position loop-closure offset of 0.1 m, with no rotation check (heading ends about 0.49 rad off on `living_room_garden`).
-- **MSLAM-REQ-009:** No ground-truth map exists and map error is not measured. Map accuracy is also bounded by voxel resolution (`map.resolution` is 0.05 m in the shipped config but 0.5 m in the integration test config) and by map points inherited from pose error.
+- **MSLAM-REQ-005/006:** The time of a whole scan is neither logged nor checked against the deadline: the pipeline sums each stage over the run, and `bench_slam` prints the sums. The logger is synchronous (stdout); the shipped `config/mslam.jsonc` logs at `info`, `deployment/config/mslam.jsonc` at `debug`.
+- **MSLAM-REQ-004:** `Start`, `Stop` and `Reset` return OK without effect while no SLAM loop is attached (the server starts first).
+- **MSLAM-REQ-007:** The real recordings have no ground truth. Their only check is that `living_room_garden` ends within 0.1 m of its start, with no check of the rotation. The simulator has ground truth, but its world is noise-free by default.
+- **MSLAM-REQ-007.1:** The confidence is computed and exposed (log, `GetStatus`, `bench_slam`) but not calibrated: it is optimistic, because the point residuals are correlated.
+- **MSLAM-REQ-009:** No ground-truth map exists and the map error is not measured. It is also bounded by the voxel size (`map.resolution`: 0.05 m in the shipped config, 0.1 m in the integration configs) and by the pose error of the scans.
 - **MSLAM-REQ-010:** Accuracy is checked only against the noise-free simulator (`test/localization_truth.py --check`); on real recordings there is no ground truth, only self-localization and one cross-session pair (`test_slam_localization`). A Lost pose usually cannot recover by itself: the way back is a new start pose (`SetPose`).

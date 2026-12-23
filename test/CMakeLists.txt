@@ -22,6 +22,7 @@ add_subdirectory(integration)
 # Utilities and configuration.
 mslam_add_test(test_timing slam)
 mslam_add_test(test_parallel slam)
+mslam_add_test(test_command_line slam)
 mslam_add_test(test_json_config SOURCE_DIR mslam::config)
 # SOURCE_DIR: one test parses the shipped example config.
 mslam_add_test(test_registration_config SOURCE_DIR mslam::config)
@@ -50,6 +51,7 @@ mslam_add_test(test_scan_sequence_registration slam maps)
 mslam_add_test(test_slam slam)
 mslam_add_test(test_slam_pipeline slam maps)
 mslam_add_test(test_slam_server slam slam_io)
+mslam_add_test(test_server_streams slam_io)
 mslam_add_test(test_camera_relay slam slam_io msensor::sensors_grpc)
 
 # Pose graph.

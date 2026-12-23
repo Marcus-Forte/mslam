@@ -2,12 +2,14 @@
 
 // What the integration suites share: the live loop fed by the playback driver
 // on its own thread, and the output that counts what the pipeline finished.
+// The synchronous replay is PipelineReplay.hh, shared with the benchmarks.
 //
 // The live run is deterministic: the sensor input blocks the playback thread
 // instead of dropping (SensorOverflow::Block), the playback is unpaced, the IMU
 // wait is far longer than any scheduling stall, and the run starts and stops
 // on events, not on sleeps. Nothing in it is decided by the wall clock.
 
+#include "../PipelineReplay.hh"
 #include "msensor/interface/IImu.hh"
 #include "msensor/interface/ILidar.hh"
 #include "msensor/recorder/recording_driver.hh"
@@ -40,10 +42,6 @@ inline constexpr auto k_max_imu_wait = 30s;
 // Fails the test instead of hanging if the live run cannot finish.
 inline constexpr auto k_watchdog = 180s;
 
-/// Counts the scans the pipeline finished: it publishes exactly one transformed
-/// scan per processed scan, in every strategy and mode (a pose-graph run
-/// publishes map increments only for newly owned voxels, a localization run
-/// none, so those do not count scans).
 /// Every registered scan's published confidence (ISlamOutput::
 /// updateConfidence; the empty status of a reset is skipped). Written on the
 /// SLAM thread; read it once the run is over.
@@ -65,18 +63,18 @@ private:
   std::vector<ScanConfidenceStatus> statuses_;
 };
 
-class CountingOutput final : public ISlamOutput {
+/// Counts the scans the pipeline finished: it publishes exactly one transformed
+/// scan per processed scan, in every strategy and mode (a pose-graph run
+/// publishes map increments only for newly owned voxels, a localization run
+/// none, so those do not count scans).
+class CountingOutput final : public replay::SilentOutput {
 public:
-  void updatePose(const Pose3D &) override {}
   void updateTransformedScan(PointCloud) override {
     processed_scans_.fetch_add(1);
   }
-  using ISlamOutput::updateMapIncrement;
-  void updateMapIncrement(PointCloud) override {}
   void updateConfidence(const ConfidenceStatus &status) override {
     confidence_.record(status);
   }
-  void reset() override {}
 
   std::size_t processedScans() const { return processed_scans_.load(); }
   std::vector<ScanConfidenceStatus> confidence() const {
@@ -88,18 +86,12 @@ private:
   ConfidenceRecord confidence_;
 };
 
-/// Discards everything but the confidence (the synchronous replays).
-class ConfidenceOutput final : public ISlamOutput {
+/// Keeps the confidence only (the synchronous replays).
+class ConfidenceOutput final : public replay::SilentOutput {
 public:
-  void updatePose(const Pose3D &) override {}
-  void updateTransformedScan(PointCloud) override {}
-  using ISlamOutput::updateMapIncrement;
-  void updateMapIncrement(PointCloud) override {}
-  void updateMapIncrement(std::shared_ptr<const PointCloud>) override {}
   void updateConfidence(const ConfidenceStatus &status) override {
     confidence_.record(status);
   }
-  void reset() override {}
 
   std::vector<ScanConfidenceStatus> confidence() const {
     return confidence_.statuses();

@@ -38,13 +38,6 @@ opinion.
 - `Slam::ResetImuPreintegration()` resets the preintegrator with
   `previous_state_`'s biases, which `ResetPose()` never clears. After a Reset,
   the first window integrates with stale biases.
-- `GetCorrespondences` has a server handler and the viewer subscribes to it,
-  but nothing calls `SlamServer::updateCorrespondences`, so it never sends.
-  Publish it or remove it.
-- `SlamPipeline::initScan` rebuilds the map's full point copy on every seed
-  scan, only to log its size (at info level, the default).
-- The `GetMap` limit is given as about 300,000 points in the readme and about
-  250k in `docs/engineering_notes.md`; not re-measured.
 
 ### Estimator
 

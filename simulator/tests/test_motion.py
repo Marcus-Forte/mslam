@@ -106,3 +106,14 @@ def test_rect_loop_generator():
     d = rect_loop((0, 0), (4, 2), 1.0, 0.5, laps=2)
     assert d["waypoints"][0]["p"] == d["waypoints"][-1]["p"]
     assert len(d["waypoints"]) == 1 + 2 * 9
+
+
+def test_waypoint_headings_follow_travel_and_keep_the_last_one_where_there_is_none():
+    # north, then west (no yaw given), then a given yaw, then a waypoint whose neighbours coincide with it
+    wps = [Waypoint((0, 0, 1)), Waypoint((0, 1, 1)), Waypoint((-1, 1, 1), yaw=-np.pi / 2),
+           Waypoint((-1, 1, 1)), Waypoint((-1, 1, 1))]
+    traj = ScriptedTrajectory(wps)
+    yaw = [traj._ch_yaw.eval(t)[0] for t in traj.t]
+    assert np.allclose(yaw[:3], [np.pi / 2, 3 * np.pi / 4, 3 * np.pi / 2])     # unwrapped: -pi/2 is 3 pi/2
+    assert np.allclose(yaw[3:], [3 * np.pi / 2] * 2)        # no direction of travel there: held
+

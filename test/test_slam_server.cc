@@ -1605,4 +1605,119 @@ TEST(SlamServerStreamKeyframes, AnOutOfSequenceKeyframeIsIgnored) {
   EXPECT_EQ(message.added().id(), 1U);
 }
 
+// ---------------------------------------------------------------------------
+// The latest-value streams and the slices of the map history.
+
+// One GetMapIncrements or GetTransformedScan client.
+class CloudStream {
+public:
+  using Method = std::unique_ptr<grpc::ClientReader<sensors::PointCloud3>> (
+      sensors::SlamService::Stub::*)(grpc::ClientContext *,
+                                     const sensors::Empty &);
+
+  CloudStream(RunningServer &s, Method method) {
+    context.set_deadline(std::chrono::system_clock::now() +
+                         std::chrono::seconds(30));
+    reader = (s.stub.get()->*method)(&context, sensors::Empty{});
+  }
+  ~CloudStream() {
+    context.TryCancel();
+    reader->Finish();
+  }
+
+  // Points of the next message; -1 once the stream has ended.
+  int nextSize() {
+    sensors::PointCloud3 cloud;
+    return reader->Read(&cloud) ? cloud.x_size() : -1;
+  }
+
+  grpc::ClientContext context;
+  std::unique_ptr<grpc::ClientReader<sensors::PointCloud3>> reader;
+};
+
+TEST(SlamServerLatestStreams, ANewClientGetsTheLatestIncrementOnly) {
+  RunningServer rs;
+  rs.publish(1, 3);
+  rs.publish(1, 4);
+  CloudStream stream(rs, &sensors::SlamService::Stub::GetMapIncrements);
+  EXPECT_EQ(stream.nextSize(), 4);
+  rs.publish(1, 5);
+  EXPECT_EQ(stream.nextSize(), 5);
+}
+
+TEST(SlamServerLatestStreams, ClearingTheMapSendsNoIncrement) {
+  RunningServer rs;
+  rs.publish(1, 3);
+  CloudStream stream(rs, &sensors::SlamService::Stub::GetMapIncrements);
+  EXPECT_EQ(stream.nextSize(), 3);
+  rs.server.clearMap();
+  // Time for the handler to see the emptied slot and pass over it.
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  rs.publish(1, 6);
+  EXPECT_EQ(stream.nextSize(), 6);
+}
+
+TEST(SlamServerLatestStreams, TheTransformedScanIsStreamed) {
+  RunningServer rs;
+  rs.server.updateTransformedScan(cloudOf(3));
+  rs.server.updateTransformedScan(cloudOf(7));
+  CloudStream stream(rs, &sensors::SlamService::Stub::GetTransformedScan);
+  EXPECT_EQ(stream.nextSize(), 7);
+  rs.server.updateTransformedScan(cloudOf(2));
+  EXPECT_EQ(stream.nextSize(), 2);
+}
+
+TEST(SlamServerLatestStreams, StopEndsEveryKindOfStream) {
+  RunningServer rs;
+  rs.publish(1, 3);
+  rs.server.updateTransformedScan(cloudOf(3));
+  addKeyframes(rs.server, 0, 1);
+  CloudStream increments(rs, &sensors::SlamService::Stub::GetMapIncrements);
+  CloudStream scans(rs, &sensors::SlamService::Stub::GetTransformedScan);
+  KeyframeStream keyframes(rs);
+  EXPECT_EQ(increments.nextSize(), 3);
+  EXPECT_EQ(scans.nextSize(), 3);
+  keyframes.readEpoch();
+  KeyframeMessage message;
+  ASSERT_TRUE(keyframes.next(message));
+
+  const auto begin = Clock::now();
+  std::thread stopper([&] { rs.server.stop(); });
+  EXPECT_EQ(increments.nextSize(), -1);
+  EXPECT_EQ(scans.nextSize(), -1);
+  EXPECT_FALSE(keyframes.next(message));
+  stopper.join();
+  EXPECT_LT(Clock::now() - begin, std::chrono::seconds(3));
+}
+
+TEST(SlamServerStreamMap, ABacklogLongerThanOneSliceArrivesWhole) {
+  RunningServer rs;
+  const std::size_t n = 3 * mslam::kMaxQueuedPerStream + 5;
+  rs.publish(n, 2);
+  EXPECT_EQ(rs.server.accumulatedMap().size(), 2 * n);
+  MapStream stream(rs);
+  expectSequence(stream.readUntil(n), 0, n, 0, 2 * n);
+}
+
+TEST(SlamServerStreamMap, TheAccumulatedMapIsOfOneEpochDuringResets) {
+  RunningServer rs;
+  std::atomic<bool> done{false};
+  // Every copy must be a run 0, 1, 2, ...: a prefix of one epoch.
+  std::thread reader([&] {
+    while (!done.load()) {
+      const mslam::PointCloud map = rs.server.accumulatedMap();
+      for (std::size_t i = 0; i < map.size(); ++i) {
+        ASSERT_EQ(map[i].x, static_cast<float>(i));
+      }
+    }
+  });
+  for (int epoch = 0; epoch < 20; ++epoch) {
+    rs.server.clearMap();
+    rs.next_x = 0;
+    rs.publish(2 * mslam::kMaxQueuedPerStream, 1);
+  }
+  done.store(true);
+  reader.join();
+}
+
 } // namespace

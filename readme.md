@@ -1,18 +1,40 @@
 # mSLAM: Minimal SLAM by Marcus
 
+LiDAR-inertial SLAM in C++20 for the Livox Mid360: point-to-plane odometry
+coupled with the IMU, an optional pose graph with loop closure, and localization
+in a map made earlier. It runs on the sensor itself, on a remote sensor server or
+on a recording, and serves pose, scans and map over gRPC.
+
+- `client/` is the live viewer (Python), `viewer/` opens saved `.ply` maps in the
+  browser, `simulator/` stands in for the sensor (each has its own readme).
+- This file is the user guide. The design is in `docs/arch.md`, the theory in
+  `docs/study_manual.md`, the open work in `backlog.md`.
+
+## Build and test
+
+The toolchain is in the `mdnf1992/cpp-dev` image (arm64), which the repository's
+dev container uses:
+
+```bash
+git submodule update --init
+cmake --preset gcc && cmake --build --preset build-gcc   # output in build/gcc/
+ctest --preset gcc                                       # unit tests
+ctest --preset gcc-integration                           # replays of the recordings (Git LFS)
+```
+
 ## Configuration
 
-Check `config/mslam.jsonc` for the current SLAM configuration. The main SLAM binary loads this JSON file at startup. The configuration includes: 
+`mslam` reads its configuration, `config/mslam.jsonc`, at startup. It covers:
+
 - which sensors to use (IMU, LiDAR) and whether to forward the camera
   (`camera`, optional, default off: the SLAM server relays the images of a
   remote sensor server to viewers and does not use them; with `"remote_scanner":
   "local"` it logs a warning and runs without)
 - sensor source (local or remote)
 - logging level
-- map type (voxel or kdtree)
 - remote scanner address for live SLAM
 - scan preprocessing parameters (downsampling, deskewing)
-- map resolution
+- the map (voxel resolution, points per voxel, search radius, optional bounds)
 
 ### Configure log level
 
@@ -28,6 +50,7 @@ the field to `"info"` to show informational messages and more severe messages:
 ```
 
 Restart `mslam` after changing the value for the new level to take effect.
+`debug` also logs how long each prediction and each registration took.
 
 ### Deskew
 
@@ -92,23 +115,10 @@ publishes no per-unit calibration. `config/mslam.jsonc` and
 under `test/integration/` do not (the simulator has no lever arm, and the
 integration configs keep the references in AGENTS.md).
 
-Measured effect (2026-12-20, x86-64 Ubuntu 26.04 container, GCC 15,
-`bench_slam` with `test/integration/mslam.jsonc` plus the block above; "off" is
-the same binary without the block, so the last digits are this toolchain's and
-not the references in AGENTS.md; "wrong sign" is the translation negated):
-
-| Recording | First-round correction, mm: off / on / wrong sign | Final mean RMS, mm: off / on | Final pose moves |
-| --- | --- | --- | --- |
-| `living_room_garden` | 4.442 / 4.414 (-0.6 %) / 4.536 | 13.194 / 13.208 | 0.85 mm (0.0445 m from the origin in both) |
-| `full-house` | 5.622 / 5.529 (-1.7 %) / 5.670 | 10.278 / 10.239 | 0.17 mm |
-| `full-house-fast` | 9.383 / 9.343 (-0.4 %) / 9.580 | 12.398 / 12.346 | 0.29 mm |
-
-The right sign beats the wrong one on all three, but the effect is about 1 %:
-the lever arm puts 0.2 to 0.5 mm (median) into the IMU factor's position
-increment of a scan, against a modelled standard deviation of about 18 mm once
-`kImuWeight` (0.003) is applied. It does not let the weight go up either (with
-a temporary override, 0.01, 0.03 and 0.1 failed the same with and without it).
-Details in `docs/engineering_notes.md`, "IMU extrinsic".
+Measured on three hand-held recordings, the block lowers the mean first-round
+correction by 0.4 to 1.7 % and the negated translation raises it: right, but small
+here. It grows with the lever arm and with the angular acceleration (figures in
+`docs/engineering_notes.md`, "IMU extrinsic").
 
 ### Threads (oneTBB)
 
@@ -135,10 +145,9 @@ found, or with `-DMSLAM_WITH_TBB=OFF`, mslam is built sequential and a
 }
 ```
 
-History: mslam briefly replaced oneTBB by SYCL (DPC++, 2026-11-22 to 2026-11-24) and went
-back to oneTBB because SYCL was slower and a very large dependency; a leftover
-`slam.backend` key or top-level `sycl` block is rejected with an error naming
-`slam.num_threads`.
+A leftover `slam.backend` key or top-level `sycl` block is rejected with an error
+naming `slam.num_threads`: a SYCL back end was tried in November 2026 and removed,
+because it was slower and a very large dependency.
 
 ### Strategy
 
@@ -252,7 +261,7 @@ Build and run from the repository root:
 
 ```bash
 docker build -f deployment/Dockerfile -t mslam .
-docker run -it --rm -v ./config/:/config/ mslam mslam -c /config/mslam.json
+docker run -it --rm -v ./config/:/config/ mslam mslam -c /config/mslam.jsonc
 ```
 
 If you want a custom configuration, mount your JSON file into the container and
@@ -281,10 +290,10 @@ the SLAM at it as a remote sensor server:
 
 ```bash
 # Terminal 1: serve the recording (speed 1.0 = real time, 0 = as fast as possible)
-./build/gcc/playback_publisher -f test/data/rotate.pbscan -s 1.0 -p 50051
+./build/gcc/playback_publisher -f test/data/living_room_garden.pbscan -s 1.0 -p 50051
 
 # Terminal 2: run SLAM against the replay server
-./build/gcc/mslam -c config/mslam.jsonc   # remote_scanner points at 127.0.0.1:50051
+./build/gcc/mslam -c config/mslam.jsonc   # with remote_scanner set to 127.0.0.1:50051
 ```
 
 `playback_publisher` arguments:
@@ -639,9 +648,10 @@ the first tracked scan, and an IMU stall of about 5 s overflows the IMU queue.
 ### The `GetMap` limit
 
 `GetMap` sends the whole map in one gRPC message, and the server's message limit is
-64 MiB (`g_max_grpc_message_size`, `SlamServer.cc`): above that the call fails. At
-most 17 bytes a point, so from about 3.9 million points, and a client with gRPC's
-default 4 MiB receive limit already fails at about 300,000 points. Use `StreamMap`
+64 MiB (`g_max_grpc_message_size`, `SlamServer.cc`): above that the call fails. A
+point takes about 13 bytes (measured on the `living_room_garden` map), so that is
+about 5 million points, and a client with gRPC's default 4 MiB receive limit already
+fails at about 320,000 points. Use `StreamMap`
 (chunks of at most 65536 points by default, 200,000 at most; the viewer does): a
 localization start publishes the loaded map once through it, as chunks of at most 65536
 points. `mslam --save-map` and `bench_slam --save-map` are not subject to the limit
@@ -781,17 +791,6 @@ big-endian, faces) falls back to three's `PLYLoader`. The `intensity` colours
 are baked once into 8-bit RGB, and the scene is rendered on demand rather than
 every display refresh. See `viewer/README.md`.
 
-## Registration metrics
-
-3D registration has a point-to-point and a point-to-plane implementation
-(`PointToPointRegistration`, `PointToPlaneRegistration`). The main SLAM path uses
-point-to-plane: both `PointToPlaneRegistration` and the IMU-aided
-`ImuRegistration` use `Point3PlaneDistance`, a scalar point-to-plane residual
-with the analytical jacobian with respect to a left se(3) increment, through
-`moptim::AnalyticalCost`. The optimizer variable is the pose itself, stepped by
-`SE3Manifold` (a moptim manifold). Point-to-point still uses numerical
-differentiation.
-
 ## Confidence
 
 Each registered scan gets a confidence: how well the registration determined the
@@ -884,16 +883,6 @@ lidar_consistency, sigma0_mm, loc_t_min, loc_r_min` (empty when the scan has
 no valid confidence, `inf` for a sigma along a direction the LiDAR leaves free
 on a LiDAR-only scan).
 
-## Timing
-
-The runtime now logs timings for several parts of the SLAM pipeline, including:
-
-- correspondence search and optimization inside 3D registration
-- scan preprocessing
-- SLAM update / registration
-- scan transform
-- map and server publication
-
 ## Registering individual scans
 
 `register_scans` registers whole point clouds, in the order given on the command
@@ -978,10 +967,6 @@ the common frame:
 A key matches an input if it equals the argument as typed or its file name. A
 key that matches no input or more than one, and a value that is not six finite
 numbers, is an error.
-
-`register_scans2d` (`--target register_scans2d`, not built by default) is a
-small 2D point-to-point utility for pairwise experiments on `.ply` scans:
-`./build/gcc/register_scans2d scan1.ply scan2.ply`.
 
 ## Dense point cloud from a trajectory
 
@@ -1111,32 +1096,13 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
   host with numpy and scipy): thickness = standard deviation along the PCA
   normal of the neighbours within 0.1 m (`--radius`) of 20000 fixed query points
   (`--samples`), over the patches that are planar in every compared cloud, with
-  the median / mean / p90 and the median ratio to the first cloud. Measured
-  2026-12-07 (dev container, aarch64, GCC 16, `test/integration/mslam.jsonc`
-  unless noted, each dense cloud built in the mode of its trajectory unless
-  noted; "on" is `bench_slam --deskew-translation on --tum` then `dense_cloud
-  --deskew-translation on`, written out as then, before translation became the
-  default; "off" is the same with `off`), median / p90 thickness:
-  - Simulator `two_rooms` (measured pattern, 829 scans, noise-free; 4821
-    patches planar in all four clouds): ground-truth poses (msim `--gt-log`
-    converted to TUM) with translation deskew 0.04 / 0.07 mm, the same poses
-    rotation only 6.26 / 11.00 mm; the SLAM's translation-run trajectory with
-    translation deskew 0.20 / 0.73 mm, its rotation-only run rotation only
-    0.87 / 3.80 mm.
-  - `full-house-fast` (odometry; 7305 patches, three clouds compared): on
-    5.37 / 7.12 mm; off 6.51 / 9.26 mm, 1.215 times thicker at the median; the
-    translation trajectory built without the offline translation deskew (the
-    mismatch the warning is for) 11.75 / 14.32 mm. At a 0.05 m radius (on and
-    off only) 5.05 against 5.94 mm.
-  - `living_room_garden` with `mslam_pose_graph.jsonc` (15644 patches): on
-    4.67 / 7.22 mm; off 4.38 / 8.90 mm, median ratio 0.983. The median patch is
-    at the sensor's noise floor and the worst decile gains.
-  - With the right mode the deskew model is not the limit (ground truth plus
-    translation deskew is 0.04 mm on noise-free data); the pose estimate is.
-    Mixing modes is the largest error, hence the warning. The patch set depends
-    on which clouds are compared (on and off alone give 14832 patches, with
-    medians of 5.91 mm on and 8.22 mm off on `full-house-fast`), so compare
-    numbers from the same command only.
+  the median / mean / p90 and the median ratio to the first cloud. The patches
+  depend on which clouds are compared, so compare numbers from the same command
+  only. Two results (`docs/engineering_notes.md`, "`dense_cloud`"):
+  - In the right mode the pose estimate is the limit, not the deskew: with
+    ground-truth poses on noise-free data the planes are 0.04 mm thick.
+  - Mixing the modes is the largest error, hence the warning: 11.75 mm against
+    5.37 mm (median) on `full-house-fast`.
 
 ## Trajectory export (TUM)
 
@@ -1176,16 +1142,11 @@ build/gcc/mslam -c config/mslam.jsonc -t run.tum    # written when the run stops
   map pose `bench_slam` prints, to the last digit. The correction is constant
   within a keyframe and changes at the boundaries (a seam): `bench_slam` prints
   a `seams:` line with the size of that jump between neighbouring scans (count
-  and min / median / max of translation in mm and rotation in mrad). On
-  `living_room_garden` with `mslam_pose_graph.jsonc` it is 0.33 / 1.1 / 9.9 mm
-  and 0.10 / 0.66 / 11.0 mrad (74 seams); on `neighboorhood` with
-  `mslam_neighborhood.jsonc` it is 0.09 / 0.10 / 29.5 mm and 0.05 / 0.08 / 10.4
-  mrad (410 seams), measured 2026-12-08 with the translation deskew. With the
-  rotation-only deskew the same figures were 0.35 / 1.2 / 7.3 mm and 0.11 /
-  0.61 / 9.8 mrad, and on `neighboorhood` (with the 0.08 loop gate it needed
-  then) 0.08 / 0.09 / 137 mm, the largest seams at scan 3574 (about 171 s) and
-  scan 459; where the largest seams are now, and their cause, is not
-  investigated.
+  and min / median / max of translation in mm and rotation in mrad). The
+  median jump is 1.1 mm and the largest 9.9 mm on `living_room_garden`
+  (`mslam_pose_graph.jsonc`), 0.10 and 29.5 mm on `neighboorhood`
+  (`mslam_neighborhood.jsonc`); more in `docs/engineering_notes.md`,
+  "Trajectory export (TUM)".
 - With `preprocessor.deskew_translation` on (the default of a config file
   whenever `deskew`, `imu` and `points_per_second` allow it), the deskew removes
   rotation and translation (IMU-predicted velocity at the scan end, gyro bias
@@ -1263,23 +1224,25 @@ re-checks the files it recompiles. To silence one finding, put
 
 ## Inspecting generated SIMD instructions
 
-The project compiles with `-march=native` (x86) / `-mcpu=native` (ARM) by default, set via the `MSLAM_CPU` cache variable (the `pi5` preset and the Docker image use `cortex-a76`). This allows the compiler to emit
-AVX/FMA instructions for Eigen operations. To verify which source lines produce
-SIMD code, disassemble an object file with line annotations:
+The project compiles with `-march=native` (x86) / `-mcpu=native` (ARM) by
+default, set via the `MSLAM_CPU` cache variable (the `pi5` preset and the Docker
+image use `cortex-a76`). This allows the compiler to emit AVX/FMA or NEON
+instructions for Eigen operations. To verify which source lines produce SIMD
+code, disassemble an object file with line annotations:
 
 ```bash
 # With source-line annotations (requires debug info, i.e. -g):
-objdump -d -l build/default/src/slam/CMakeFiles/slam.dir/Transform.cc.o
+objdump -d -l build/gcc/src/slam/CMakeFiles/slam.dir/Transform.cc.o
 
 # With interleaved source code:
-objdump -d -S build/default/src/slam/CMakeFiles/slam.dir/Transform.cc.o
+objdump -d -S build/gcc/src/slam/CMakeFiles/slam.dir/Transform.cc.o
 
 # Filter for SIMD instructions only:
-objdump -d build/default/src/slam/CMakeFiles/slam.dir/Transform.cc.o \
+objdump -d build/gcc/src/slam/CMakeFiles/slam.dir/Transform.cc.o \
   | grep -E "vmov|vadd|vmul|vfma|vbroadcast"
 
 # On ARM64 (NEON/SVE):
-objdump -d build/default/src/slam/CMakeFiles/slam.dir/Transform.cc.o \
+objdump -d build/gcc/src/slam/CMakeFiles/slam.dir/Transform.cc.o \
   | grep -E "fmla|fmul|fadd|ld1|st1|fmadd|fmsub"
 ```
 
@@ -1289,7 +1252,7 @@ The key functions to inspect:
 |---|---|---|
 | `Transform.cc.o` | `transformCloud(Affine3d, ...)` | Per-point affine transform (hot loop, uses AVX2 ymm registers) |
 | `Transform.cc.o` | `toAffine(..., rx, ry, rz)` | Rotation matrix construction from Euler angles |
-| `PointToPlaneRegistration.cc.o` | `Align3D` | 6×6 normal equation solve |
+| `PointToPlaneRegistration.cc.o` | `Align` | 6×6 normal equation solve |
 | `NormalEstimator.cc.o` | `estimate` | 3×3 covariance eigensolver |
 
 Replace the path after `CMakeFiles/slam.dir/` with any source file to inspect
@@ -1325,6 +1288,8 @@ velocity clamps, points selected and deskewed), the register split by part
 that must not alter the result can be checked by comparing it; the machine is
 noisy, so compare the minimum over several runs, alternating old and new
 binaries. It is not part of CTest.
+
+### `bench_slam` options
 
 `--save-map <file.ply>` (before or after the positional arguments) writes the
 final accumulated map: every map increment the pipeline published,
@@ -1375,39 +1340,7 @@ also a check of the parallel code:
 build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_garden.pbscan 5 --threads 4
 ```
 
-### Comparing thread counts and builds
-
-`test/bench_threads.py` (Python 3, no dependencies) runs `bench_slam`
-binaries at several `--threads` values. It runs them interleaved, in a rotated
-order every round. For each recording it prints each row's (label, thread
-count) minimum total, register, search, normals and solve times, the ratio to
-a reference row, the final pose, and that pose's distance from the
-reference's. Each `--run` is `LABEL=BINARY`, so a reference binary and a new
-one can be listed side by side:
-
-```bash
-test/bench_threads.py --run new=build/gcc/test/bench_slam \
-    --threads 1 2 4 0 --rounds 5 test/data/living_room_garden.pbscan test/data/rooms.pbscan
-```
-
-It exits with status 1 in any of these cases:
-
-- a run fails;
-- a row's pose changes between rounds, or a label's pose changes between
-  thread counts;
-- a pose is further from the reference's than `--tolerance-mm` /
-  `--tolerance-mrad` (default 0: poses of one commit are identical; raise them
-  to compare builds that differ in the last digits).
-
-Other options:
-
-- `--ref` names the reference row (`LABEL` or `LABEL:THREADS`; the first label
-  at the first `--threads` value by default).
-- `--strategy` overrides `slam.strategy`.
-- `--out <dir>` keeps every raw output.
-- `--history <file.jsonl>` appends one JSON line per row and recording (date,
-  commit, minimum times, pose), to follow the timings from one change to the
-  next.
+### `bench_slam` in localization, with mode switches and with the pose graph
 
 `--mode <mapping|localization>` overrides `slam.mode`, `--map <file.ply>` names
 the map to localize in (it overrides `localization.map`, a relative path is
@@ -1470,6 +1403,40 @@ integration config with `strategy` and a synchronous `pose_graph` block; with
 ```bash
 build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc test/data/living_room_garden.pbscan 1
 ```
+
+### Comparing thread counts and builds
+
+`test/bench_threads.py` (Python 3, no dependencies) runs `bench_slam`
+binaries at several `--threads` values. It runs them interleaved, in a rotated
+order every round. For each recording it prints each row's (label, thread
+count) minimum total, register, search, normals and solve times, the ratio to
+a reference row, the final pose, and that pose's distance from the
+reference's. Each `--run` is `LABEL=BINARY`, so a reference binary and a new
+one can be listed side by side:
+
+```bash
+test/bench_threads.py --run new=build/gcc/test/bench_slam \
+    --threads 1 2 4 0 --rounds 5 test/data/living_room_garden.pbscan test/data/full-house.pbscan
+```
+
+It exits with status 1 in any of these cases:
+
+- a run fails;
+- a row's pose changes between rounds, or a label's pose changes between
+  thread counts;
+- a pose is further from the reference's than `--tolerance-mm` /
+  `--tolerance-mrad` (default 0: poses of one commit are identical; raise them
+  to compare builds that differ in the last digits).
+
+Other options:
+
+- `--ref` names the reference row (`LABEL` or `LABEL:THREADS`; the first label
+  at the first `--threads` value by default).
+- `--strategy` overrides `slam.strategy`.
+- `--out <dir>` keeps every raw output.
+- `--history <file.jsonl>` appends one JSON line per row and recording (date,
+  commit, minimum times, pose), to follow the timings from one change to the
+  next.
 
 ### `bench_coverage`: how much of each scan lies on a map
 
@@ -1585,8 +1552,8 @@ thread. Stopping the server cancels camera streams still open after 1 s.
 
 `SlamService` (`grpc/slam.proto`) has these RPCs: `GetMap` and `GetMapIncrements`
 (deprecated), `StreamMap`, `StreamKeyframes`, `GetTransformedScan`,
-`GetCorrespondences`, `GetPose` (a stream), `Start`, `Stop`, `Reset`,
-`GetStatus`, and the two below.
+`GetPose` (a stream), `Start`, `Stop`, `Reset`, `GetStatus`, and the two
+below.
 
 - **`SetPose(x, y, [z], heading, position_sigma_m, heading_sigma_rad)`**
   (localization): a new initialization at that hint, from any state; the way out
@@ -1652,7 +1619,7 @@ synchronous replay bit for bit (`SlamLocalizationSwitch`).
 `SlamService.StreamMap` (`grpc/slam.proto`) streams the map as it grows, with a
 per-stream cursor like a Kafka offset. `GetMap` and `GetMapIncrements` still
 exist but are deprecated: `GetMap` sends the whole map in one message (over
-gRPC's default 4 MiB client limit at about 300,000 points) and
+gRPC's default 4 MiB client limit at about 320,000 points) and
 `GetMapIncrements` skips increments that arrive while it is sending.
 
 - An **offset** is an index into the history of map increments (one per

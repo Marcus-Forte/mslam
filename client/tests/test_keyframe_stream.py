@@ -5,7 +5,7 @@ import grpc
 
 from keyframe_store import KeyframeChange, KeyframeResume, KeyframeStore
 from keyframe_stream import stream_keyframes, uses_pose_graph
-from map_stream import ServerTooOldError, StreamEnd
+from resumable_stream import ServerTooOldError, StreamEnd
 from tests.helpers import make_added, make_epoch, make_pose, make_poses, slam_pb2
 from tests.test_map_stream import FakeCall, FakeRpcError
 

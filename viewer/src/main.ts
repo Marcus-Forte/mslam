@@ -17,6 +17,8 @@ import { RulerTool } from "./RulerTool";
 import { EdlPass } from "./EdlPass";
 
 const MAX_PIXEL_RATIO = 2;
+/** Where the camera starts, looking at the origin, and where the `r` key puts it back. */
+const HOME_CAMERA_POSITION = [1.25, -1.25, 0.95] as const;
 
 function requireElement<T extends Element>(selector: string, parent: ParentNode = document): T {
   const el = parent.querySelector<T>(selector);
@@ -53,7 +55,7 @@ class ViewerApp {
 
     this.camera = new PerspectiveCamera(55, 1, 0.01, 5000);
     this.camera.up.set(0, 0, 1);
-    this.camera.position.set(1.25, -1.25, 0.95);
+    this.camera.position.set(...HOME_CAMERA_POSITION);
 
     // No MSAA: with EDL on (the default) the scene goes into a non-multisampled
     // render target and only a full-screen quad reaches the canvas, so canvas MSAA
@@ -191,7 +193,7 @@ class ViewerApp {
 
       if (key === "r" && this.shouldHandleKeys()) {
         e.preventDefault();
-        this.camera.position.set(1.25, -1.25, 0.95);
+        this.camera.position.set(...HOME_CAMERA_POSITION);
         this.controls.target.set(0, 0, 0);
         this.controls.update();
         this.requestRender();

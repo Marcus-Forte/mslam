@@ -1,11 +1,10 @@
 # mslam study manual
 
 An onboarding guide to the theory behind mslam and to where each part lives in
-the code. Written on 2026-12-11 from the code at commit `8ebe4e4` and from
-`AGENTS.md`, `docs/arch.md`, `readme.md` and `backlog.md`. Figures are the
-2026-12-08 references unless marked otherwise. `AGENTS.md` is updated with
-every change and stays authoritative; this file is not, so check a figure there
-before relying on it.
+the code. Written on 2026-12-11 from the code at commit `8ebe4e4` and corrected
+on 2026-12-23. Figures are the 2026-12-08 references unless marked otherwise.
+`AGENTS.md` is updated with every change and stays authoritative; this file is
+not, so check a figure there before relying on it.
 
 ## 1. What mslam is
 
@@ -26,12 +25,14 @@ with a built-in 6-axis IMU.
   closures checked by ICP, and a sparse pose-graph optimizer. Its correction
   `T_map_odom` is applied to the outputs only and never fed back into the
   odometry.
+- **Localization (optional, `slam.mode: localization`):** the same front end
+  against a frozen map made earlier; see section 15.
 - **I/O:** a gRPC server (pose, scans, map and keyframe streams,
   Start/Stop/Reset, status), a Python live viewer, a TypeScript PLY viewer,
   offline tools and a MuJoCo simulator.
 
 Related systems (similar ideas, not shared code): the map follows KISS-ICP (the
-paper is in the repo root, `2209.15397v2.pdf`). The tight LiDAR–IMU coupling
+paper is `docs/inspirations/2209.15397v2.pdf`). The tight LiDAR–IMU coupling
 resembles FAST-LIO2 and LIO-SAM. Unlike them, each scan is solved as a small
 two-state least-squares problem, not with an iterated EKF or a full factor
 graph.
@@ -47,29 +48,27 @@ graph.
 ## 2. Repository map
 
 ```
-src/main.cc                  live binary: config, sensors, gRPC server, runner, signals, TUM export
-src/slam/                    Slam, SlamPipeline, SlamRunner, SensorInput, ImuScanSync, Preprocessor,
-                             Deskew, ImuPreintegration, ImuMath, Transform, SlamServer, PointCloudIO,
-                             ScanSequenceRegistration, DenseCloud, TumTrajectory, ScanTrajectory
-src/slam/registration/       IcpWorkspace, PointToPlaneRegistration, ImuRegistration, PointToPoint
-src/slam/posegraph/          KeyframeBuilder, LoopCloser, PoseGraphOptimizer, PoseGraphBackend
-src/map/VoxelHashMap.cc      the map
-src/config/                  JsonConfig (validation, defaults), RegistrationConfig
-src/utils/                   Parallel (oneTBB executor), Timing
-include/mslam/...            headers; much of the math is inline here:
-                             SE3.hh, SE3Manifold.hh, ImuPreintegration.hh, PointDistance.hh,
-                             NormalMath.hh, DeskewMath.hh, registration/ImuPreintegrationFactor.hh
-src/register_scans.cc        offline whole-cloud registration
-src/dense_cloud.cc           offline dense cloud from recording + trajectory
-grpc/slam.proto              the SLAM service
-test/                        GTest units, bench_slam.cc, bench_threads.py, integration/, data/ (LFS)
-third_party/moptim           in-house nonlinear least-squares library (manifolds, costs, LM)
-third_party/msensor          in-house drivers, gRPC sensor services, .pbscan recording/replay
-third_party/robin-map        hash map
-client/  viewer/  simulator/ Python viewer (viser), TS PLY viewer, MuJoCo simulator (msim)
-docs/arch.md                 architecture; readme.md: user docs; AGENTS.md: rules and current references;
-                             engineering_notes.md: the dense detail behind them
-backlog.md                      reviewed plans (deskew, export, confidence); studies/preint.md: an IMU bug post-mortem
+src/main.cc               live binary: config, sensors, gRPC server, runner, signals, exports
+src/slam/                 estimator, pipeline, live loop, preprocessing, deskew, preintegration,
+                          gRPC server, files and trajectories
+src/slam/registration/    the two scan-to-map registrations, their workspace, the confidence
+src/slam/posegraph/       keyframes, loop closure, optimizer, back end
+src/slam/localization/    initial alignment and the localization state machine
+src/map/                  the voxel hash map and the frozen localization map
+src/config/               JSON configuration and its validation
+src/utils/                threads (oneTBB), timing
+include/mslam/...         headers, same folders; much of the math is inline here: SE3.hh, SO3.hh,
+                          SE3Manifold.hh, PointDistance.hh, NormalMath.hh, DeskewMath.hh
+src/register_scans.cc     offline whole-cloud registration
+src/dense_cloud.cc        offline dense cloud from recording + trajectory
+grpc/slam.proto           the SLAM service
+test/                     GTest units, bench_slam.cc, bench_threads.py, integration/, data/ (LFS)
+third_party/moptim        in-house nonlinear least-squares library (manifolds, costs, LM)
+third_party/msensor       in-house drivers, gRPC sensor services, .pbscan recording/replay
+third_party/robin-map     hash map
+client/ viewer/ simulator/  Python viewer (viser), TS PLY viewer, MuJoCo simulator (msim)
+docs/arch.md              architecture; readme.md: user guide; AGENTS.md: rules and references;
+                          docs/engineering_notes.md: the detail behind them; backlog.md: open work
 ```
 
 Runtime layering (strict; each layer only knows the one below):
@@ -90,8 +89,11 @@ offline and live runs execute the same code.
 
 ### 3.1 Frames
 
-- **Sensor frame.** The LiDAR frame and the IMU frame are taken to be the same:
-  identity extrinsics, no lever arm, no time offset.
+- **Sensor frame.** The LiDAR's. Without `imu_extrinsic` in the config the IMU
+  frame is taken to be the same. With it, each IMU sample is converted on arrival
+  to what an IMU at the LiDAR origin would have measured (`ImuToLidar`), so
+  everything after that point works in the LiDAR frame. A LiDAR–IMU time offset
+  is not modelled.
 - **Odom frame.** The frame of the drifting odometry. Its origin is the sensor
   at start. Roll and pitch come from gravity; yaw is 0.
 - **Map frame.** The odom frame corrected by the pose graph:
@@ -155,8 +157,8 @@ independent Gaussian errors, the negative log of the posterior is the sum of
 the sensors' whitened squared residuals. Linearised at the solution, each
 sensor contributes an information matrix `H_s = J_sᵀ Σ_s⁻¹ J_s`, the
 information adds (`H = Σ H_s`), and the posterior covariance is about `H⁻¹`.
-How this could be turned into a per-sensor confidence output is planned in
-`backlog.md`, "Per-sensor confidence and pose covariance".
+mslam reports exactly this as the confidence of each scan (`docs/arch.md`,
+"Confidence").
 
 `moptim` is the in-house solver. mslam uses these concepts from it:
 - `IManifold` (`plus`), `EuclideanManifold`, `ProductManifold`;
@@ -266,10 +268,19 @@ v  += a_w dt
 R   = R · Exp((ω̃ − b_g) dt)                    (then re-extracted to Euler)
 ```
 
-`studies/preint.md` is the post-mortem of an older version that added body
-rates to Euler angles and did not subtract the biases. That version drifted
-vertically by about 12 m. Read it: it shows why the prediction must use the
-same model as the factor.
+**Why the prediction must use the factor's model.** An early version added the
+body rates to the Euler angles and used the raw gyro and accelerometer, while the
+preintegrator composed rotations on SO(3) and subtracted the biases. The
+predicted pose is not cosmetic: it is the first guess of the registration and
+decides which map point each scan point is matched with.
+- In fast rotation the guess was off by more than the correspondence gate
+  (0.15 m then), the registration locked onto wrong matches, and the bad pose
+  went into the map that the next scans were registered against.
+- A living-room recording ended 12.3 m below its start, falling where the
+  rotation was fastest (scans 800 to 930). With the prediction on SO(3) and the
+  biases subtracted it ended level, at 0.00 m. LiDAR-only was level all along,
+  which is what pointed at the IMU path.
+- `Slam.PredictIntegratesRotationOnSo3` fails on the old behaviour.
 
 ## 8. IMU preintegration (`ImuPreintegration.hh/.cc`)
 
@@ -397,8 +408,9 @@ registered.
 The ICP loop is an outer loop of `reg_iterations` rounds. Each round:
 1. For every source point, find the nearest map point within
    `max_correspondence_distance`.
-2. Estimate the normal of each matched map point (5-NN PCA, cached for the
-   duration of one scan's registration).
+2. Estimate the normal of each matched map point (5-NN PCA, cached while the map
+   does not change: within one scan while mapping, for the whole run against a
+   frozen map).
 3. Run `optimizer_iterations` LM steps.
 4. Re-transform the source cloud with the new pose.
 
@@ -448,9 +460,11 @@ Information from older scans reaches the current estimate only through:
 - the map;
 - the prior *mean* on `v_i, b_i`, whose sigmas are fixed.
 
-No covariance is carried from scan to scan, so the system has no uncertainty
-estimate to output. Requirement REQ-007.1 (covariance) is unmet; see
-`backlog.md`, "Per-sensor confidence and pose covariance".
+No covariance is carried from scan to scan. The confidence each scan reports is
+therefore conditional on the map and on the previous pose: it says how well this
+scan was placed against the map, not how far the map has drifted, and it is not
+calibrated yet (`docs/arch.md`, "Confidence"; `backlog.md`, "Per-sensor
+confidence and pose covariance").
 
 **Other paths in `Slam::Update`:**
 - **Mode B, `imu_fusion: dead_reckoning`:** the IMU only seeds a pose-only
@@ -505,7 +519,24 @@ publishes an immutable `PoseGraphResult` via `shared_ptr`.
 0.0444 m from the origin. `neighboorhood` (a 214 m walk): 45 of 48 loops
 accepted, correction 0.888 m.
 
-## 15. Outputs and interfaces
+## 15. Localization in a saved map
+
+`slam.mode: localization` runs the same front end against a map that is loaded
+and frozen: nothing is inserted, there is no back end, and the pose is in that
+map's frame. What is new is the start and the supervision
+(`src/slam/localization/`):
+
+1. **`InitialAligner`.** From a rough pose and a window of still scans, it scores
+   candidate poses on a coarse map, refines the best with ICP on the coarse and
+   then the fine map, and refuses a result that fits badly, is ambiguous or leaves
+   a direction free.
+2. **`Localizer`.** A state machine: Initializing, Tracking, Lost,
+   WaitingForPose. It decides from each scan's fit whether the estimator may run.
+
+The mode can change while running (`SetMode`). Guide: readme, "Localization";
+design: `docs/arch.md`, "Localization" and "Switching modes".
+
+## 16. Outputs and interfaces
 
 - **`grpc/slam.proto`:**
   - `GetPose` (stream), `GetTransformedScan`;
@@ -513,10 +544,10 @@ accepted, correction 0.888 m.
     reset bumps the epoch;
   - `StreamKeyframes`: keyframe clouds sent once; only poses are re-sent after
     an optimisation;
-  - `GetStatus`: sensor link state, strategy, keyframe and loop counts;
-  - `Start` / `Stop` / `Reset`;
-  - `GetMap` / `GetMapIncrements`: deprecated;
-  - `GetCorrespondences`: declared, but nothing publishes to it.
+  - `GetStatus`: sensor link and camera state, mode, strategy, keyframe and loop
+    counts, localization status, confidence;
+  - `Start` / `Stop` / `Reset`, `SetPose`, `SetMode`;
+  - `GetMap` / `GetMapIncrements`: deprecated.
 - **TUM export** (`bench_slam --tum`, `mslam -t`): one row per scan at `t_end`,
   in the map frame. The header records the deskew mode.
 - **`dense_cloud`:** rebuilds a full-resolution PLY from a recording plus a
@@ -524,11 +555,11 @@ accepted, correction 0.888 m.
   that produced the trajectory; mixing modes is the largest error source.
 - **`register_scans`:** registers whole clouds offline; useful for checking
   registration in isolation.
-- **No confidence or covariance output.** The fit numbers (final RMS, matched
-  fraction, first-round correction) exist only in `bench_slam` and its
-  `--trajectory` CSV.
+- **Confidence:** in the log, in `GetStatus` and the viewer, and per scan in
+  `bench_slam --trajectory`, next to the fit numbers (final RMS, matched fraction,
+  first-round correction).
 
-## 16. Concurrency and determinism (the house rules)
+## 17. Concurrency and determinism (the house rules)
 
 - Only the SLAM thread touches `Slam`, the maps and the pipeline. gRPC threads
   only set atomic flags or read immutable published data. A reset is applied
@@ -543,12 +574,12 @@ accepted, correction 0.888 m.
 - `bench_slam` poses are compared to the last digit for refactors. Compare
   timings as minima over interleaved runs, because the host is noisy.
 
-## 17. Build, test, validate
+## 18. Build, test, validate
 
 ```
 cmake --preset gcc && cmake --build --preset build-gcc        # dev container (GCC 16); build runs clang-format
-ctest --preset gcc                                            # 452 unit tests, ~25 s
-ctest --preset gcc-integration                                # 3 replay suites, ~47 s (need LFS data)
+ctest --preset gcc                                            # unit tests
+ctest --preset gcc-integration                                # replays of recordings (need LFS data)
 build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_garden.pbscan 1
     [--threads n] [--deskew-translation on|off] [--imu-fusion ...] [--strategy pose_graph]
     [--tum out.tum] [--trajectory out.csv] [--save-map map.ply]
@@ -567,7 +598,7 @@ How to judge a change:
 ASan/UBSan builds are documented in `docs/engineering_notes.md`. TSan does not run in the
 aarch64 container.
 
-## 18. Simulator (`simulator/`, host only)
+## 19. Simulator (`simulator/`, host only)
 
 `msim` (MuJoCo) emulates the Mid360 and its IMU. It uses the measured scan
 pattern, a reflectivity model, misses written as `(0,0,0)`, a 200 Hz IMU and
@@ -580,7 +611,7 @@ as to a real sensor.
   `bench_slam --trajectory` CSV.
 - **It is the only ground truth available**; the real recordings have none.
 
-## 19. Known limitations (stated in the repo or visible in the code)
+## 20. Known limitations (stated in the repo or visible in the code)
 
 **Estimator**
 - No robust loss in the front end and no planarity check on normals.
@@ -590,8 +621,8 @@ as to a real sensor.
 - The state uses Euler angles, which are singular at ±90° pitch.
 - A tilted start is untested: the seed scans go into the map in the raw sensor
   frame, while roll and pitch come from a single accel sample.
-- No extrinsics, lever arm or LiDAR–IMU time offset.
-- No covariance or confidence output (REQ-007.1, REQ-007.2; plan in `backlog.md`).
+- No LiDAR–IMU time offset.
+- The confidence is not calibrated (plan in `backlog.md`).
 - Mode B diverges on two recordings (not investigated).
 
 **Performance**
@@ -602,28 +633,12 @@ as to a real sensor.
 - Almost every keyframe verifies a loop candidate at room scale.
 - Views overlap in memory.
 - After a correction, owned voxels can overlap by the size of the correction.
-- After `Reset` there is no origin keyframe.
 
 **Server**
 - `map_history_` grows without bound.
 - A per-scan deadline (REQ-005) is not enforced.
 
-**Stale or inconsistent docs (as of 2026-12-11)**
-- `readme.md` mentions a `kdtree` map, `build/default/`, `rotate.pbscan` and
-  `rooms.pbscan`; none of these exist any more.
-- The "Known gaps" section of `requirements.md` is older than the code:
-  - control calls are now applied between scans;
-  - both configs use `resolution` 0.1;
-  - the shipped log level is `info`;
-  - the simulator now gives ground truth;
-  - the 0.49 rad final heading on `living_room_garden` matches gyro-only
-    integration, so it is real motion, not an error.
-- The comment for `strategy` in `config/mslam.jsonc` says `"N"` instead of
-  `"pose_graph"`.
-- `main.cc` says a scan queue deeper than 1 is discarded on arrival, yet
-  requests 5 (open point).
-
-## 20. Study plan with exercises
+## 21. Study plan with exercises
 
 **Week 1 — geometry and the optimizer**
 1. Derive `∂(d − nᵀ Exp(δ)T p)/∂δ` at 0 and compare with `PointDistance.hh`.
@@ -638,7 +653,7 @@ as to a real sensor.
    and verify the `Q(δp)` term by Monte Carlo
    (`ImuPreintegrator.CovarianceOfStaticAccelNoiseMatchesContinuousModel` does
    the same).
-5. Read `studies/preint.md`, then `Slam::Predict`. Explain why the prediction
+5. Read the end of section 7, then `Slam::Predict`. Explain why the prediction
    and the factor must share one model.
 6. Run `bench_slam` with `--imu-fusion dead_reckoning` and compare the
    first-round corrections (`test/plot_imu_fusion.py`).
@@ -656,10 +671,11 @@ as to a real sensor.
     `dense_cloud`, and open it in `viewer/`.
 11. Run `bench_threads.py`; read `Parallel.hh` and the determinism rule.
 12. Replay through `playback_publisher` and watch it live in `client/`.
-13. On the macOS host, make a corridor scene in `msim`, record it, and watch
-    the first-round correction and matched fraction along the corridor.
+13. On the macOS host, record `long_corridor` in `msim` and watch the first-round
+    correction, the matched fraction and the localizability (`loc_t`) along the
+    corridor.
 
-## 21. Glossary
+## 22. Glossary
 
 | Term | Meaning |
 |---|---|
@@ -673,9 +689,9 @@ as to a real sensor.
 | gate | `max_correspondence_distance` |
 | preintegration | IMU motion between two states, summarised in the frame of the first |
 
-## 22. References
+## 23. References
 
-- Vizzo et al., *KISS-ICP*, RA-L 2023 (PDF in the repo root).
+- Vizzo et al., *KISS-ICP*, RA-L 2023 (`docs/inspirations/2209.15397v2.pdf`).
 - Forster, Carlone, Dellaert, Scaramuzza, *On-Manifold Preintegration for
   Real-Time Visual-Inertial Odometry*, T-RO 2017.
 - Lupton & Sukkarieh, *Visual-Inertial-Aided Navigation for High-Dynamic

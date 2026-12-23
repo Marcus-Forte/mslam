@@ -12,13 +12,13 @@ import pytest
 
 from msim import viewer
 from msim.engine import kin_to_history_row
-from msim.geometry import GRAVITY, exp_so3, rot_from_yaw_pitch, so3_log
+from msim.geometry import exp_so3, rot_from_yaw_pitch, so3_log
 from msim.history import PoseHistory
-from msim.motion import Command, GameController, Waypoint, ScriptedTrajectory, kin_from_euler, load_trajectory
+from msim.motion import Command, GameController, kin_from_euler, load_trajectory
 from msim.raycast import BoxCaster
 from msim.sensors import ImuModel, LidarModel
 
-from test_sensors import FixedPattern, const_kin, fill_history
+from test_sensors import const_kin, fill_history
 
 ROOT = Path(__file__).resolve().parents[1]
 DT = 1e-3

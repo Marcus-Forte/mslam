@@ -15,23 +15,17 @@ Every outcome but a stop is retried after `RECONNECT_DELAY_SEC`.
 """
 
 import logging
-import sys
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
 
 import grpc
 
 from connection import MONITOR_CHANNEL_OPTIONS
-
-PROTO_GEN_DIR = Path(__file__).resolve().parent / "proto_gen"
-if str(PROTO_GEN_DIR) not in sys.path:
-    sys.path.insert(0, str(PROTO_GEN_DIR))
-
-from proto_gen import camera_pb2, camera_pb2_grpc  # noqa: E402
+from led import AMBER, GREEN, GREY, RED
+from proto_gen import camera_pb2, camera_pb2_grpc
 
 logger = logging.getLogger(__name__)
 
@@ -51,12 +45,12 @@ CHANNEL_OPTIONS = (*MONITOR_CHANNEL_OPTIONS, ("grpc.max_receive_message_length",
 
 
 class CameraState(Enum):
-    CONNECTING = ("connecting", "#f59f00")
-    STREAMING = ("streaming", "#2fb344")
-    IDLE = ("connected, no frames", "#f59f00")
-    NO_CAMERA = ("server without a camera", "#868e96")
-    UNREACHABLE = ("unreachable", "#e03131")
-    ERROR = ("error", "#e03131")
+    CONNECTING = ("connecting", AMBER)
+    STREAMING = ("streaming", GREEN)
+    IDLE = ("connected, no frames", AMBER)
+    NO_CAMERA = ("server without a camera", GREY)
+    UNREACHABLE = ("unreachable", RED)
+    ERROR = ("error", RED)
 
     @property
     def label(self) -> str:

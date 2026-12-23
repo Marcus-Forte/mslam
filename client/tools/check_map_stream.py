@@ -28,8 +28,9 @@ if str(CLIENT_DIR) not in sys.path:
     sys.path.insert(0, str(CLIENT_DIR))
 
 from map_store import MapStore  # noqa: E402
-from map_stream import StreamEnd, stream_map  # noqa: E402
+from map_stream import stream_map  # noqa: E402
 from proto_gen import slam_pb2, slam_pb2_grpc  # noqa: E402
+from resumable_stream import StreamEnd  # noqa: E402
 
 logger = logging.getLogger("check_map_stream")
 

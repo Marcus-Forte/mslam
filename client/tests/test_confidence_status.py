@@ -108,7 +108,7 @@ class ViewTest(unittest.TestCase):
         self.assertEqual(scan.stamp_ns, 1_700_000_000_000_000_123)
         self.assertTrue(scan.valid)
         self.assertEqual(scan.sigma_position_axis, (1.0, 0.0, 0.0))
-        self.assertAlmostEqual(scan.lidar_share, 5.4)
+        self.assertAlmostEqual(scan.group("lidar").share, 5.4)
         self.assertEqual([g.name for g in scan.groups], ["lidar", "imu", "imu_prior"])
         self.assertAlmostEqual(scan.group("imu").pose_share, 0.5)
         self.assertEqual(scan.group("lidar").translation_information, (1.0, 2.0, 3.0))

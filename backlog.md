@@ -712,9 +712,11 @@ One step at a time, in this order.
   without. `bench_slam` built before and after the change gives the same pose
   to the last digit on both; `living_room_garden` equals its reference. Playback
   to `remote_recorder --camera`: every received entry byte-identical, 0 lost.
-- Open: on hardware the OpenCV camera stamps with the host's steady clock and
-  the Mid360 with its own [code], so image and scan stamps are probably not
-  comparable [judgment]. To solve before an algorithm uses the images.
+- Since msensor `24dbd8b` (2026-12-23) `OpenCvCamera` stamps frames on the
+  host's wall clock [code]; before, it used the steady clock. A Mid360 follows
+  that clock only when the host is its PTP master, so image and scan stamps are
+  comparable only then. Not checked on hardware here; to check before an
+  algorithm uses the images.
 - Open: two servers can listen on the same port without an error, because gRPC
   sets `SO_REUSEPORT` (seen with msim). `grpc.so_reuseport` 0 would refuse the
   second one.
@@ -754,7 +756,10 @@ One step at a time, in this order.
   gRPC's reconnect backoff at its default, up to 2 min [code]. With the sensor
   server away for 25 s the LiDAR came back after 1 to 5 s, but after 15 to 19 s
   in 2 of 12 runs before this change and 3 of 12 with it. To fix in msensor.
-- Not checked: a real camera, the Docker images, the `pi5` preset.
+- The viewer's Docker image crashed at start since the viewer shows images:
+  `opencv-python` needs `libxcb`, which the slim image lacks. Fixed with
+  `opencv-python-headless`; checked with the image against a live `mslam`.
+- Not checked: a real camera, the `pi5` preset.
 
 ### Later, not in this plan
 

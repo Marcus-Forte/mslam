@@ -50,6 +50,12 @@ struct Keyframe {
   std::shared_ptr<const PointCloud> mini_map;
 };
 
+/// The correction of the odom frame into the map frame as @p keyframe has it:
+/// `pose * pose_odom^-1`.
+inline Eigen::Affine3d mapOdomCorrection(const Keyframe &keyframe) {
+  return Eigen::Affine3d(keyframe.pose * inverseRigid(keyframe.pose_odom));
+}
+
 enum class EdgeKind { Odometry, Loop };
 
 /// Constraint `T_from^-1 * T_to ~ measured`.

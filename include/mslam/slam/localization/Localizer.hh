@@ -327,7 +327,6 @@ public:
   }
   const LocalizerCounters &counters() const { return counters_; }
   const std::vector<AlignmentHint> &hints() const { return hints_; }
-  const LocalizationParameters &parameters() const { return parameters_; }
 
   /// The frozen map, for registering against it in Tracking.
   const LocalizationMap &map() const { return map_; }
@@ -343,12 +342,38 @@ public:
 private:
   enum class Verdict { Still, Motion, Gap, NoSamples };
 
+  /// The streaks of the Lost hysteresis.
+  struct FitStreaks {
+    unsigned bad = 0;  ///< consecutive bad scans, while Tracking
+    unsigned good = 0; ///< consecutive good scans, while Lost
+  };
+
   Verdict checkSamples(std::span<const msensor::IMUData> imu);
   void clearWindow();
+  /// clearWindow(), and the stillness check starts afresh too.
+  void forgetSamples();
   void beginEpisode(std::vector<AlignmentHint> hints);
   void updatePrior();
-  LocalizerDecision alignWindow(std::uint64_t end_ns);
   void restart(LocalizerDecision &decision, Verdict verdict);
+
+  /// Confirms the pending acceptance, or takes it back.
+  LocalizerDecision
+  onFirstScanAfterAcceptance(std::span<const msensor::IMUData> imu);
+  void discardAcceptance(Verdict verdict, LocalizerDecision &decision);
+
+  /// The full window: aligned, then accepted or rejected.
+  LocalizerDecision alignWindow(std::uint64_t end_ns);
+  /// Aligns the window against each hint until one is accepted (returns its
+  /// index) and leaves the last alignment in last_alignment_.
+  std::optional<std::size_t> alignHints(bool &every_search_too_large);
+  void acceptWindow(std::size_t hint_index, std::uint64_t end_ns,
+                    LocalizerDecision &decision);
+  void rejectWindow(bool every_search_too_large, LocalizerDecision &decision);
+
+  /// The transitions out of Tracking and out of Lost, for one scan's fit.
+  TrackTransition followTracking(bool bad, const RegistrationFit &fit,
+                                 std::uint64_t end_ns);
+  TrackTransition followLost(const RegistrationFit &fit, std::uint64_t end_ns);
 
   LocalizationMap map_;
   std::unique_ptr<IInitialAligner> aligner_;
@@ -381,8 +406,7 @@ private:
   std::optional<InitialAlignment> last_alignment_;
 
   // Lost hysteresis.
-  unsigned bad_streak_ = 0;
-  unsigned good_streak_ = 0;
+  FitStreaks streaks_;
   std::uint64_t lost_since_ns_ = 0;
   std::size_t lost_run_scans_ = 0;
 

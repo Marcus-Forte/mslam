@@ -1,2 +1,3 @@
 mslam_add_test(test_voxel_hash maps)
 mslam_add_test(test_localization_map maps)
+mslam_add_test(test_consolidate_clouds maps)

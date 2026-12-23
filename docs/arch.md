@@ -636,8 +636,9 @@ Three frames occur.
   identity. It is the sensor's pose at the start of the session and it drifts.
 - **Map frame**: the frame of everything published and recorded: the pose, the
   transformed scan, the map, the keyframes and the TUM rows. `T_map_odom` is the
-  correction of the odom frame into it (`SlamPipeline::T_map_odom_`; `corrected_`
-  is false while it is the identity, so `outputPose()` is then `Slam`'s own).
+  correction of the odom frame into it (`PoseGraphPublisher::mapFromOdom()`;
+  `corrected()` is false while it is the identity, and the published pose is then
+  `Slam`'s own).
 
 | Mode, strategy | `Slam` state and registration map | `T_map_odom` | Published pose, scan, map; TUM rows |
 | --- | --- | --- | --- |
@@ -656,14 +657,14 @@ What moves between frames:
   hint, and the estimator is reset at the next acceptance (`Reset` calls
   `ResetPose()`).
 - **Switch to localization, `Slam::changeFrame(T_map_odom)`.** Only when the pose
-  graph has corrected the frame (`corrected_`): the state and `previous_state_` (pose
-  and velocity) are re-expressed in the map frame. Biases, the preintegrator and the
-  IMU clock are body-frame and stay. With `odometry` the odom frame already is the
-  map frame and nothing is called. `T_map_odom_` becomes the identity, `Slam::setMap`
-  points the estimator at the frozen map, and the back end is released. The
-  transform must be z up (a tilt above 1 deg is logged as a warning and applied).
+  graph has corrected the frame (`corrected()`): the state and `previous_state_`
+  (pose and velocity) are re-expressed in the map frame. Biases, the preintegrator
+  and the IMU clock are body-frame and stay. With `odometry` the odom frame already
+  is the map frame and nothing is called. `Slam::setMap` points the estimator at the
+  frozen map, and the back end is released with its correction. The transform must be
+  z up (a tilt above 1 deg is logged as a warning and applied).
   The records so far are resolved to map-frame rows (`resolveTrajectory`) and fixed.
-- **Switch to mapping.** `T_map_odom_` is the identity: the map frame is the new odom
+- **Switch to mapping.** `T_map_odom` is the identity: the map frame is the new odom
   frame, and the frozen map, unfrozen, is the registration map in it. With the pose
   graph a fresh back end opens its first keyframe at the current pose (its gauge), so
   its `T_map_odom` is the identity until its first optimization. A switch never
@@ -716,10 +717,10 @@ so this is enforced in the types and not left as a convention.
 ### Dispatch and per-scan sequence
 
 `processSyncedScan` starts with `if (localizer_)` and calls `processLocalizedScan`;
-the mapping and pose-graph code below it is unchanged. `reset()` does not dispatch:
-it is the same in every mode (below). `processImu` and `processScan` are low-level entry points that
-bypass the synchronizer and cannot say when the estimator may be predicted, so in
-localization they throw `std::logic_error`; scans come in through
+mapping never reaches the localization methods. `reset()` does not dispatch: it is
+the same in every mode (below). `processImu` and `processScan` are low-level entry
+points that bypass the synchronizer and cannot say when the estimator may be
+predicted, so in localization they throw `std::logic_error`; scans come in through
 `processSyncedScan` (the live loop and `bench_slam` do).
 
 The synchronizer's window is always taken. Initializing: `Slam` is not touched (no

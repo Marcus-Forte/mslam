@@ -52,6 +52,8 @@ mslam_add_test(test_scan_sequence_registration slam maps)
 # Estimator, pipeline and server.
 mslam_add_test(test_slam slam)
 mslam_add_test(test_trust_monitor slam)
+mslam_add_test(test_status_report slam)
+mslam_add_test(test_sensor_queue slam)
 mslam_add_test(test_slam_pipeline slam maps)
 mslam_add_test(test_slam_server slam slam_io)
 mslam_add_test(test_server_streams slam_io)
@@ -60,9 +62,12 @@ mslam_add_test(test_camera_relay slam slam_io msensor::sensors_grpc)
 # Pose graph.
 mslam_add_test(test_pose_graph_keyframes slam)
 mslam_add_test(test_pose_graph_optimizer slam)
+mslam_add_test(test_pose_graph_log slam)
+mslam_add_test(test_pose_graph_publisher slam)
 mslam_add_test(test_pose_graph_backend SOURCE_DIR slam slam_io)
 
 # Localization.
+mslam_add_test(test_alignment_decision slam)
 mslam_add_test(test_initial_aligner slam maps)
 mslam_add_test(test_localizer slam maps)
 mslam_add_test(test_localization_map_loader slam slam_io slam_loader maps)

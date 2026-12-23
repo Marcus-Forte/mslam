@@ -46,6 +46,15 @@ private:
     double x = 0.0, y = 0.0, z = 0.0, intensity = 0.0;
     std::size_t count = 0;
   };
+  /// The range and intensity tests and the voxel size of one apply().
+  struct Gates;
+
+  /// DownsampleFilter::VoxelHash: keeps the first point of every voxel.
+  void keepFirstPoints(const PointCloud &in, const Gates &gates,
+                       PointCloud &out);
+  /// DownsampleFilter::VoxelGrid: the centroid of every voxel.
+  void voxelCentroids(const PointCloud &in, const Gates &gates,
+                      PointCloud &out);
 
   tsl::robin_set<Voxel3> occupied_voxels_;
   tsl::robin_map<Voxel3, std::uint32_t> voxel_slots_;
@@ -138,6 +147,23 @@ private:
   std::shared_ptr<spdlog::logger> logger_;
 
   void countScanWithoutImu();
+  /// process() with the translation on: select, deskew, then filter.
+  void processTranslating(const Scan &scan,
+                          const std::vector<msensor::IMUData> &imu_samples,
+                          const DeskewMotion &motion, Scan &out);
+  /// process() otherwise: deskew the rotation if it is on, then filter.
+  void processRotationOnly(const Scan &scan,
+                           const std::vector<msensor::IMUData> &imu_samples,
+                           Scan &out);
+  /// The first step of processTranslating() after the selection: deskewed_
+  /// receives the points of selected_, moved by @p motion if the window has an
+  /// IMU sample and as they are otherwise.
+  void deskewSelection(const Scan &scan,
+                       const std::vector<msensor::IMUData> &imu_samples,
+                       const DeskewMotion &motion);
+  /// The voxel filter over @p source into @p out, timed.
+  void filterInto(const PointCloud &source, float min_distance,
+                  const Scan &scan, Scan &out);
 
   // Working buffers reused across scans.
   PointCloud deskewed_;

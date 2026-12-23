@@ -24,7 +24,20 @@ enum class LocalizationState {
   Lost,           ///< tracking goes on, but the fit is poor
   WaitingForPose, ///< gave up; only setPose() or reset() leave it
 };
-std::string_view toString(LocalizationState state);
+
+inline constexpr std::string_view toString(LocalizationState state) {
+  switch (state) {
+  case LocalizationState::Initializing:
+    return "initializing";
+  case LocalizationState::Tracking:
+    return "tracking";
+  case LocalizationState::Lost:
+    return "lost";
+  case LocalizationState::WaitingForPose:
+    return "waiting_for_pose";
+  }
+  return "unknown";
+}
 
 /// Why an alignment was or was not accepted, in the order the checks run.
 enum class AlignmentReason {
@@ -39,7 +52,32 @@ enum class AlignmentReason {
   Ambiguous,          ///< a distinct runner-up fits almost as well
   Degenerate,         ///< the scene does not constrain the pose
 };
-std::string_view toString(AlignmentReason reason);
+
+inline constexpr std::string_view toString(AlignmentReason reason) {
+  switch (reason) {
+  case AlignmentReason::Accepted:
+    return "accepted";
+  case AlignmentReason::TooFewPoints:
+    return "too_few_points";
+  case AlignmentReason::NoGravity:
+    return "no_gravity";
+  case AlignmentReason::SearchTooLarge:
+    return "search_too_large";
+  case AlignmentReason::NoConvergence:
+    return "no_convergence";
+  case AlignmentReason::TooFewMatches:
+    return "too_few_matches";
+  case AlignmentReason::LowMatchedFraction:
+    return "low_matched_fraction";
+  case AlignmentReason::HighRms:
+    return "high_rms";
+  case AlignmentReason::Ambiguous:
+    return "ambiguous";
+  case AlignmentReason::Degenerate:
+    return "degenerate";
+  }
+  return "unknown";
+}
 
 /// What a control request asked for.
 enum class RequestKind { None, SetPose, SetMode };

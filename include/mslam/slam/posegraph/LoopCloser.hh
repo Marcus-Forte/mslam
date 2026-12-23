@@ -59,6 +59,28 @@ public:
   LoopCloseResult close(const PoseGraph &graph, std::size_t new_id) const;
 
 private:
+  /// An attempt and the pose ICP found: the new keyframe in the candidate's
+  /// frame.
+  struct Verification {
+    LoopAttempt attempt;
+    SlamState measured;
+  };
+
+  /// The ids close() verifies for keyframe @p new_id, nearest first; none when
+  /// the graph has no keyframe that old and that near.
+  std::vector<std::size_t> candidates(const PoseGraph &graph,
+                                      std::size_t new_id) const;
+  /// The views of the candidate and its neighbours, none newer than @p newest,
+  /// in the candidate's frame.
+  PointCloud submapAround(const PoseGraph &graph, std::size_t candidate,
+                          std::size_t newest) const;
+  /// Registers @p view against @p target from @p prior and applies the
+  /// acceptance thresholds. The attempt's candidate id is the caller's to set.
+  Verification verify(const PointCloud &target, const PointCloud &view,
+                      const Eigen::Affine3d &prior) const;
+  /// The robust Loop edge of an accepted verification.
+  PoseEdge loopEdge(const Verification &verification, std::size_t new_id) const;
+
   PoseGraphParameters parameters_;
   std::shared_ptr<spdlog::logger> logger_;
   /// Handed to the ScanSequenceRegistration of each verification, which logs

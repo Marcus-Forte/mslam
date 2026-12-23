@@ -212,11 +212,11 @@ The entry point is `SlamPipeline::processSyncedScan`
 2. for each sample: Slam::Predict  dead reckoning of state_ + ImuPreintegrator::integrate; publish pose
 3. processScan:
    a. first 10 scans → initScan    seed the map at the identity pose (range filter only)
-   b. applyBackendResult           pose graph: pick up T_map_odom, re-send map if it changed
+   b. PoseGraphPublisher::applyLatestResult   pick up T_map_odom, re-send map if it changed
    c. makeDeskewMotion             gyro bias, R^T v at t_end, "translate" flag, from slam_.state()
    d. Preprocessor::process        select raw points → deskew → voxel filter (+ intensity)
    e. Slam::Update                 registration (IMU path / dead-reckoning mode / LiDAR-only)
-   f. transform scan by T_odom_scan; backend_->onScan (keyframe mini maps)
+   f. transform scan by T_odom_scan; PoseGraphBackend::onScan (keyframe mini maps)
    g. recordScan                   ScanRecord for the TUM export
    h. map_->addScan, prune; publish transformed scan + map increment (map frame if corrected)
 ```

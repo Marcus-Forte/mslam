@@ -43,7 +43,7 @@ struct PoseGraphResult {
   /// when a map built from earlier results is stale.
   std::uint64_t map_version = 0;
   /// Correction of the odom frame into the map frame:
-  /// `pose_kf * pose_kf_odom^-1` of the newest keyframe. Exactly the identity
+  /// mapOdomCorrection() of the newest keyframe. Exactly the identity
   /// when empty and until the first optimization (before it every keyframe pose
   /// is just the chained odometry).
   Eigen::Affine3d T_map_odom = Eigen::Affine3d::Identity();
@@ -131,16 +131,16 @@ public:
 
 private:
   void submit(SealedKeyframe sealed);
+  /// One sealed keyframe: into the graph, loops, optimization, publication.
   void process(SealedKeyframe sealed);
-  /// The info line of a keyframe entering the graph.
-  void logKeyframe(const Keyframe &keyframe, const SealedKeyframe &sealed,
-                   const PoseEdge *odometry_edge) const;
-  /// The two info lines of an optimization: cost, new loop edges before and
-  /// after, all edges after, and how far the optimization moved the poses.
-  void logOptimization(std::size_t first_new_loop,
-                       const std::vector<EdgeResidual> &loop_before,
-                       const std::vector<Eigen::Affine3d> &poses_before,
-                       const Eigen::Affine3d &map_odom_before) const;
+  /// Appends the keyframe (taking the clouds of @p sealed) and, after the
+  /// first one, its odometry edge; counts both in stats_.
+  void addKeyframe(SealedKeyframe &sealed);
+  /// Loop closure for the newest keyframe, and an optimization if an edge was
+  /// accepted. Returns whether the graph was optimized.
+  bool closeLoops();
+  /// Optimizes and logs; @p first_new_loop is the first edge not optimized yet.
+  void optimize(std::size_t first_new_loop);
   void publish(bool optimized);
   void workerLoop();
 
@@ -157,7 +157,6 @@ private:
   std::vector<Eigen::Affine3d> rendered_poses_;
   std::uint64_t version_ = 0;
   std::uint64_t map_version_ = 0;
-  std::int64_t origin_stamp_ns_ = 0; ///< keyframe 0's time, for the log
 
   mutable std::mutex result_mutex_;
   std::shared_ptr<const PoseGraphResult> result_;

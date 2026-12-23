@@ -14,6 +14,9 @@ namespace {
 using mslam::KeyframeBuilder;
 using mslam::PointCloud;
 using mslam::PoseGraphParameters;
+using mslam::Voxel3;
+using mslam::voxelAt;
+using mslam::VoxelCentroid;
 
 constexpr std::int64_t kStep = 100'000'000; // 0.1 s between scans
 
@@ -366,6 +369,22 @@ firstSealed(KeyframeBuilder &builder,
     }
   }
   return std::nullopt;
+}
+
+TEST(VoxelCentroid, AveragesByTheInverseOfTheCount) {
+  VoxelCentroid centroid;
+  centroid.add(1.0, 2.0, 3.0, 10.0);
+  centroid.add(2.0, 4.0, 6.0, 20.0);
+  centroid.add(6.0, 6.0, 6.0, 60.0);
+  const double inverse = 1.0 / 3.0;
+  EXPECT_EQ(centroid.count, 3U);
+  EXPECT_EQ(centroid.position(),
+            Eigen::Vector3d(9.0 * inverse, 12.0 * inverse, 15.0 * inverse));
+  EXPECT_EQ(centroid.meanIntensity(), static_cast<float>(90.0 * inverse));
+}
+
+TEST(VoxelCentroid, TheVoxelOfAPointRoundsDownOnBothSidesOfZero) {
+  EXPECT_EQ(voxelAt(0.05, -0.05, 0.25, 10.0), Voxel3(0, -1, 2));
 }
 
 TEST(CloseReason, DistanceAngleAndIntervalAreReported) {

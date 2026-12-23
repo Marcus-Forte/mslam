@@ -43,10 +43,8 @@ namespace mslam {
  * logged when a logger is provided.
  *
  * Only rotation is compensated here: the translation the sensor made over the
- * scan (v * (t_end - t_i), about 50 mm for the first point at 1 m/s) is left in
- * the points. The starting velocity this needs is not a problem (the state
- * has it, and over 48 ms the acceleration adds only about 1 mm per m/s^2); the
- * switch-on path deskewSelected() below applies it.
+ * scan (v * (t_end - t_i)) is left in the points; deskewSelected() below
+ * removes it too.
  *
  * @param scan        Single LiDAR scan. `header.timestamp` is the acquisition
  *                    time of `points[0]`, in nanoseconds.

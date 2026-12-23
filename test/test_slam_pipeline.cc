@@ -2254,7 +2254,7 @@ mslam::SlamConfiguration switchConfig(mslam::SlamStrategy strategy) {
   config.strategy = strategy;
   if (strategy == mslam::SlamStrategy::PoseGraph) {
     config.pose_graph = poseGraphConfig().pose_graph;
-    // As JsonConfig derives them from `map`: the mini maps own voxels of the
+    // As loadConfig() derives them from `map`: the mini maps own voxels of the
     // map's resolution and up to its points per voxel.
     config.pose_graph.mini_map_voxel_size = config.map_parameters.resolution;
     config.pose_graph.max_points_per_voxel =

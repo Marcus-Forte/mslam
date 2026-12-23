@@ -39,6 +39,68 @@ struct Moments {
   Eigen::Matrix3d outer = Eigen::Matrix3d::Zero();
 };
 
+tsl::robin_map<Voxel3, Moments> floorVoxelMoments(const PointCloud &cloud) {
+  tsl::robin_map<Voxel3, Moments> voxels;
+  const float inverse = 1.0F / kFloorVoxel;
+  for (const Point &point : cloud) {
+    if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
+        !std::isfinite(point.z)) {
+      continue;
+    }
+    Moments &m = voxels[PointToVoxel(point, inverse)];
+    const Eigen::Vector3d p(point.x, point.y, point.z);
+    ++m.count;
+    m.sum += p;
+    m.outer += p * p.transpose();
+  }
+  return voxels;
+}
+
+/// The unit normal of a voxel with enough points in a plane's shape, folded to
+/// +z; nothing otherwise.
+std::optional<Eigen::Vector3d> planeNormal(const Moments &m) {
+  if (m.count < kMinVoxelPoints) {
+    return std::nullopt;
+  }
+  const double n = static_cast<double>(m.count);
+  const Eigen::Vector3d mean = m.sum / n;
+  const Eigen::Matrix3d covariance = m.outer / n - mean * mean.transpose();
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(covariance);
+  if (solver.info() != Eigen::Success) {
+    return std::nullopt;
+  }
+  const Eigen::Vector3d values = solver.eigenvalues(); // ascending
+  if (!(values[1] > 0.0) || values[0] > kPlanarRatio * values[1]) {
+    return std::nullopt;
+  }
+  Eigen::Vector3d normal = solver.eigenvectors().col(0);
+  if (normal.z() < 0.0) {
+    normal = -normal; // fold to +z
+  }
+  return normal;
+}
+
+/// Why a map with these voxel counts and this tilt does not look z-up, or
+/// nothing.
+std::optional<std::string> floorWarning(const FloorCheck &check) {
+  const double share = static_cast<double>(check.horizontal_voxels) /
+                       static_cast<double>(check.planar_voxels);
+  if (share < kMinHorizontalShare) {
+    return fmt::format(
+        "only {} of {} planar voxels face up or down (less than {:.0f} %): "
+        "the map has no floor to speak of, or it is not z-up",
+        check.horizontal_voxels, check.planar_voxels,
+        100.0 * kMinHorizontalShare);
+  }
+  if (check.mean_tilt_deg > kMaxTiltDeg) {
+    return fmt::format(
+        "the dominant near-horizontal surface's normal is {:.1f} deg from +z "
+        "(more than {:.0f}): the map may not be z-up",
+        check.mean_tilt_deg, kMaxTiltDeg);
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 std::uint64_t fnv1a64(std::span<const std::byte> bytes) {
@@ -73,69 +135,29 @@ std::string fnv1a64HexOfFile(const std::filesystem::path &path) {
 }
 
 FloorCheck checkFloorNormal(const PointCloud &cloud) {
-  tsl::robin_map<Voxel3, Moments> voxels;
-  const float inverse = 1.0F / kFloorVoxel;
-  for (const Point &point : cloud) {
-    if (!std::isfinite(point.x) || !std::isfinite(point.y) ||
-        !std::isfinite(point.z)) {
-      continue;
-    }
-    Moments &m = voxels[PointToVoxel(point, inverse)];
-    const Eigen::Vector3d p(point.x, point.y, point.z);
-    ++m.count;
-    m.sum += p;
-    m.outer += p * p.transpose();
-  }
-
+  const auto voxels = floorVoxelMoments(cloud);
   FloorCheck check;
   Eigen::Vector3d normal_sum = Eigen::Vector3d::Zero();
-  for (const auto &[voxel, m] : voxels) {
-    if (m.count < kMinVoxelPoints) {
-      continue;
-    }
-    const double n = static_cast<double>(m.count);
-    const Eigen::Vector3d mean = m.sum / n;
-    const Eigen::Matrix3d covariance = m.outer / n - mean * mean.transpose();
-    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(covariance);
-    if (solver.info() != Eigen::Success) {
-      continue;
-    }
-    const Eigen::Vector3d values = solver.eigenvalues(); // ascending
-    if (!(values[1] > 0.0) || values[0] > kPlanarRatio * values[1]) {
+  for (const auto &[voxel, moments] : voxels) {
+    const auto normal = planeNormal(moments);
+    if (!normal) {
       continue;
     }
     ++check.planar_voxels;
-    Eigen::Vector3d normal = solver.eigenvectors().col(0);
-    if (normal.z() < 0.0) {
-      normal = -normal; // fold to +z
-    }
-    if (normal.z() >= kHorizontalCos) {
+    if (normal->z() >= kHorizontalCos) {
       ++check.horizontal_voxels;
-      normal_sum += normal;
+      normal_sum += *normal;
     }
   }
 
   if (check.planar_voxels < kMinPlanarVoxels) {
     return check;
   }
-  const double share = static_cast<double>(check.horizontal_voxels) /
-                       static_cast<double>(check.planar_voxels);
   if (check.horizontal_voxels > 0 && normal_sum.norm() > 0.0) {
     const double c = std::clamp(normal_sum.normalized().z(), -1.0, 1.0);
     check.mean_tilt_deg = std::acos(c) * 180.0 / M_PI;
   }
-  if (share < kMinHorizontalShare) {
-    check.warning = fmt::format(
-        "only {} of {} planar voxels face up or down (less than {:.0f} %): "
-        "the map has no floor to speak of, or it is not z-up",
-        check.horizontal_voxels, check.planar_voxels,
-        100.0 * kMinHorizontalShare);
-  } else if (check.mean_tilt_deg > kMaxTiltDeg) {
-    check.warning = fmt::format(
-        "the dominant near-horizontal surface's normal is {:.1f} deg from +z "
-        "(more than {:.0f}): the map may not be z-up",
-        check.mean_tilt_deg, kMaxTiltDeg);
-  }
+  check.warning = floorWarning(check);
   return check;
 }
 

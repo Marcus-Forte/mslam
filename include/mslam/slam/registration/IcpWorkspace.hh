@@ -1,11 +1,10 @@
 #pragma once
 
-#include "mslam/OptimizerObserver.hh"
 #include "mslam/common/Points.hh"
-#include "mslam/config/IConfig.hh"
 #include "mslam/map/IMap.hh"
 #include "mslam/slam/ICorrespondenceFinder.hh"
 #include "mslam/slam/NormalEstimator.hh"
+#include "mslam/slam/registration/OptimizerObserver.hh"
 #include "mslam/slam/registration/ScanTrust.hh"
 #include "mslam/utils/Parallel.hh"
 

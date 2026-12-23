@@ -24,10 +24,12 @@ mslam_add_test(test_timing slam)
 mslam_add_test(test_parallel slam)
 mslam_add_test(test_command_line slam)
 mslam_add_test(test_json_config SOURCE_DIR mslam::config)
+mslam_add_test(test_json_section mslam::config)
 # SOURCE_DIR: one test parses the shipped example config.
 mslam_add_test(test_registration_config SOURCE_DIR mslam::config)
 
 # Geometry and IMU.
+mslam_add_test(test_points slam)
 mslam_add_test(test_transform slam)
 mslam_add_test(test_se3_manifold slam moptim)
 mslam_add_test(test_imu_math slam)

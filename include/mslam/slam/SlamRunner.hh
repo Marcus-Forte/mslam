@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/slam/SensorInput.hh"
 #include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/SlamPipeline.hh"

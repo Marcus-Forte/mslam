@@ -22,6 +22,7 @@ ImuScanSync.cc
 SlamPipeline.cc
 TrustMonitor.cc
 DenseCloud.cc
+Trajectory.cc
 ScanTrajectory.cc
 TumTrajectory.cc
 SlamRunner.cc
@@ -46,6 +47,8 @@ SlamServer.cc
 CameraRelay.cc
 Conversion.cc
 PointCloudIO.cc
+PlyIO.cc
+PbscanIO.cc
 server/KeyframeStream.cc
 server/MapStream.cc
 server/StatusConversion.cc

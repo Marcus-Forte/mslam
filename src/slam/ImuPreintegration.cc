@@ -3,16 +3,6 @@
 #include <Eigen/Eigenvalues>
 #include <cmath>
 
-namespace {
-
-inline Eigen::Matrix3d skewSymmetric(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d m;
-  m << 0.0, -v.z(), v.y(), v.z(), 0.0, -v.x(), -v.y(), v.x(), 0.0;
-  return m;
-}
-
-} // namespace
-
 namespace mslam {
 
 // --- SO(3) helpers ---
@@ -23,10 +13,7 @@ ImuPreintegrator::rightJacobianSO3(const Eigen::Vector3d &omega) {
   if (theta < 1e-10) {
     return Eigen::Matrix3d::Identity();
   }
-  const Eigen::Matrix3d omega_hat =
-      (Eigen::Matrix3d() << 0, -omega.z(), omega.y(), omega.z(), 0, -omega.x(),
-       -omega.y(), omega.x(), 0)
-          .finished();
+  const Eigen::Matrix3d omega_hat = hat(omega);
   const double s = std::sin(theta);
   const double c = std::cos(theta);
   return Eigen::Matrix3d::Identity() -
@@ -66,7 +53,7 @@ void ImuPreintegrator::integrate(const Eigen::Vector3d &gyro,
 
   // Incremental rotation
   const Eigen::Vector3d omega_dt = omega * dt;
-  const Eigen::Matrix3d dR = imu_detail::expSO3(omega_dt);
+  const Eigen::Matrix3d dR = expSO3(omega_dt);
   const Eigen::Matrix3d Jr = rightJacobianSO3(omega_dt);
 
   // ── Covariance propagation ──────────────────────────────────────────────
@@ -77,10 +64,10 @@ void ImuPreintegrator::integrate(const Eigen::Vector3d &gyro,
   F.block<3, 3>(0, 0) = dR.transpose();
   F.block<3, 3>(0, 9) = -Jr * dt;
   // dv row
-  F.block<3, 3>(3, 0) = -delta_R_ * skewSymmetric(acc) * dt;
+  F.block<3, 3>(3, 0) = -delta_R_ * hat(acc) * dt;
   F.block<3, 3>(3, 12) = -delta_R_ * dt;
   // dp row
-  F.block<3, 3>(6, 0) = -0.5 * delta_R_ * skewSymmetric(acc) * dt * dt;
+  F.block<3, 3>(6, 0) = -0.5 * delta_R_ * hat(acc) * dt * dt;
   F.block<3, 3>(6, 3) = Eigen::Matrix3d::Identity() * dt;
   F.block<3, 3>(6, 12) = -0.5 * delta_R_ * dt * dt;
 
@@ -107,10 +94,9 @@ void ImuPreintegrator::integrate(const Eigen::Vector3d &gyro,
 
   // ── Bias-correction Jacobians ───────────────────────────────────────────
   // J_p_bg update must use pre-update J_v_bg
-  J_p_bg_ +=
-      J_v_bg_ * dt - 0.5 * delta_R_ * skewSymmetric(acc) * J_R_bg_ * dt * dt;
+  J_p_bg_ += J_v_bg_ * dt - 0.5 * delta_R_ * hat(acc) * J_R_bg_ * dt * dt;
   J_p_ba_ += J_v_ba_ * dt - 0.5 * delta_R_ * dt * dt;
-  J_v_bg_ -= delta_R_ * skewSymmetric(acc) * J_R_bg_ * dt;
+  J_v_bg_ -= delta_R_ * hat(acc) * J_R_bg_ * dt;
   J_v_ba_ -= delta_R_ * dt;
   J_R_bg_ = dR.transpose() * J_R_bg_ - Jr * dt;
 

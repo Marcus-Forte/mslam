@@ -57,7 +57,7 @@ class Estimate:
 
 
 # bench_slam --trajectory is stamped with the scan's FIRST point (header.timestamp); the ground truth and the TUM
-# rows with the LAST one (ImuScanSynchronizer::scanEndTimestamp, ScanRecord::stamp_ns): 9599 points at 200 kHz.
+# rows with the LAST one (ScanTiming.hh, ScanRecord::stamp_ns): 9599 points at 200 kHz.
 CSV_OFFSET_NS = 47_995_000
 
 

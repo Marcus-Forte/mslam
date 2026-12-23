@@ -6,7 +6,7 @@
 // no map, no moptim): the gRPC server (slam_io) includes it through
 // SlamOutput.hh.
 
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Options.hh"
 
 #include <cstddef>
 #include <cstdint>

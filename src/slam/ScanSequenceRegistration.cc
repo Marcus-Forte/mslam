@@ -8,17 +8,6 @@
 
 namespace mslam {
 
-namespace {
-
-SlamState stateFromPose(const Pose3D &pose) {
-  SlamState state;
-  state.position = pose.head<3>().transpose();
-  state.rotation = pose.tail<3>().transpose();
-  return state;
-}
-
-} // namespace
-
 ScanSequenceRegistration::ScanSequenceRegistration(
     const ScanSequenceParameters &parameters,
     std::shared_ptr<spdlog::logger> logger)
@@ -35,21 +24,16 @@ ScanSequenceRegistration::ScanSequenceRegistration(
            createLoggingCorrespondenceFinder(logger, executor_), executor_,
            context_) {
   context_->setThreads(parameters.num_threads);
-  // The tolerance keeps a float quotient such as 0.3F / 0.1F (3.00000004) from
-  // costing an extra ring of voxels.
-  const double wanted = std::ceil(
-      static_cast<double>(parameters.icp.max_correspondence_distance) /
-      static_cast<double>(parameters.map_resolution) * (1.0 - 1e-6));
-  const double clamped = std::clamp(
-      wanted, 1.0, static_cast<double>(VoxelHashMap::kMaxAdjacentVoxels));
-  search_radius_ = static_cast<int>(clamped);
+  const SearchRadius radius = searchRadiusForGate(
+      parameters.icp.max_correspondence_distance, parameters.map_resolution);
+  search_radius_ = radius.voxels;
   map_.setNumAdjacentVoxelSearch(search_radius_);
   logger_->info("map search radius: {} voxels of {} m", search_radius_,
                 parameters.map_resolution);
-  if (clamped != wanted) {
+  if (radius.clamped) {
     logger_->warn("max_correspondence_distance {} m needs {} voxels of {} m; "
                   "clamped to {}, so the effective gate is about {} m",
-                  parameters.icp.max_correspondence_distance, wanted,
+                  parameters.icp.max_correspondence_distance, radius.wanted,
                   parameters.map_resolution, search_radius_,
                   search_radius_ * parameters.map_resolution);
   }
@@ -66,7 +50,7 @@ ScanSequenceRegistration::add(const PointCloud &cloud,
 
   step.registered = clouds_added_ > 0;
   step.prior_measured = measured_pose.has_value();
-  step.prior = measured_pose ? stateFromPose(*measured_pose)
+  step.prior = measured_pose ? toSlamState(*measured_pose)
                              : (step.registered ? pose_ : SlamState{});
 
   if (step.registered) {

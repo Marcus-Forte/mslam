@@ -18,6 +18,7 @@
 #include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/Preprocessor.hh"
+#include "mslam/slam/ScanTiming.hh"
 #include "mslam/slam/Transform.hh"
 #include "mslam/slam/localization/InitialAligner.hh"
 
@@ -67,8 +68,7 @@ SpecificForce meanSpecificForce(const std::string &recording,
         if (!first_stamp) {
           first_stamp = scan.header.timestamp;
         }
-        end_stamp = mslam::ImuScanSynchronizer::scanEndTimestamp(
-                        scan, points_per_second)
+        end_stamp = mslam::scanEndTimestamp(scan, points_per_second)
                         .value_or(scan.header.timestamp);
         ++scans;
       }
@@ -104,7 +104,7 @@ SpecificForce meanSpecificForce(const std::string &recording,
 // deskew (the start is still), concatenated in scan order.
 mslam::PointCloud
 readPreprocessedFirstScans(const std::string &recording, std::size_t num_scans,
-                           const mslam::PreProcessor &settings) {
+                           const mslam::PreprocessorParameters &settings) {
   msensor::ScanPlayer player{recording};
   mslam::VoxelFilter filter;
   mslam::PointCloud window;

@@ -1,5 +1,6 @@
 #include "mslam/slam/Deskew.hh"
 #include "mslam/slam/DeskewMath.hh"
+#include "mslam/slam/ScanTiming.hh"
 
 #include <Eigen/Geometry>
 #include <algorithm>
@@ -165,13 +166,6 @@ bool limitDeskewSpeed(DeskewMotion &motion) {
   return true;
 }
 
-std::int64_t pointOffsetNs(std::size_t index, unsigned int points_per_second) {
-  // The expression of ImuScanSynchronizer::scanEndTimestamp(), so that the
-  // scan end here is the t_end the IMU window was cut at.
-  return std::llround(static_cast<double>(index) * kNanosecondsPerSecond /
-                      static_cast<double>(points_per_second));
-}
-
 void selectRawPoints(const PointCloud &points, float min_distance,
                      std::vector<std::uint32_t> &indices) {
   // Branch-free: about a quarter of the points of a scan are dropped in no
@@ -183,9 +177,8 @@ void selectRawPoints(const PointCloud &points, float min_distance,
   const float min_distance_squared = min_distance * min_distance;
   for (std::size_t i = 0; i < points.size(); ++i) {
     const Point &point = points[i];
-    const bool miss = point.x == 0.0F && point.y == 0.0F && point.z == 0.0F;
-    const float squared =
-        point.x * point.x + point.y * point.y + point.z * point.z;
+    const bool miss = isMiss(point);
+    const float squared = squaredRange(point);
     const bool in_range = !range_test || squared >= min_distance_squared;
     out[kept] = static_cast<std::uint32_t>(i);
     kept += (!miss && in_range) ? 1U : 0U;
@@ -300,7 +293,7 @@ bool deskewSelected(const Scan &scan, std::span<const std::uint32_t> indices,
     const Point &point = scan.points[index];
     Point &result = out[k];
     result.intensity = point.intensity;
-    if (point.x == 0.0F && point.y == 0.0F && point.z == 0.0F) {
+    if (isMiss(point)) {
       result.x = result.y = result.z = 0.0F; // a miss stays a miss
       continue;
     }

@@ -2,7 +2,7 @@
 
 #include "mslam/common/Points.hh"
 #include "mslam/common/State.hh"
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/slam/LocalizationStatus.hh"
 #include "mslam/slam/PoseTrust.hh"
 

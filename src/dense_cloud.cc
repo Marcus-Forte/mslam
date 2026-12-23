@@ -1,7 +1,8 @@
 // Dense point cloud from a recording and a trajectory. No SLAM runs.
 //
 // The cloud is written as it goes, so it is never held in memory; a failed run
-// leaves no output file. The exact semantics are in mslam/slam/DenseCloud.hh.
+// leaves no output file. The exact semantics are in mslam/slam/DenseCloud.hh
+// and Trajectory.hh.
 //
 // Synopsis: usage() below. Options and output: readme, "Dense point cloud from
 // a trajectory".
@@ -256,7 +257,8 @@ denseCloudProvenance(const Arguments &arguments,
       provenanceLine("preprocessor.deskew", flag(parameters.deskew)),
       provenanceLine("preprocessor.deskew_translation",
                      flag(parameters.deskew_translation)),
-      provenanceLine("dense.deskew_mode", parameters.deskewMode()),
+      provenanceLine("dense.deskew_mode",
+                     mslam::toString(parameters.deskewMode())),
       provenanceLine("dense.voxel", provenanceFloat(parameters.voxel_size)),
       provenanceLine("dense.max_distance",
                      provenanceFloat(parameters.max_distance)),
@@ -282,9 +284,7 @@ void checkInputs(const Arguments &arguments) {
 
 /// The config file with the command line's deskew switches applied.
 mslam::SlamConfiguration loadConfiguration(const Arguments &arguments) {
-  mslam::JsonConfig json_config(arguments.config_path);
-  json_config.load();
-  auto config = json_config.getConfig();
+  auto config = mslam::loadConfig(arguments.config_path);
   if (arguments.no_deskew) {
     // No deskew at all: the translation cannot be on either.
     if (arguments.deskew_translation.value_or(false)) {

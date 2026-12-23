@@ -29,6 +29,11 @@ void setPose(SlamState &state, const Eigen::Affine3d &pose);
 
 /// A state holding only @p pose (zero velocity and biases).
 SlamState toSlamState(const Eigen::Affine3d &pose);
+SlamState toSlamState(const Pose3D &pose);
+
+/// A pose as the output and the configurations take it: the position and the
+/// Euler angles of rotationToEuler().
+Pose3D toPose3D(const Eigen::Affine3d &pose);
 
 void transformCloud(const Eigen::Affine3d &transform, PointCloud &cloud_out);
 

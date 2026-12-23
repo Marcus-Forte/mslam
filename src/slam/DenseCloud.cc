@@ -1,377 +1,15 @@
 #include "mslam/slam/DenseCloud.hh"
+#include "mslam/slam/ScanTiming.hh"
 
 #include "mslam/slam/Deskew.hh"
 #include "mslam/slam/Transform.hh"
-#include "mslam/slam/TumTrajectory.hh"
 
 #include <algorithm>
-#include <array>
-#include <charconv>
 #include <cmath>
-#include <fstream>
-#include <iterator>
-#include <limits>
-#include <sstream>
 #include <stdexcept>
-#include <string_view>
-#include <system_error>
 #include <utility>
 
 namespace mslam {
-
-namespace {
-
-float squaredDistanceToCenter(const Point &point) {
-  return point.x * point.x + point.y * point.y + point.z * point.z;
-}
-
-std::string_view trim(std::string_view text) {
-  const auto is_space = [](char c) {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-  };
-  while (!text.empty() && is_space(text.front())) {
-    text.remove_prefix(1);
-  }
-  while (!text.empty() && is_space(text.back())) {
-    text.remove_suffix(1);
-  }
-  return text;
-}
-
-std::vector<std::string_view> splitFields(std::string_view line) {
-  std::vector<std::string_view> fields;
-  std::size_t start = 0;
-  while (true) {
-    const auto comma = line.find(',', start);
-    if (comma == std::string_view::npos) {
-      fields.push_back(trim(line.substr(start)));
-      return fields;
-    }
-    fields.push_back(trim(line.substr(start, comma - start)));
-    start = comma + 1;
-  }
-}
-
-[[noreturn]] void fail(const std::string &source, std::size_t line,
-                       const std::string &message) {
-  throw std::runtime_error(source + ":" + std::to_string(line) + ": " +
-                           message);
-}
-
-constexpr const char *k_columns[] = {"timestamp_ns", "x",     "y",  "z",
-                                     "roll",         "pitch", "yaw"};
-constexpr std::size_t k_num_columns = std::size(k_columns);
-
-} // namespace
-
-Eigen::Affine3d TrajectoryRow::pose() const {
-  if (!rotation.has_value()) {
-    return toAffine(x, y, z, roll, pitch, yaw);
-  }
-  Eigen::Affine3d pose = Eigen::Affine3d::Identity();
-  pose.linear() = *rotation;
-  pose.translation() = Eigen::Vector3d(x, y, z);
-  return pose;
-}
-
-bool Trajectory::add(const TrajectoryRow &row) {
-  if (!index_.try_emplace(row.timestamp_ns, rows_.size()).second) {
-    return false;
-  }
-  rows_.push_back(row);
-  return true;
-}
-
-std::optional<std::size_t> Trajectory::find(std::uint64_t timestamp_ns) const {
-  const auto it = index_.find(timestamp_ns);
-  if (it == index_.end()) {
-    return std::nullopt;
-  }
-  return it->second;
-}
-
-std::optional<std::size_t>
-Trajectory::findNearest(std::uint64_t timestamp_ns, std::uint64_t max_diff_ns,
-                        std::span<const char> used) const {
-  const auto is_free = [&used](std::size_t index) {
-    return index >= used.size() || used[index] == 0;
-  };
-  std::optional<std::size_t> below;
-  std::optional<std::size_t> above;
-  std::uint64_t below_diff = 0;
-  std::uint64_t above_diff = 0;
-
-  const auto first_not_below = index_.lower_bound(timestamp_ns);
-  for (auto it = first_not_below;
-       it != index_.end() && it->first - timestamp_ns <= max_diff_ns; ++it) {
-    if (is_free(it->second)) {
-      above = it->second;
-      above_diff = it->first - timestamp_ns;
-      break;
-    }
-  }
-  for (auto it = first_not_below;
-       it != index_.begin() &&
-       timestamp_ns - std::prev(it)->first <= max_diff_ns;
-       --it) {
-    const auto &entry = *std::prev(it);
-    if (is_free(entry.second)) {
-      below = entry.second;
-      below_diff = timestamp_ns - entry.first;
-      break;
-    }
-  }
-  if (below && above) {
-    return below_diff <= above_diff ? below : above;
-  }
-  return below ? below : above;
-}
-
-Trajectory parseTrajectoryCsv(std::istream &input, const std::string &source) {
-  std::string text;
-  if (!std::getline(input, text)) {
-    throw std::runtime_error(source + ": empty file, the header row "
-                                      "(timestamp_ns,x,y,z,roll,pitch,yaw,...)"
-                                      " is required");
-  }
-  std::string_view header_line = text;
-  if (header_line.starts_with("\xEF\xBB\xBF")) { // UTF-8 byte order mark
-    header_line.remove_prefix(3);
-  }
-
-  // Position of each required column in the header.
-  std::size_t column[k_num_columns];
-  std::fill(std::begin(column), std::end(column),
-            std::numeric_limits<std::size_t>::max());
-  const auto header = splitFields(header_line);
-  for (std::size_t i = 0; i < header.size(); ++i) {
-    for (std::size_t c = 0; c < k_num_columns; ++c) {
-      if (header[i] == k_columns[c]) {
-        if (column[c] != std::numeric_limits<std::size_t>::max()) {
-          fail(source, 1,
-               std::string("column '") + k_columns[c] +
-                   "' appears twice in the header");
-        }
-        column[c] = i;
-      }
-    }
-  }
-  std::size_t min_fields = 0;
-  for (std::size_t c = 0; c < k_num_columns; ++c) {
-    if (column[c] == std::numeric_limits<std::size_t>::max()) {
-      fail(source, 1,
-           std::string("header has no column '") + k_columns[c] + "'");
-    }
-    min_fields = std::max(min_fields, column[c] + 1);
-  }
-
-  Trajectory trajectory;
-  std::vector<std::size_t> row_lines; // file line of each row, for errors
-  std::size_t line_number = 1;
-  while (std::getline(input, text)) {
-    ++line_number;
-    if (trim(text).empty()) {
-      continue;
-    }
-    const auto fields = splitFields(text);
-    if (fields.size() < min_fields) {
-      fail(source, line_number,
-           "expected at least " + std::to_string(min_fields) +
-               " fields, found " + std::to_string(fields.size()));
-    }
-
-    TrajectoryRow row;
-    {
-      const auto field = fields[column[0]];
-      const auto [end, error] = std::from_chars(
-          field.data(), field.data() + field.size(), row.timestamp_ns);
-      if (field.empty() || error != std::errc{} ||
-          end != field.data() + field.size()) {
-        fail(source, line_number,
-             "malformed timestamp_ns '" + std::string(field) + "'");
-      }
-    }
-    double *const values[] = {&row.x,    &row.y,     &row.z,
-                              &row.roll, &row.pitch, &row.yaw};
-    for (std::size_t c = 1; c < k_num_columns; ++c) {
-      const auto field = fields[column[c]];
-      double value = 0.0;
-      const auto [end, error] =
-          std::from_chars(field.data(), field.data() + field.size(), value);
-      if (field.empty() || error != std::errc{} ||
-          end != field.data() + field.size() || !std::isfinite(value)) {
-        fail(source, line_number,
-             std::string("malformed ") + k_columns[c] + " '" +
-                 std::string(field) + "'");
-      }
-      *values[c - 1] = value;
-    }
-
-    if (!trajectory.add(row)) {
-      fail(source, line_number,
-           "duplicate timestamp_ns " + std::to_string(row.timestamp_ns) +
-               " (first on line " +
-               std::to_string(row_lines[*trajectory.find(row.timestamp_ns)]) +
-               ")");
-    }
-    row_lines.push_back(line_number);
-  }
-  return trajectory;
-}
-
-Trajectory loadTrajectoryCsv(const std::filesystem::path &path) {
-  std::ifstream file(path);
-  if (!file) {
-    throw std::runtime_error("cannot open trajectory " + path.string());
-  }
-  return parseTrajectoryCsv(file, path.string());
-}
-
-namespace {
-
-// The first line of the input that is not blank, without a byte order mark.
-std::string_view firstContentLine(std::string_view text) {
-  if (text.starts_with("\xEF\xBB\xBF")) {
-    text.remove_prefix(3);
-  }
-  while (!text.empty()) {
-    const auto end = text.find('\n');
-    const auto line = trim(text.substr(0, end));
-    if (!line.empty()) {
-      return line;
-    }
-    if (end == std::string_view::npos) {
-      break;
-    }
-    text.remove_prefix(end + 1);
-  }
-  return {};
-}
-
-// The token after `# deskew = ` in the `#` lines of a TUM file, or "".
-std::string tumDeskewMode(std::string_view text) {
-  constexpr std::string_view k_key = "deskew =";
-  while (!text.empty()) {
-    const auto end = text.find('\n');
-    auto line = trim(text.substr(0, end));
-    if (line.starts_with('#')) {
-      line = trim(line.substr(1));
-      if (line.starts_with(k_key)) {
-        line = trim(line.substr(k_key.size()));
-        const auto token_end = line.find_first_of(": \t");
-        return std::string(line.substr(0, token_end));
-      }
-    }
-    if (end == std::string_view::npos) {
-      break;
-    }
-    text.remove_prefix(end + 1);
-  }
-  return {};
-}
-
-} // namespace
-
-Trajectory parseTrajectory(std::istream &input, const std::string &source) {
-  const std::string text((std::istreambuf_iterator<char>(input)),
-                         std::istreambuf_iterator<char>());
-  const auto first = firstContentLine(text);
-  if (first.find(',') != std::string_view::npos &&
-      first.find("timestamp_ns") != std::string_view::npos) {
-    std::istringstream csv(text);
-    return parseTrajectoryCsv(csv, source);
-  }
-
-  std::istringstream tum(text);
-  Trajectory trajectory;
-  trajectory.setStamp(TrajectoryStamp::ScanEnd);
-  trajectory.setDeskewMode(tumDeskewMode(text));
-  for (const StampedPose &pose : readTumTrajectory(tum, source)) {
-    if (pose.stamp_ns < 0) {
-      throw std::runtime_error(source + ": negative timestamp");
-    }
-    TrajectoryRow row;
-    row.timestamp_ns = static_cast<std::uint64_t>(pose.stamp_ns);
-    row.x = pose.pose.translation().x();
-    row.y = pose.pose.translation().y();
-    row.z = pose.pose.translation().z();
-    row.rotation = Eigen::Matrix3d(pose.pose.linear());
-    trajectory.add(row); // readTumTrajectory() guarantees increasing stamps
-  }
-  return trajectory;
-}
-
-Trajectory loadTrajectory(const std::filesystem::path &path) {
-  std::ifstream file(path);
-  if (!file) {
-    throw std::runtime_error("cannot open trajectory " + path.string());
-  }
-  return parseTrajectory(file, path.string());
-}
-
-std::optional<std::string> trajectoryModeWarning(const Trajectory &trajectory,
-                                                 std::string_view dense_mode) {
-  struct Mode {
-    std::string_view token;
-    std::string_view poses;  ///< what the poses of such a run are, as a clause
-    std::string_view option; ///< the dense_cloud option that builds it
-  };
-  static constexpr std::array<Mode, 3> modes{{
-      {"translation", "are the sensor's at the scan end",
-       "--deskew-translation on"},
-      {"rotation-only", "carry the translation of about mid-scan",
-       "--deskew-translation off"},
-      {"off", "are a scan average", "--no-deskew"},
-  }};
-  const auto find = [&](std::string_view token) -> const Mode * {
-    for (const Mode &mode : modes) {
-      if (mode.token == token) {
-        return &mode;
-      }
-    }
-    return nullptr;
-  };
-  const Mode *made = find(trajectory.deskewMode());
-  const Mode *built = find(dense_mode);
-  if (made == nullptr || built == nullptr || made == built) {
-    return std::nullopt;
-  }
-
-  std::string_view wrong;
-  if (built->token == "translation") {
-    wrong = made->token == "rotation-only"
-                ? "it removes the translation to the scan end, but these "
-                  "poses are about mid-scan"
-                : "it compensates a motion these poses were not made with";
-  } else if (built->token == "rotation-only") {
-    wrong = made->token == "translation"
-                ? "the points keep the translation over the scan, which "
-                  "these poses assume removed"
-                : "it compensates a rotation these poses were not made with";
-  } else { // the dense cloud is not deskewed
-    wrong = "the points keep the motion over the scan, which these poses "
-            "assume removed";
-  }
-
-  std::string message = "the trajectory was made with deskew = ";
-  message += made->token;
-  message += " (its poses ";
-  message += made->poses;
-  message += "), but the dense cloud is built with deskew = ";
-  message += built->token;
-  message += ": ";
-  message += wrong;
-  message += "; ";
-  if (built->token == "off") {
-    // Off because of --no-deskew or the config; the option of the trajectory's
-    // mode is added to the deskewing run, not to --no-deskew.
-    message += "leave out --no-deskew and use ";
-  } else {
-    message += "use ";
-  }
-  message += made->option;
-  return message;
-}
 
 DenseCloudParameters
 DenseCloudParameters::fromConfig(const SlamConfiguration &config) {
@@ -423,55 +61,71 @@ bool DenseScanProcessor::process(
     const Scan &scan, const std::vector<msensor::IMUData> &imu_samples,
     const Eigen::Affine3d &pose, const DeskewMotion &motion, PointCloud &out) {
   const PointCloud *source = &scan.points;
+  float min_distance = parameters_.min_distance;
   bool deskewed = false;
-  // The range test of the points: the translation path has done the minimum
-  // already, on the raw points.
-  bool min_range_test = parameters_.min_distance >= 0.0F;
   if (translatesScans()) {
-    // As Preprocessor::process() with the translation on.
-    selectRawPoints(scan.points, parameters_.min_distance, selected_);
-    min_range_test = false;
-    if (deskewSelected(scan, selected_, imu_samples,
-                       parameters_.points_per_second, motion, deskewed_)) {
-      deskewed = true;
-    } else {
-      deskewed_.clear();
-      deskewed_.reserve(selected_.size());
-      for (const std::uint32_t index : selected_) {
-        deskewed_.push_back(scan.points[index]);
-      }
-    }
+    deskewed = deskewTranslating(scan, imu_samples, motion);
     source = &deskewed_;
-  } else if (parameters_.deskew && parameters_.points_per_second > 0) {
-    // Same condition and same call as Preprocessor::process().
-    const double delta_t =
-        1.0 / static_cast<double>(parameters_.points_per_second);
-    if (deskewInto(scan, imu_samples, delta_t, nullptr, deskewed_)) {
-      source = &deskewed_;
-      deskewed = true;
-    }
+    min_distance = -1.0F; // done already, on the raw points
+  } else if (deskewRotating(scan, imu_samples)) {
+    source = &deskewed_;
+    deskewed = true;
   }
+  filter(*source, min_distance, out);
+  transformCloud(pose, out);
+  return deskewed;
+}
 
+// As Preprocessor::process() with the translation on.
+bool DenseScanProcessor::deskewTranslating(
+    const Scan &scan, const std::vector<msensor::IMUData> &imu_samples,
+    const DeskewMotion &motion) {
+  selectRawPoints(scan.points, parameters_.min_distance, selected_);
+  if (deskewSelected(scan, selected_, imu_samples,
+                     parameters_.points_per_second, motion, deskewed_)) {
+    return true;
+  }
+  deskewed_.clear();
+  deskewed_.reserve(selected_.size());
+  for (const std::uint32_t index : selected_) {
+    deskewed_.push_back(scan.points[index]);
+  }
+  return false;
+}
+
+// Same condition and same call as Preprocessor::process().
+bool DenseScanProcessor::deskewRotating(
+    const Scan &scan, const std::vector<msensor::IMUData> &imu_samples) {
+  if (!(parameters_.deskew && parameters_.points_per_second > 0)) {
+    return false;
+  }
+  const double delta_t =
+      1.0 / static_cast<double>(parameters_.points_per_second);
+  return deskewInto(scan, imu_samples, delta_t, nullptr, deskewed_);
+}
+
+void DenseScanProcessor::filter(const PointCloud &in, float min_distance,
+                                PointCloud &out) const {
   // The comparisons of VoxelFilter::apply() and removePointsNearCenter();
   // negated so that NaN fails them.
-  const float min_distance_squared =
-      parameters_.min_distance * parameters_.min_distance;
+  const bool min_range_test = min_distance >= 0.0F;
+  const float min_distance_squared = min_distance * min_distance;
   const bool max_range_test = parameters_.max_distance > 0.0F;
   const float max_distance_squared =
       parameters_.max_distance * parameters_.max_distance;
   const bool intensity_test = parameters_.min_intensity > 0.0F;
 
   out.clear();
-  out.reserve(source->size());
-  for (const auto &point : *source) {
+  out.reserve(in.size());
+  for (const auto &point : in) {
     // A miss: the driver writes (0, 0, 0) for a beam without a return. It would
     // draw a line from the sensor along the trajectory, so it is never kept,
     // whatever the minimum distance.
-    if (point.x == 0.0F && point.y == 0.0F && point.z == 0.0F) {
+    if (isMiss(point)) {
       continue;
     }
     if (min_range_test || max_range_test) {
-      const float squared = squaredDistanceToCenter(point);
+      const float squared = squaredRange(point);
       if (min_range_test && !(squared >= min_distance_squared)) {
         continue;
       }
@@ -484,8 +138,6 @@ bool DenseScanProcessor::process(
     }
     out.push_back(point);
   }
-  transformCloud(pose, out);
-  return deskewed;
 }
 
 std::optional<DeskewMotion> chordMotion(const Trajectory &trajectory,
@@ -579,8 +231,7 @@ DenseCloudBuilder::matchRow(const Scan &scan) const {
     }
     return std::nullopt;
   }
-  const auto end = ImuScanSynchronizer::scanEndTimestamp(
-      scan, parameters_.points_per_second);
+  const auto end = scanEndTimestamp(scan, parameters_.points_per_second);
   if (!end.has_value()) {
     return std::nullopt; // excluded by the constructor
   }
@@ -615,35 +266,36 @@ void DenseCloudBuilder::processFront() {
 
   ++stats_.scans_used;
   stats_.points_read += scan.points.size();
-  const Eigen::Affine3d pose = trajectory_.row(row).pose();
-  bool deskewed = false;
-  if (processor_.translatesScans()) {
-    // The velocity at the scan end from the trajectory; rotation only where the
-    // previous row is not the previous scan.
-    const double period_ns = static_cast<double>(scan.points.size()) * 1e9 /
-                             static_cast<double>(parameters_.points_per_second);
-    DeskewMotion motion =
-        chordMotion(trajectory_, row, period_ns).value_or(DeskewMotion{});
-    if (limitDeskewSpeed(motion)) {
-      ++stats_.velocity_clamps;
-    }
-    deskewed = processor_.process(scan, window_.samples, pose, motion, cloud_);
-    if (deskewed) {
-      ++(motion.translate ? stats_.scans_translated
-                          : stats_.scans_rotation_only);
-    }
-  } else {
-    deskewed = processor_.process(scan, window_.samples, pose, cloud_);
-  }
-  if (deskewed) {
-    ++stats_.scans_deskewed;
-  }
+  buildCloud(scan, row);
   if (voxel_filter_) {
     voxel_filter_->apply(cloud_);
   }
   stats_.points_kept += cloud_.size();
   if (!cloud_.empty()) {
     sink_(cloud_);
+  }
+}
+
+void DenseCloudBuilder::buildCloud(const Scan &scan, std::size_t row) {
+  const Eigen::Affine3d pose = trajectory_.row(row).pose();
+  if (!processor_.translatesScans()) {
+    if (processor_.process(scan, window_.samples, pose, cloud_)) {
+      ++stats_.scans_deskewed;
+    }
+    return;
+  }
+  // The velocity at the scan end from the trajectory; rotation only where the
+  // previous row is not the previous scan.
+  const double period_ns = static_cast<double>(scan.points.size()) * 1e9 /
+                           static_cast<double>(parameters_.points_per_second);
+  DeskewMotion motion =
+      chordMotion(trajectory_, row, period_ns).value_or(DeskewMotion{});
+  if (limitDeskewSpeed(motion)) {
+    ++stats_.velocity_clamps;
+  }
+  if (processor_.process(scan, window_.samples, pose, motion, cloud_)) {
+    ++stats_.scans_deskewed;
+    ++(motion.translate ? stats_.scans_translated : stats_.scans_rotation_only);
   }
 }
 

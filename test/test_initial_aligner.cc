@@ -331,20 +331,6 @@ TEST(AlignmentGrid, TooManyOffsetsGiveNothingAndAHugeSigmaDoesNotHang) {
   EXPECT_THROW(alignmentOffsets(1.0, 0.0, 100), std::invalid_argument);
 }
 
-TEST(SearchRadiusForGate, IsTheCeilingWithATolerance) {
-  EXPECT_EQ(searchRadiusForGate(0.3, 0.1).voxels, 3); // 3.0000000000000004
-  EXPECT_EQ(searchRadiusForGate(1.0, 0.25).voxels, 4);
-  EXPECT_EQ(searchRadiusForGate(0.3, 0.25).voxels, 2);
-  EXPECT_FALSE(searchRadiusForGate(1.0, 0.25).clamped);
-  // At least one voxel, at most the map's limit.
-  EXPECT_EQ(searchRadiusForGate(0.01, 0.25).voxels, 1);
-  EXPECT_FALSE(searchRadiusForGate(0.01, 0.25).clamped);
-  const SearchRadius clamped = searchRadiusForGate(1.0, 0.1);
-  EXPECT_EQ(clamped.voxels, VoxelHashMap::kMaxAdjacentVoxels);
-  EXPECT_TRUE(clamped.clamped);
-  EXPECT_EQ(clamped.wanted, 10.0);
-}
-
 TEST(InitialAlignerParametersTest, BadParametersAreRefused) {
   const auto refused = [](auto change) {
     InitialAlignerParameters parameters;

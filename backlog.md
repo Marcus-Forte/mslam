@@ -104,7 +104,7 @@ PLY files and has no server.)
 
 ### Where it stands
 
-- The configuration is read once, at startup (`JsonConfig::load`). `Slam`,
+- The configuration is read once, at startup (`loadConfig()`). `Slam`,
   `SlamPipeline` and `Preprocessor` keep their own copies, and the map, the
   threads and the sensor connection are built from it [code].
 - No RPC returns it: `GetStatus` gives only the strategy, the mode and the
@@ -164,7 +164,7 @@ prints 0.1 as 0.10000000000000001 (tried on 2026-12-23).
 
 - **A second file beside the first, with the changed keys only [judgment: the
   better one].** The commented file stays as written, and deleting the second
-  returns to it. `JsonConfig` reads both, so `bench_slam` and `dense_cloud` run
+  returns to it. `loadConfig()` reads both, so `bench_slam` and `dense_cloud` run
   what ran live. Each start must log which values came from it.
 - Or replace only the value's text in the original (jsoncpp gives its offsets).
   One file, but keys that are absent or commented out have to be inserted.
@@ -219,7 +219,7 @@ tests in `test/test_registration_confidence.cc`, its formulas in `docs/arch.md`,
 - [ ] **Keep the LiDAR at unit weight in the solve.** LM damping need not be
   invariant to a global scale of the cost, so only the IMU weight changes, and
   σ_L only scales the reported covariance.
-- [ ] `JsonConfig` rejects non-finite or non-positive values; add tests in
+- [ ] `loadConfig()` rejects non-finite or non-positive values; add tests in
   `test_json_config`.
 - To decide (owner): the key names, and whether σ_L is a configured value or
   always estimated (σ̂₀).
@@ -239,9 +239,8 @@ tests in `test/test_registration_confidence.cc`, its formulas in `docs/arch.md`,
   - Range noise also makes the residual variance differ per point
     (`σ² cos²` of the incidence), while `σ̂₀² H⁻¹` assumes one variance.
 - [ ] In the corridor (`simulator/scenes/long_corridor.yaml`, trajectory
-  `long_corridor_loop.yaml`), check that:
-  - the smallest LiDAR translation eigenvalue drops along its axis, the position
-    sigma grows and `poorly_constrained` is set;
+  `long_corridor_loop.yaml`; `poorly_constrained` flags it, engineering notes,
+  "Trust numbers in a corridor"), check that:
   - the LiDAR share falls toward 5 and the IMU share rises;
   - `P_pose` grows along the axis.
 - [ ] Decide how to inflate: a fixed factor in the config, or a model of the

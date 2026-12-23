@@ -22,7 +22,7 @@ from proto_gen import slam_pb2
 
 DEFAULT_POSITION_SIGMA_M = 0.5
 DEFAULT_HEADING_SIGMA_RAD = 0.26
-"""The config's `localization.initial_position_sigma` and `initial_heading_sigma` (include/mslam/config/IConfig.hh)."""
+"""The config's `localization.initial_position_sigma` and `initial_heading_sigma` (include/mslam/config/Configuration.hh)."""
 
 RPC_TIMEOUT_SEC = 5.0
 POLL_INTERVAL_SEC = 0.5

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "mslam/common/Points.hh"
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/map/IMap.hh"
 #include "mslam/map/LocalizationMap.hh"
 #include "mslam/map/VoxelHashMap.hh"
@@ -25,19 +25,6 @@
 #include <vector>
 
 namespace mslam {
-
-/// The search radius, in voxels, that makes a voxel map of @p resolution_m
-/// answer a nearest-neighbour query out to @p gate_m: `ceil(gate / resolution)`
-/// clamped to [1, VoxelHashMap::kMaxAdjacentVoxels]. A tolerance of 1e-6 keeps
-/// a quotient such as 0.3 / 0.1 (3.0000000000000004) from costing an extra
-/// ring of voxels. `ScanSequenceRegistration` has the same rule for its private
-/// map.
-struct SearchRadius {
-  int voxels = 1;
-  bool clamped = false; ///< The wanted radius was outside the range.
-  double wanted = 1.0;  ///< Before clamping.
-};
-SearchRadius searchRadiusForGate(double gate_m, double resolution_m);
 
 /// Every setting of the initial alignment (`localization.init_*`,
 /// docs/localization_history.md, Step 4b). The defaults are those of

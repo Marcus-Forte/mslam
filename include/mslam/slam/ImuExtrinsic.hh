@@ -1,7 +1,7 @@
 #pragma once
 
 #include "msensor/interface/IImu.hh"
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 
 #include <Eigen/Dense>
 #include <cstdint>

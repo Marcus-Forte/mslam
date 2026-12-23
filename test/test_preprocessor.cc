@@ -223,7 +223,7 @@ TEST(Preprocessor, IntensityFilterRejectsAVoxelWhoseFirstPointIsDim) {
 }
 
 TEST(Preprocessor, ProcessReusesBuffersAndMatchesSequentialResult) {
-  mslam::PreProcessor config;
+  mslam::PreprocessorParameters config;
   config.voxel_size = 0.5F;
   config.min_distance_to_center = 1.0F;
   config.min_intensity = 20.0F;
@@ -250,7 +250,7 @@ TEST(Preprocessor, ProcessReusesBuffersAndMatchesSequentialResult) {
 }
 
 TEST(Preprocessor, ProcessDeskewsBeforeFiltering) {
-  mslam::PreProcessor config;
+  mslam::PreprocessorParameters config;
   config.voxel_size = 0.01F;
   config.min_distance_to_center = 0.0F;
   config.deskew = true;
@@ -303,8 +303,8 @@ TEST(Preprocessor, VoxelHashDownsampleKeepsTheSamePointsAsAOnePointVoxelMap) {
 // ---------------------------------------------------------------------------
 // preprocessor.deskew_translation: select, deskew the selection, then filter.
 
-mslam::PreProcessor translatingConfig() {
-  mslam::PreProcessor config;
+mslam::PreprocessorParameters translatingConfig() {
+  mslam::PreprocessorParameters config;
   config.voxel_size = 0.01F;
   config.min_distance_to_center = 1.0F;
   config.downsample_filter = mslam::DownsampleFilter::VoxelHash;
@@ -560,7 +560,7 @@ TEST(PreprocessorTranslation, TheFirstScanWithoutImuWarnsAndTheRestOnlyCount) {
   auto logger = std::make_shared<spdlog::logger>(
       "preprocessor-warn",
       std::make_shared<spdlog::sinks::ostream_sink_mt>(log));
-  mslam::PreProcessor config = translatingConfig();
+  mslam::PreprocessorParameters config = translatingConfig();
   for (const bool translation : {true, false}) {
     config.deskew_translation = translation;
     log.str("");

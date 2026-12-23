@@ -1,19 +1,18 @@
 #pragma once
 
+#include "mslam/slam/SO3.hh"
+
 #include <Eigen/Dense>
 #include <cmath>
 
-// SE(3) geometry (hat, exponential and logarithm maps). The optimizer library
+// SE(3) geometry (exponential and logarithm maps). The optimizer library
 // (moptim) only provides the manifold interface; the SE(3) conventions live
 // here, and SE3Manifold.hh builds the optimizer manifold on top of them.
 namespace mslam {
 
-template <class T>
-inline Eigen::Matrix<T, 3, 3> hat(const Eigen::Matrix<T, 3, 1> &v) {
-  Eigen::Matrix<T, 3, 3> m;
-  m << T{0}, -v.z(), v.y(), v.z(), T{0}, -v.x(), -v.y(), v.x(), T{0};
-  return m;
-}
+/// A tangent vector [rho, omega] and the matrices acting on it.
+using Vector6d = Eigen::Matrix<double, 6, 1>;
+using Matrix6d = Eigen::Matrix<double, 6, 6>;
 
 template <class T>
 inline Eigen::Matrix<T, 6, 1>

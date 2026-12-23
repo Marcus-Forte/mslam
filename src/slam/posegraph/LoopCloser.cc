@@ -7,20 +7,6 @@
 
 namespace mslam {
 
-namespace {
-
-Pose3D toPose3D(const Eigen::Affine3d &pose) {
-  const Eigen::Matrix3d rotation = pose.linear();
-  const Eigen::Vector3d translation = pose.translation();
-  const Eigen::Vector3d euler = rotationToEuler(rotation);
-  Pose3D out;
-  out << translation.x(), translation.y(), translation.z(), euler.x(),
-      euler.y(), euler.z();
-  return out;
-}
-
-} // namespace
-
 ScanSequenceParameters
 LoopCloser::verificationParameters(const PoseGraphParameters &parameters) {
   ScanSequenceParameters out;

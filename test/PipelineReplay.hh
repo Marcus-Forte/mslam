@@ -17,11 +17,9 @@
 
 namespace mslam::replay {
 
-/// The configuration in @p path. Throws as JsonConfig::load() does.
+/// The configuration in @p path. Throws as loadConfig() does.
 inline SlamConfiguration loadSlamConfig(const std::filesystem::path &path) {
-  JsonConfig json(path);
-  json.load();
-  return json.getConfig();
+  return loadConfig(path);
 }
 
 /// The empty registration map of a mapping start, from the config's `map.*`.

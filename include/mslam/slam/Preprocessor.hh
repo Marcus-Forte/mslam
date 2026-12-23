@@ -2,7 +2,7 @@
 
 #include "msensor/interface/IImu.hh"
 #include "mslam/common/Points.hh"
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/map/Voxel.hh"
 #include "mslam/slam/Deskew.hh"
 
@@ -58,7 +58,7 @@ private:
 /// the buffers have grown to the largest scan seen.
 class Preprocessor {
 public:
-  Preprocessor(const PreProcessor &config,
+  Preprocessor(const PreprocessorParameters &config,
                std::shared_ptr<spdlog::logger> logger);
 
   /// Range filter only — used during map initialisation.
@@ -134,7 +134,7 @@ public:
 private:
   Timings timings_;
   Stats stats_;
-  PreProcessor config_;
+  PreprocessorParameters config_;
   std::shared_ptr<spdlog::logger> logger_;
 
   void countScanWithoutImu();

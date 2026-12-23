@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 
 #include <cstddef>
 #include <cstdint>
@@ -17,7 +17,7 @@ namespace mslam {
 /// way, so the lines carry the settings that decide which points a map has.
 ///
 /// A line is `mslam <key> = <value>`. Pure functions, no I/O; the file side
-/// lives in PointCloudIO.hh.
+/// lives in PlyIO.hh.
 ///
 /// Keys written by mapProvenanceComments():
 ///   format_version                    1 (kMapProvenanceVersion)

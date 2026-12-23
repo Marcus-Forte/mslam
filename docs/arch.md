@@ -273,8 +273,8 @@ points carry none. There are two modes. A config file gets the second one
 unless its `preprocessor.deskew_translation` says `false`: the key is on when
 absent and `deskew`, `points_per_second` > 0 and `imu` allow it (so a config
 without an IMU still loads, with the rotation-only mode), an explicit `true`
-without them is an error, and the default of a hand-built `PreProcessor`
-(`IConfig.hh`, the unit tests) stays off.
+without them is an error, and the default of a hand-built
+`PreprocessorParameters` (`config/Configuration.hh`, the unit tests) stays off.
 
 - **Rotation only (`preprocessor.deskew_translation` off).** Each
   point is rotated by the gyro's integral between its time and `t_end`
@@ -287,7 +287,7 @@ without them is an error, and the default of a hand-built `PreProcessor`
 - **Rotation and translation (`preprocessor.deskew_translation` on, the
   default of a config file).**
   `q_i = R_end^T R_i p_i - v_end tau_i`, with `tau_i = t_end - t_i`. It needs
-  `deskew`, `points_per_second` and `imu` (`JsonConfig` refuses an explicit
+  `deskew`, `points_per_second` and `imu` (`loadConfig()` refuses an explicit
   `true` without them, `validateDeskewTranslation`).
   - *Order.* `Preprocessor` selects first, on the raw points
     (`selectRawPoints`: not an exact (0, 0, 0), which is how the driver writes a
@@ -297,9 +297,9 @@ without them is an error, and the default of a hand-built `PreProcessor`
     before). A translated miss would be a ghost point and the range of a
     translated point is not the sensor's.
   - *Times.* Integer nanosecond offsets from the first point,
-    `llround(i * 1e9 / points_per_second)`; the scan end is the same formula as
-    `ImuScanSynchronizer::scanEndTimestamp`, so the IMU window and the deskew
-    share `t_end`. IMU samples with offset in `[0, t_end]` are used (their
+    `llround(i * 1e9 / points_per_second)`; the scan end is the offset of the
+    last point (`ScanTiming.hh`), so the IMU window and the deskew share
+    `t_end`. IMU samples with offset in `[0, t_end]` are used (their
     stamp minus the scan's, a signed 64-bit difference: no doubles of epoch
     nanoseconds). The hold convention is the rotation-only one (each sample
     held forward over its interval, the first back to the scan start, the last

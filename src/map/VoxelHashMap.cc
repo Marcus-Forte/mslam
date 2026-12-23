@@ -363,4 +363,15 @@ void VoxelHashMap::setNumAdjacentVoxelSearch(int adjacent_voxels) {
   home_shift_index_ = voxel_shifts_.size() / 2;
 }
 
+SearchRadius searchRadiusForGate(double gate_m, double resolution_m) {
+  SearchRadius radius;
+  radius.wanted = std::ceil(gate_m / resolution_m * (1.0 - 1e-6));
+  const double clamped =
+      std::clamp(radius.wanted, 1.0,
+                 static_cast<double>(VoxelHashMap::kMaxAdjacentVoxels));
+  radius.voxels = static_cast<int>(clamped);
+  radius.clamped = clamped != radius.wanted;
+  return radius;
+}
+
 } // namespace mslam

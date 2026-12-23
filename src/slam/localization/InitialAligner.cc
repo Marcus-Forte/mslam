@@ -17,7 +17,6 @@ namespace mslam {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-using Matrix6d = Eigen::Matrix<double, 6, 6>;
 
 double elapsedMs(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start)
@@ -89,17 +88,6 @@ void validateParameters(const InitialAlignerParameters &p) {
 }
 
 } // namespace
-
-SearchRadius searchRadiusForGate(double gate_m, double resolution_m) {
-  SearchRadius radius;
-  radius.wanted = std::ceil(gate_m / resolution_m * (1.0 - 1e-6));
-  const double clamped =
-      std::clamp(radius.wanted, 1.0,
-                 static_cast<double>(VoxelHashMap::kMaxAdjacentVoxels));
-  radius.voxels = static_cast<int>(clamped);
-  radius.clamped = clamped != radius.wanted;
-  return radius;
-}
 
 InitialAlignerParameters InitialAlignerParameters::fromLocalization(
     const LocalizationParameters &localization) {

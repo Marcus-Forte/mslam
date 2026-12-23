@@ -1,4 +1,5 @@
 #include "DeskewScan.hh"
+#include "mslam/slam/ScanTiming.hh"
 
 #include "mslam/slam/Deskew.hh"
 #include "mslam/slam/ImuScanSync.hh"
@@ -456,6 +457,22 @@ std::vector<std::uint32_t> allIndices(std::size_t count) {
   return indices;
 }
 
+TEST(DeskewModes, TokensRoundTripAndAnUnknownOneHasNoMode) {
+  EXPECT_EQ(mslam::toString(mslam::DeskewMode::Off), "off");
+  EXPECT_EQ(mslam::toString(mslam::DeskewMode::RotationOnly), "rotation-only");
+  EXPECT_EQ(mslam::toString(mslam::DeskewMode::Translation), "translation");
+  for (const auto mode :
+       {mslam::DeskewMode::Off, mslam::DeskewMode::RotationOnly,
+        mslam::DeskewMode::Translation}) {
+    EXPECT_EQ(mslam::parseDeskewMode(mslam::toString(mode)), mode);
+  }
+  EXPECT_EQ(mslam::parseDeskewMode("spline"), std::nullopt);
+  EXPECT_EQ(mslam::parseDeskewMode(""), std::nullopt);
+  EXPECT_EQ(mslam::deskewModeFor(false, true), mslam::DeskewMode::Off);
+  EXPECT_EQ(mslam::deskewModeFor(true, false), mslam::DeskewMode::RotationOnly);
+  EXPECT_EQ(mslam::deskewModeFor(true, true), mslam::DeskewMode::Translation);
+}
+
 TEST(PointOffset, IsTheRoundedTimeOfThePointAndMatchesTheSynchronizersScanEnd) {
   EXPECT_EQ(mslam::pointOffsetNs(0, 200000), 0);
   EXPECT_EQ(mslam::pointOffsetNs(1, 200000), 5000);
@@ -473,7 +490,7 @@ TEST(PointOffset, IsTheRoundedTimeOfThePointAndMatchesTheSynchronizersScanEnd) {
       mslam::Scan scan;
       scan.header.timestamp = 1'700'000'000'123'456'789ULL;
       scan.points.resize(count);
-      const auto end = mslam::ImuScanSynchronizer::scanEndTimestamp(scan, rate);
+      const auto end = mslam::scanEndTimestamp(scan, rate);
       ASSERT_TRUE(end.has_value());
       EXPECT_EQ(static_cast<std::int64_t>(*end - scan.header.timestamp),
                 mslam::pointOffsetNs(count - 1, rate))

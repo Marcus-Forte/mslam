@@ -68,8 +68,8 @@ at the scan's last point. Off (`"deskew_translation": false`, or a config
 without `deskew`, `imu` or `points_per_second`), only the rotation is
 compensated, so the translation of each pose lags its rotation by about half a
 scan (1.1 m/s: 53 mm for the first point). A configuration built in code
-(struct `PreProcessor`, as in the unit tests) keeps the rotation-only path
-unless it sets the field. `bench_slam --deskew-translation on|off` overrides
+(struct `PreprocessorParameters`, as in the unit tests) keeps the rotation-only
+path unless it sets the field. `bench_slam --deskew-translation on|off` overrides
 the resolved value, so one binary and one config give an A/B:
 `--deskew-translation off` runs the old path. The two modes are described in
 `docs/arch.md`, "Deskew".
@@ -816,6 +816,10 @@ default 0.03, and `init_min_rotation_information`, default 0.1 m^2, read in ever
 mode). "Poorly constrained" is set when 3 of the last 5 registered scans are like
 that and cleared when none of them is.
 
+Watch the flag, not only the sigmas: in a simulated 60 m corridor it was set on
+every scan in the middle and on none in the room, while the position sigma only
+doubled (0.36 to 0.72 mm).
+
 Where they show:
 
 - **gRPC:** `GetStatus`, `SlamStatus.trust` (m and rad). Absent until the first
@@ -957,11 +961,10 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
     naming the line.
   - **TUM** (`bench_slam --tum`, `mslam -t`, or another tool's file in the same
     format, not run through `evo` here): the stamp is the time of the scan's
-    LAST point, so a scan takes the row with exactly its end,
-    `ImuScanSynchronizer::scanEndTimestamp()`, else the nearest row within
-    `--max-time-diff <ms>` (default 1, so a file whose stamps another tool
-    rounded still works). A row serves one scan only (the nearest unused one
-    is taken), so two scans never share a pose. It needs
+    LAST point, so a scan takes the row with exactly its end, else the nearest
+    row within `--max-time-diff <ms>` (default 1, so a file whose stamps another
+    tool rounded still works). A row serves one scan only (the nearest unused
+    one is taken), so two scans never share a pose. It needs
     `preprocessor.points_per_second` > 0 in the config (without it the end of a
     scan is not known) and the tool refuses it otherwise. The seed rows (the 10
     identity rows of the first scans) are deskewed and emitted like any other

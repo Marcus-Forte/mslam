@@ -1,4 +1,5 @@
 #include "mslam/slam/SlamPipeline.hh"
+#include "mslam/slam/ScanTiming.hh"
 
 #include <algorithm>
 
@@ -20,29 +21,9 @@ std::chrono::nanoseconds since(Clock::time_point start) {
                                                               start);
 }
 
-// Time the back end gets for a scan: the registration time, the scan's last
-// point (docs/arch.md, "Time convention"); the first point's time when the
-// scan has no per-point timing.
-std::int64_t registrationTimeNs(const Scan &scan, unsigned points_per_second) {
-  const auto end =
-      ImuScanSynchronizer::scanEndTimestamp(scan, points_per_second);
-  return static_cast<std::int64_t>(end.value_or(scan.header.timestamp));
-}
-
 // Scans registered with the IMU in either fusion mode.
 std::size_t imuPathScans(const RegistrationStats &stats) {
   return stats.imu_scans + stats.dead_reckoning_scans;
-}
-
-// A pose as the output takes it: position and mslam's Euler angles.
-Pose3D poseToOutput(const Eigen::Affine3d &T) {
-  const Eigen::Matrix3d rotation = T.linear();
-  const Eigen::Vector3d translation = T.translation();
-  const Eigen::Vector3d euler = rotationToEuler(rotation);
-  Pose3D out;
-  out << translation.x(), translation.y(), translation.z(), euler.x(),
-      euler.y(), euler.z();
-  return out;
 }
 
 } // namespace
@@ -151,14 +132,7 @@ Pose3D SlamPipeline::outputPose() const {
   if (!corrected_) {
     return slam_.getPose();
   }
-  const Eigen::Affine3d pose = T_map_odom_ * slam_.getTransform();
-  const Eigen::Matrix3d rotation = pose.linear();
-  const Eigen::Vector3d translation = pose.translation();
-  const Eigen::Vector3d euler = rotationToEuler(rotation);
-  Pose3D out;
-  out << translation.x(), translation.y(), translation.z(), euler.x(),
-      euler.y(), euler.z();
-  return out;
+  return toPose3D(T_map_odom_ * slam_.getTransform());
 }
 
 void SlamPipeline::publishPose() {
@@ -166,8 +140,7 @@ void SlamPipeline::publishPose() {
     // Tracking and Lost publish the estimator's pose (per IMU sample); the
     // other states the Localizer's: the prior, or the frozen last good pose.
     const LocalizerOutput out = localizer_->output();
-    output_.updatePose(out.per_imu_sample ? outputPose()
-                                          : poseToOutput(out.pose));
+    output_.updatePose(out.per_imu_sample ? outputPose() : toPose3D(out.pose));
     return;
   }
   output_.updatePose(outputPose());

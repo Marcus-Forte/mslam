@@ -93,7 +93,7 @@ Details and shares of the run time: engineering notes, "Known open issues"; more
 ## Repo layout gotchas
 - Use msensor's `msensor::` names, in C++ and for CMake targets; it has no others.
 - `third_party/` are submodules and show as modified in git status. `msensor` is maintained in-house; `moptim` and `robin-map` are external.
-- `slam_io` (gRPC/protobuf: `SlamServer.cc`, `src/slam/server/`, `Conversion.cc`, `PointCloudIO.cc`) does not link moptim; link it where those are used.
+- `slam_io` (gRPC/protobuf: `SlamServer.cc`, `src/slam/server/`, `Conversion.cc`, `PlyIO.cc`, `PbscanIO.cc`, `PointCloudIO.cc`) does not link moptim; link it where those are used.
 - `client/` is the live Python viewer (uv). After a `.proto` change regenerate only `slam_pb2*`, with the command in `client/README.md`.
 - `viewer/` is the TypeScript browser PLY viewer. Run `npm ci`, `npm run build` and `npm test` in the dev container: `node_modules/` is installed for Linux.
 - Docker: `deployment/Dockerfile` (SLAM; its runtime stage needs `libtbb12`) and `deployment/DockerfileViewer`.

@@ -13,7 +13,7 @@
 #include "msensor/interface/IImu.hh"
 #include "msensor/interface/ILidar.hh"
 #include "msensor/recorder/recording_driver.hh"
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/slam/SlamRunner.hh"

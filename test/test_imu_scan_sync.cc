@@ -1,4 +1,5 @@
 #include "mslam/slam/ImuScanSync.hh"
+#include "mslam/slam/ScanTiming.hh"
 
 #include <gtest/gtest.h>
 #include <spdlog/spdlog.h>
@@ -40,19 +41,12 @@ mslam::ImuScanSynchronizer makeSync(bool with_imu = true,
 }
 
 TEST(ImuScanSync, ScanEndIsTheLastPointTime) {
-  EXPECT_EQ(mslam::ImuScanSynchronizer::scanEndTimestamp(makeScan(),
-                                                         kPointsPerSecond),
-            kTEnd);
+  EXPECT_EQ(mslam::scanEndTimestamp(makeScan(), kPointsPerSecond), kTEnd);
   // A single point, and an empty scan, end where they start.
-  EXPECT_EQ(mslam::ImuScanSynchronizer::scanEndTimestamp(makeScan(kT0, 1),
-                                                         kPointsPerSecond),
-            kT0);
-  EXPECT_EQ(mslam::ImuScanSynchronizer::scanEndTimestamp(makeScan(kT0, 0),
-                                                         kPointsPerSecond),
-            kT0);
+  EXPECT_EQ(mslam::scanEndTimestamp(makeScan(kT0, 1), kPointsPerSecond), kT0);
+  EXPECT_EQ(mslam::scanEndTimestamp(makeScan(kT0, 0), kPointsPerSecond), kT0);
   // No per-point timing, no scan end.
-  EXPECT_FALSE(
-      mslam::ImuScanSynchronizer::scanEndTimestamp(makeScan(), 0).has_value());
+  EXPECT_FALSE(mslam::scanEndTimestamp(makeScan(), 0).has_value());
 }
 
 TEST(ImuScanSync, ScanArrivingBeforeItsImuSamplesIsNotCovered) {

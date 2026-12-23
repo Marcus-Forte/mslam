@@ -1,11 +1,14 @@
 #include "mslam/slam/TumTrajectory.hh"
+#include "mslam/slam/Deskew.hh"
 
 #include "mslam/slam/SlamPipeline.hh"
+#include "mslam/utils/CommandLine.hh"
 
 #include <spdlog/fmt/fmt.h>
 
 #include <Eigen/Geometry>
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -67,19 +70,175 @@ std::optional<std::int64_t> parseStampNs(std::string_view text) {
   return seconds * kNsPerSecond + fraction;
 }
 
-std::optional<double> parseDouble(std::string_view text) {
-  double value = 0.0;
-  const auto [end, error] =
-      std::from_chars(text.data(), text.data() + text.size(), value);
-  if (error != std::errc{} || end != text.data() + text.size()) {
-    return std::nullopt;
-  }
-  return value;
-}
-
 std::string formatStamp(std::int64_t stamp_ns) {
   return fmt::format("{}.{:09}", stamp_ns / kNsPerSecond,
                      stamp_ns % kNsPerSecond);
+}
+
+// The parts of the header, in file order. The text is part of the file format.
+
+// Which frame the poses are in, and for a localization which map.
+void appendFrameLines(const TumExportInfo &info,
+                      std::vector<std::string> &lines) {
+  if (info.mode != SlamMode::Localization) {
+    lines.emplace_back(
+        info.strategy == SlamStrategy::PoseGraph
+            ? "# frame = map (loop-corrected: each scan carries the "
+              "correction of its keyframe)"
+            : "# frame = odom (odometry strategy: no loop correction)");
+    return;
+  }
+  lines.push_back(
+      info.mode_segments.size() > 1
+          ? fmt::format("# frame = map (localized against {} at the start, "
+                        "then switched; see modes)",
+                        info.localization_map)
+          : fmt::format("# frame = map (localized against {}, frozen)",
+                        info.localization_map));
+  if (!info.localization_map_hash.empty()) {
+    lines.push_back(fmt::format("# localization map hash = fnv1a64:{} (of "
+                                "the file's bytes; not cryptographic)",
+                                info.localization_map_hash));
+  }
+}
+
+// Only for a run that switched mode.
+void appendModesLine(const TumExportInfo &info,
+                     std::vector<std::string> &lines) {
+  if (info.mode_segments.size() <= 1) {
+    return;
+  }
+  std::string modes;
+  for (const ModeSegment &segment : info.mode_segments) {
+    modes += fmt::format("{}{} from {}", modes.empty() ? "" : ", ",
+                         toString(segment.mode),
+                         segment.start_ns ? formatStamp(*segment.start_ns)
+                                          : std::string("(no scan)"));
+  }
+  lines.push_back("# modes = " + modes +
+                  " (the first scan of each segment; the rows are map-frame "
+                  "poses in all of them)");
+}
+
+// What a pose is of, and how the run was set up.
+void appendSensorLines(const TumExportInfo &info,
+                       std::vector<std::string> &lines) {
+  lines.emplace_back("# pose = LiDAR sensor frame in that frame (position in "
+                     "m, unit quaternion)");
+  lines.push_back(
+      fmt::format("# points_per_second = {}", info.points_per_second));
+  lines.push_back(fmt::format("# strategy = {}", toString(info.strategy)));
+  if (!info.config_path.empty()) {
+    lines.push_back(fmt::format("# config = {}", info.config_path));
+  }
+}
+
+// The line readTumTrajectory()'s users take the deskew mode from.
+void appendDeskewLine(const TumExportInfo &info, DeskewMode mode,
+                      std::vector<std::string> &lines) {
+  std::string_view meaning;
+  switch (mode) {
+  case DeskewMode::Translation:
+    meaning = "rotation and translation (IMU-predicted velocity at the scan "
+              "end), gyro bias subtracted: the pose is the sensor's at the "
+              "timestamp";
+    break;
+  case DeskewMode::RotationOnly:
+    meaning = "only the rotation is compensated, so the translation of each "
+              "pose lags its rotation by about half a scan";
+    break;
+  case DeskewMode::Off:
+    meaning = info.deskew ? "deskew is on but the IMU is off, so no scan is "
+                            "deskewed: each pose is an average over the scan"
+                          : "each pose is an average over the scan";
+    break;
+  }
+  lines.push_back(fmt::format("# deskew = {}: {}", toString(mode), meaning));
+}
+
+void appendImuExtrinsicLine(const TumExportInfo &info,
+                            std::vector<std::string> &lines) {
+  if (!info.imu_extrinsic || !info.with_imu) {
+    return;
+  }
+  const auto &t = info.imu_extrinsic->translation;
+  const auto &r = info.imu_extrinsic->rotation;
+  lines.push_back(fmt::format(
+      "# imu extrinsic = translation {} {} {} m, rotation {} {} {} rad (the "
+      "IMU in the LiDAR frame, R = Rx*Ry*Rz; IMU samples converted to the "
+      "LiDAR frame)",
+      t[0], t[1], t[2], r[0], r[1], r[2]));
+}
+
+// What the run did: seeds, keyframes, deskew counters.
+void appendCountLines(const TumExportInfo &info, DeskewMode mode,
+                      std::vector<std::string> &lines) {
+  lines.push_back(fmt::format("# seed rows = {} (identity, not registered, not "
+                              "deskewed)",
+                              info.seed_rows));
+  if (info.strategy == SlamStrategy::PoseGraph) {
+    lines.push_back(fmt::format("# keyframes = {}, loop edges = {}",
+                                info.keyframes, info.loop_edges));
+  }
+  lines.push_back(fmt::format("# scans whose deskew found no IMU sample = {}",
+                              info.scans_deskew_without_imu));
+  if (mode == DeskewMode::Translation) {
+    lines.push_back(fmt::format(
+        "# deskew scans: translated = {}, rotation-only (velocity not valid) "
+        "= {}, velocity clamps = {}; points selected = {}, deskewed = {}",
+        info.scans_translated, info.scans_rotation_only, info.velocity_clamps,
+        info.points_selected, info.points_deskewed));
+  }
+}
+
+// The fields of one row: the stamp, then x y z qx qy qz qw.
+struct TumFields {
+  std::int64_t stamp_ns = 0;
+  std::array<double, kColumns - 1> values{};
+};
+
+TumFields parseFields(const std::vector<std::string> &tokens,
+                      const std::string &source, std::size_t line_number) {
+  if (tokens.size() != kColumns) {
+    fail(source, line_number,
+         fmt::format("expected {} fields (t x y z qx qy qz qw), got {}",
+                     kColumns, tokens.size()));
+  }
+  const auto stamp = parseStampNs(tokens[0]);
+  if (!stamp) {
+    fail(source, line_number,
+         fmt::format("malformed timestamp '{}' (expected "
+                     "<seconds>[.<fraction>])",
+                     tokens[0]));
+  }
+  TumFields fields;
+  fields.stamp_ns = *stamp;
+  for (std::size_t i = 1; i < kColumns; ++i) {
+    const auto value = cli::parseNumber<double>(tokens[i]);
+    if (!value) {
+      fail(source, line_number,
+           fmt::format("field {} is not a number: '{}'", i + 1, tokens[i]));
+    }
+    if (!std::isfinite(*value)) {
+      fail(source, line_number,
+           fmt::format("field {} is not finite: '{}'", i + 1, tokens[i]));
+    }
+    fields.values[i - 1] = *value;
+  }
+  return fields;
+}
+
+Eigen::Affine3d parsePose(const TumFields &fields, const std::string &source,
+                          std::size_t line_number) {
+  const auto &v = fields.values;
+  Eigen::Quaterniond q(v[6], v[3], v[4], v[5]); // (w, x, y, z)
+  const double norm = q.norm();
+  if (std::abs(norm - 1.0) > kQuaternionNormTolerance) {
+    fail(source, line_number,
+         fmt::format("quaternion norm {:.6f} is not close to 1", norm));
+  }
+  q.normalize();
+  return Eigen::Affine3d(Eigen::Translation3d(v[0], v[1], v[2]) * q);
 }
 
 } // namespace
@@ -130,95 +289,20 @@ TumExportInfo describeTumExport(const SlamConfiguration &config,
 }
 
 std::vector<std::string> tumHeaderLines(const TumExportInfo &info) {
-  const bool corrected = info.strategy == SlamStrategy::PoseGraph;
+  const DeskewMode mode =
+      deskewModeFor(info.deskew && info.with_imu, info.deskew_translation);
   std::vector<std::string> lines;
   lines.emplace_back("# TUM trajectory written by mslam");
   lines.emplace_back("# columns: timestamp x y z qx qy qz qw");
   lines.emplace_back(
       "# timestamp = time of the scan's last point (registration "
       "time), seconds");
-  if (info.mode == SlamMode::Localization) {
-    lines.push_back(
-        info.mode_segments.size() > 1
-            ? fmt::format("# frame = map (localized against {} at the start, "
-                          "then switched; see modes)",
-                          info.localization_map)
-            : fmt::format("# frame = map (localized against {}, frozen)",
-                          info.localization_map));
-    if (!info.localization_map_hash.empty()) {
-      lines.push_back(fmt::format("# localization map hash = fnv1a64:{} (of "
-                                  "the file's bytes; not cryptographic)",
-                                  info.localization_map_hash));
-    }
-  } else {
-    lines.emplace_back(
-        corrected ? "# frame = map (loop-corrected: each scan carries the "
-                    "correction of its keyframe)"
-                  : "# frame = odom (odometry strategy: no loop correction)");
-  }
-  if (info.mode_segments.size() > 1) {
-    std::string modes;
-    for (const ModeSegment &segment : info.mode_segments) {
-      modes += fmt::format("{}{} from {}", modes.empty() ? "" : ", ",
-                           toString(segment.mode),
-                           segment.start_ns ? formatStamp(*segment.start_ns)
-                                            : std::string("(no scan)"));
-    }
-    lines.push_back("# modes = " + modes +
-                    " (the first scan of each segment; the rows are map-frame "
-                    "poses in all of them)");
-  }
-  lines.emplace_back("# pose = LiDAR sensor frame in that frame (position in "
-                     "m, unit quaternion)");
-  lines.push_back(
-      fmt::format("# points_per_second = {}", info.points_per_second));
-  lines.push_back(fmt::format("# strategy = {}", toString(info.strategy)));
-  if (!info.config_path.empty()) {
-    lines.push_back(fmt::format("# config = {}", info.config_path));
-  }
-  const bool deskewed = info.deskew && info.with_imu;
-  const bool translated = deskewed && info.deskew_translation;
-  if (translated) {
-    lines.emplace_back(
-        "# deskew = translation: rotation and translation (IMU-predicted "
-        "velocity at the scan end), gyro bias subtracted: the pose is the "
-        "sensor's at the timestamp");
-  } else if (deskewed) {
-    lines.emplace_back(
-        "# deskew = rotation-only: only the rotation is compensated, so the "
-        "translation of each pose lags its rotation by about half a scan");
-  } else if (info.deskew) {
-    lines.emplace_back("# deskew = off: deskew is on but the IMU is off, so no "
-                       "scan is deskewed: each pose is an average over the "
-                       "scan");
-  } else {
-    lines.emplace_back("# deskew = off: each pose is an average over the scan");
-  }
-  if (info.imu_extrinsic && info.with_imu) {
-    const auto &t = info.imu_extrinsic->translation;
-    const auto &r = info.imu_extrinsic->rotation;
-    lines.push_back(fmt::format(
-        "# imu extrinsic = translation {} {} {} m, rotation {} {} {} rad (the "
-        "IMU in the LiDAR frame, R = Rx*Ry*Rz; IMU samples converted to the "
-        "LiDAR frame)",
-        t[0], t[1], t[2], r[0], r[1], r[2]));
-  }
-  lines.push_back(fmt::format("# seed rows = {} (identity, not registered, not "
-                              "deskewed)",
-                              info.seed_rows));
-  if (info.strategy == SlamStrategy::PoseGraph) {
-    lines.push_back(fmt::format("# keyframes = {}, loop edges = {}",
-                                info.keyframes, info.loop_edges));
-  }
-  lines.push_back(fmt::format("# scans whose deskew found no IMU sample = {}",
-                              info.scans_deskew_without_imu));
-  if (translated) {
-    lines.push_back(fmt::format(
-        "# deskew scans: translated = {}, rotation-only (velocity not valid) "
-        "= {}, velocity clamps = {}; points selected = {}, deskewed = {}",
-        info.scans_translated, info.scans_rotation_only, info.velocity_clamps,
-        info.points_selected, info.points_deskewed));
-  }
+  appendFrameLines(info, lines);
+  appendModesLine(info, lines);
+  appendSensorLines(info, lines);
+  appendDeskewLine(info, mode, lines);
+  appendImuExtrinsicLine(info, lines);
+  appendCountLines(info, mode, lines);
   return lines;
 }
 
@@ -276,47 +360,16 @@ std::vector<StampedPose> readTumTrajectory(std::istream &in,
     if (tokens.empty() || tokens.front().front() == '#') {
       continue;
     }
-    if (tokens.size() != kColumns) {
-      fail(source, line_number,
-           fmt::format("expected {} fields (t x y z qx qy qz qw), got {}",
-                       kColumns, tokens.size()));
-    }
-    const auto stamp = parseStampNs(tokens[0]);
-    if (!stamp) {
-      fail(source, line_number,
-           fmt::format("malformed timestamp '{}' (expected "
-                       "<seconds>[.<fraction>])",
-                       tokens[0]));
-    }
-    double v[kColumns - 1];
-    for (std::size_t i = 1; i < kColumns; ++i) {
-      const auto value = parseDouble(tokens[i]);
-      if (!value) {
-        fail(source, line_number,
-             fmt::format("field {} is not a number: '{}'", i + 1, tokens[i]));
-      }
-      if (!std::isfinite(*value)) {
-        fail(source, line_number,
-             fmt::format("field {} is not finite: '{}'", i + 1, tokens[i]));
-      }
-      v[i - 1] = *value;
-    }
-    if (!rows.empty() && *stamp <= rows.back().stamp_ns) {
+    const TumFields values = parseFields(tokens, source, line_number);
+    if (!rows.empty() && values.stamp_ns <= rows.back().stamp_ns) {
       fail(source, line_number,
            fmt::format("timestamp {} is not greater than the previous one "
                        "({})",
                        tokens[0], formatStamp(rows.back().stamp_ns)));
     }
-    Eigen::Quaterniond q(v[6], v[3], v[4], v[5]); // (w, x, y, z)
-    const double norm = q.norm();
-    if (std::abs(norm - 1.0) > kQuaternionNormTolerance) {
-      fail(source, line_number,
-           fmt::format("quaternion norm {:.6f} is not close to 1", norm));
-    }
-    q.normalize();
     StampedPose row;
-    row.stamp_ns = *stamp;
-    row.pose = Eigen::Translation3d(v[0], v[1], v[2]) * q;
+    row.stamp_ns = values.stamp_ns;
+    row.pose = parsePose(values, source, line_number);
     rows.push_back(row);
   }
   return rows;

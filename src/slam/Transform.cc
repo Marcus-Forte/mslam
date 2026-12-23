@@ -42,6 +42,23 @@ SlamState toSlamState(const Eigen::Affine3d &pose) {
   return state;
 }
 
+SlamState toSlamState(const Pose3D &pose) {
+  SlamState state;
+  state.position = pose.head<3>().transpose();
+  state.rotation = pose.tail<3>().transpose();
+  return state;
+}
+
+Pose3D toPose3D(const Eigen::Affine3d &pose) {
+  const Eigen::Matrix3d rotation = pose.linear();
+  const Eigen::Vector3d translation = pose.translation();
+  const Eigen::Vector3d euler = rotationToEuler(rotation);
+  Pose3D out;
+  out << translation.x(), translation.y(), translation.z(), euler.x(),
+      euler.y(), euler.z();
+  return out;
+}
+
 /// \todo how to prevent conversions to double?
 void transformCloud(const Eigen::Affine3d &transform, PointCloud &cloud_out) {
 

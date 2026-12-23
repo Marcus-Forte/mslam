@@ -2,7 +2,7 @@
 
 #include "msensor/interface/IImu.hh"
 #include "mslam/common/Points.hh"
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/map/IMap.hh"
 #include "mslam/slam/ImuPreintegration.hh"
 #include "mslam/slam/registration/ImuRegistration.hh"

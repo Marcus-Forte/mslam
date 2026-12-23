@@ -7,14 +7,6 @@
 
 namespace mslam {
 
-namespace {
-
-float squaredDistanceToCenter(const Point &point) {
-  return point.x * point.x + point.y * point.y + point.z * point.z;
-}
-
-} // namespace
-
 void VoxelFilter::apply(const PointCloud &in, float min_distance,
                         float voxel_size, DownsampleFilter filter,
                         float min_intensity, PointCloud &out) {
@@ -32,8 +24,7 @@ void VoxelFilter::apply(const PointCloud &in, float min_distance,
   if (filter == DownsampleFilter::VoxelHash) {
     occupied_voxels_.clear();
     for (const auto &point : in) {
-      if (range_test &&
-          !(squaredDistanceToCenter(point) >= min_distance_squared)) {
+      if (range_test && !(squaredRange(point) >= min_distance_squared)) {
         continue;
       }
       // The first point of a voxel represents it, even if the intensity test
@@ -53,8 +44,7 @@ void VoxelFilter::apply(const PointCloud &in, float min_distance,
   voxel_slots_.clear();
   accumulators_.clear();
   for (const auto &point : in) {
-    if (range_test &&
-        !(squaredDistanceToCenter(point) >= min_distance_squared)) {
+    if (range_test && !(squaredRange(point) >= min_distance_squared)) {
       continue;
     }
     const auto [it, inserted] = voxel_slots_.try_emplace(
@@ -95,7 +85,7 @@ std::shared_ptr<Scan> removePointsNearCenter(const Scan &input,
   filtered_scan->points.reserve(input.points.size());
 
   for (const auto &point : input.points) {
-    if (squaredDistanceToCenter(point) >= min_distance_squared) {
+    if (squaredRange(point) >= min_distance_squared) {
       filtered_scan->points.push_back(point);
     }
   }
@@ -103,7 +93,7 @@ std::shared_ptr<Scan> removePointsNearCenter(const Scan &input,
   return filtered_scan;
 }
 
-Preprocessor::Preprocessor(const PreProcessor &config,
+Preprocessor::Preprocessor(const PreprocessorParameters &config,
                            std::shared_ptr<spdlog::logger> logger)
     : config_(config), logger_(std::move(logger)) {}
 

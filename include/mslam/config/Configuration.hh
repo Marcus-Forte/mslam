@@ -1,139 +1,14 @@
 #pragma once
 
+#include "mslam/config/Options.hh"
+
 #include <array>
 #include <optional>
 #include <ostream>
-#include <spdlog/logger.h>
-#include <stdexcept>
 #include <string>
-#include <string_view>
 
+// The settings of a run, with their defaults.
 namespace mslam {
-
-enum class MapType { Voxel };
-enum class DownsampleFilter { VoxelGrid, VoxelHash };
-/// How the IMU enters the estimate when `with_imu` is on.
-/// PreintegrationFactor: the IMU is a residual of the joint optimization
-/// (pose, velocity, biases). DeadReckoning: the IMU is only integrated forward
-/// and that pose seeds a pose-only scan registration.
-enum class ImuFusion { PreintegrationFactor, DeadReckoning };
-/// Which estimator runs. Odometry: LiDAR-inertial odometry only (default).
-/// PoseGraph: the same odometry plus a keyframe pose-graph back end with loop
-/// closure; see `PoseGraphParameters`.
-enum class SlamStrategy { Odometry, PoseGraph };
-/// What the run does with the map. Mapping: the map is built from the scans
-/// (with the strategy above). Localization: a given map is frozen and every
-/// scan is only registered against it; the pose is in that map's frame. The
-/// config's `slam.mode` is the START mode; it is not a third strategy so that
-/// a later runtime switch can go either way and keep `SlamStrategy` as the
-/// mapping strategy (docs/localization_history.md).
-enum class SlamMode { Mapping, Localization };
-
-inline constexpr std::string_view toString(spdlog::level::level_enum level) {
-  switch (level) {
-  case spdlog::level::trace:
-    return "TRACE";
-  case spdlog::level::debug:
-    return "DEBUG";
-  case spdlog::level::info:
-    return "INFO";
-  case spdlog::level::warn:
-    return "WARNING";
-  case spdlog::level::err:
-    return "ERROR";
-  }
-
-  throw std::runtime_error("Invalid log level");
-}
-
-/// Parses the `log_level` strings of the JSON configurations.
-/// \throws std::runtime_error for any other string.
-inline spdlog::level::level_enum parseLogLevel(const std::string &log_level) {
-  if (log_level == "trace") {
-    return spdlog::level::trace;
-  }
-  if (log_level == "debug") {
-    return spdlog::level::debug;
-  }
-  if (log_level == "info") {
-    return spdlog::level::info;
-  }
-  if (log_level == "warning") {
-    return spdlog::level::warn;
-  }
-  if (log_level == "error") {
-    return spdlog::level::err;
-  }
-
-  throw std::runtime_error("Invalid log_level field: " + log_level);
-}
-
-inline constexpr std::string_view toString(DownsampleFilter filter) {
-  switch (filter) {
-  case DownsampleFilter::VoxelGrid:
-    return "voxel_grid";
-  case DownsampleFilter::VoxelHash:
-    return "voxel_hash";
-  }
-
-  throw std::runtime_error("Invalid downsample filter");
-}
-
-inline constexpr std::string_view toString(ImuFusion fusion) {
-  switch (fusion) {
-  case ImuFusion::PreintegrationFactor:
-    return "preintegration_factor";
-  case ImuFusion::DeadReckoning:
-    return "dead_reckoning";
-  }
-
-  throw std::runtime_error("Invalid IMU fusion");
-}
-
-inline constexpr std::string_view toString(SlamStrategy strategy) {
-  switch (strategy) {
-  case SlamStrategy::Odometry:
-    return "odometry";
-  case SlamStrategy::PoseGraph:
-    return "pose_graph";
-  }
-
-  throw std::runtime_error("Invalid SLAM strategy");
-}
-
-inline constexpr std::string_view toString(SlamMode mode) {
-  switch (mode) {
-  case SlamMode::Mapping:
-    return "mapping";
-  case SlamMode::Localization:
-    return "localization";
-  }
-
-  throw std::runtime_error("Invalid SLAM mode");
-}
-
-/// The inverse of toString(SlamStrategy): nullopt for any other text. Shared by
-/// the JSON config and the command lines, so they accept the same spellings.
-inline std::optional<SlamStrategy> parseSlamStrategy(std::string_view text) {
-  if (text == toString(SlamStrategy::Odometry)) {
-    return SlamStrategy::Odometry;
-  }
-  if (text == toString(SlamStrategy::PoseGraph)) {
-    return SlamStrategy::PoseGraph;
-  }
-  return std::nullopt;
-}
-
-/// The inverse of toString(SlamMode): nullopt for any other text.
-inline std::optional<SlamMode> parseSlamMode(std::string_view text) {
-  if (text == toString(SlamMode::Mapping)) {
-    return SlamMode::Mapping;
-  }
-  if (text == toString(SlamMode::Localization)) {
-    return SlamMode::Localization;
-  }
-  return std::nullopt;
-}
 
 /**
  * @brief Algorithm Parameters.
@@ -167,12 +42,12 @@ struct PoseGraphParameters {
   // mini map (and the wait for a loop check). 0 = off.
   double keyframe_max_interval_s = 0.0; // s
   // Thinning of a mini map, and the voxel a keyframe owns. Not a config key:
-  // JsonConfig sets it to map.resolution, so the published map and the
+  // loadConfig() sets it to map.resolution, so the published map and the
   // registration map share one voxel size. The default is for code that builds
   // the parameters directly (tests).
   double mini_map_voxel_size = 0.05; // m
   // Points a keyframe keeps per voxel it owns (the published map). Not a config
-  // key: JsonConfig sets it to map.max_points_per_voxel. 1 keeps a running
+  // key: loadConfig() sets it to map.max_points_per_voxel. 1 keeps a running
   // centroid per voxel (the default for code that builds the parameters).
   unsigned int max_points_per_voxel = 1;
 
@@ -245,7 +120,7 @@ struct AlignmentHint {
 struct LocalizationParameters {
   /// PLY file of the map, in the frame of the mapping session that made it.
   /// A relative path in a config file is relative to that file's directory;
-  /// JsonConfig resolves it. Empty: none (only valid for a mapping start).
+  /// loadConfig() resolves it. Empty: none (only valid for a mapping start).
   std::string map;
   InitialPose initial_pose;
   // The hint's search window: how far the sensor may be from `initial_pose`.
@@ -340,7 +215,7 @@ struct LocalizationParameters {
  * @brief sensor data preprocessor
  *
  */
-struct PreProcessor {
+struct PreprocessorParameters {
   float voxel_size = 0.1F;             // input scan voxel downsampling
   float min_distance_to_center = 0.0F; // remove points closer than this
   float min_intensity = 0.0F; // reject points with intensity below this
@@ -358,7 +233,7 @@ struct PreProcessor {
   // translation, with the velocity the IMU prediction has at the scan end and
   // the gyro bias subtracted (SlamPipeline). Off: rotation only, so the
   // translation of a pose lags its rotation by about half a scan.
-  // Default of a CONFIG FILE (JsonConfig): when the key is absent it is on
+  // Default of a CONFIG FILE (loadConfig()): when the key is absent it is on
   // exactly when deskew, points_per_second > 0 and imu allow it. The default
   // of this struct stays false, so a configuration built in code (the unit
   // tests) keeps the rotation-only path unless it sets the field.
@@ -422,89 +297,19 @@ struct SlamConfiguration {
   // SlamPipeline::pushImu).
   std::optional<ImuExtrinsic> imu_extrinsic;
   spdlog::level::level_enum log_level = spdlog::level::info;
-  MapType map_type = MapType::Voxel;
   std::string remote_scanner = "local";
 
-  PreProcessor preprocessor;
+  PreprocessorParameters preprocessor;
   SlamParameters parameters;
   MapParameters map_parameters;
   SlamStrategy strategy = SlamStrategy::Odometry;
   PoseGraphParameters pose_graph;      // used when strategy == PoseGraph
   SlamMode mode = SlamMode::Mapping;   // the start mode
   LocalizationParameters localization; // used when mode == Localization
-
-  friend std::ostream &operator<<(std::ostream &os, SlamConfiguration config) {
-    os << "IMU: " << config.with_imu << "\n"
-       << "LIDAR: " << config.with_lidar << "\n"
-       << "Camera: " << config.with_camera << "\n"
-       << "IMU Acceleration Scale: " << config.imu_acceleration_scale << "\n";
-    if (config.imu_extrinsic) {
-      os << "IMU Extrinsic: " << *config.imu_extrinsic << "\n";
-    } else {
-      os << "IMU Extrinsic: none (IMU frame = LiDAR frame)\n";
-    }
-    os << "Log Level: " << toString(config.log_level) << "\n"
-       << "Scanner: " << config.remote_scanner << "\n"
-       << "# MAP Parameters #" << "\n"
-       << "Map Type: " << "VoxelHash" << "\n"
-       << "Map resolution: " << config.map_parameters.resolution << "\n"
-       << "Max pts per voxel: " << config.map_parameters.max_points_per_voxel
-       << "\n"
-       << "Max map range: " << config.map_parameters.max_range << "\n"
-       << "Max map voxels: " << config.map_parameters.max_voxels << "\n"
-       << "Map search radius: " << config.map_parameters.search_radius
-       << " voxels\n"
-       << "# Preprocessor Parameters #" << "\n"
-       << "Voxel Size: " << config.preprocessor.voxel_size << "\n"
-       << "Min Distance To Center: "
-       << config.preprocessor.min_distance_to_center << "\n"
-       << "Downsample Filter: "
-       << toString(config.preprocessor.downsample_filter) << "\n"
-       << "# SLAM Parameters #" << "\n"
-       << "Optimizer Iterations: " << config.parameters.opt_iterations << "\n"
-       << "Registration Iterations: " << config.parameters.reg_iterations
-       << "\n"
-       << "Max Corr. Distance: "
-       << config.parameters.max_correspondence_distance << "\n"
-       << "IMU Fusion: " << toString(config.parameters.imu_fusion) << "\n"
-       << "Threads: " << config.parameters.num_threads << "\n"
-       << "Strategy: " << toString(config.strategy) << "\n"
-       << "Mode: " << toString(config.mode) << "\n";
-    if (config.mode == SlamMode::Localization) {
-      const auto &loc = config.localization;
-      os << "# Localization Parameters #" << "\n"
-         << "Map: " << loc.map << "\n"
-         << "Initial pose: [" << loc.initial_pose.x << " " << loc.initial_pose.y
-         << " " << loc.initial_pose.z << " " << loc.initial_pose.heading
-         << "] (x y z heading)\n"
-         << "Initial position sigma: " << loc.initial_position_sigma << "\n"
-         << "Initial heading sigma: " << loc.initial_heading_sigma << "\n";
-    }
-    if (config.strategy == SlamStrategy::PoseGraph) {
-      const auto &pg = config.pose_graph;
-      os << "# Pose Graph Parameters #" << "\n"
-         << "Keyframe distance: " << pg.keyframe_distance << "\n"
-         << "Keyframe angle: " << pg.keyframe_angle << "\n"
-         << "Keyframe max interval: " << pg.keyframe_max_interval_s << "\n"
-         << "Mini map voxel size: " << pg.mini_map_voxel_size << "\n"
-         << "Mini map max points per voxel: " << pg.max_points_per_voxel << "\n"
-         << "Loop search radius: " << pg.loop_search_radius << "\n"
-         << "Loop min separation: " << pg.loop_min_separation << "\n"
-         << "Loop submap keyframes: " << pg.loop_submap_keyframes << "\n"
-         << "Loop max RMS: " << pg.loop_max_rms << "\n"
-         << "Loop min matched fraction: " << pg.loop_min_matched_fraction
-         << "\n"
-         << "Loop sigma translation: " << pg.loop_sigma_translation << "\n"
-         << "Loop sigma rotation: " << pg.loop_sigma_rotation << "\n"
-         << "Odometry sigma translation: " << pg.odometry_sigma_translation
-         << "\n"
-         << "Odometry sigma rotation: " << pg.odometry_sigma_rotation << "\n"
-         << "Pose graph optimizer iterations: " << pg.optimizer_iterations
-         << "\n"
-         << "Pose graph synchronous: " << pg.synchronous << "\n";
-    }
-    return os;
-  }
 };
+
+/// Writes the settings, one per line (library mslam_config). The localization
+/// and pose-graph blocks only when the mode and the strategy use them.
+std::ostream &operator<<(std::ostream &os, const SlamConfiguration &config);
 
 } // namespace mslam

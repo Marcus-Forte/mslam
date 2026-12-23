@@ -138,4 +138,17 @@ private:
   std::vector<float> prune_distances_;
 };
 
+/// The search radius, in voxels, that makes a voxel map of a given resolution
+/// answer a nearest-neighbour query out to a gate.
+struct SearchRadius {
+  int voxels = 1;
+  bool clamped = false; ///< The wanted radius was outside the range.
+  double wanted = 1.0;  ///< Before clamping.
+};
+
+/// `ceil(gate / resolution)` clamped to [1, VoxelHashMap::kMaxAdjacentVoxels].
+/// A tolerance of 1e-6 keeps a quotient such as 0.3 / 0.1 (3.0000000000000004,
+/// or 3.00000004 from floats) from costing an extra ring of voxels.
+SearchRadius searchRadiusForGate(double gate_m, double resolution_m);
+
 } // namespace mslam

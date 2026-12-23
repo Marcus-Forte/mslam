@@ -85,10 +85,6 @@ public:
   ImuScanSynchronizer(bool with_imu, unsigned int points_per_second,
                       std::shared_ptr<spdlog::logger> logger);
 
-  /// `t_end` of @p scan in nanoseconds, or nullopt without per-point timing.
-  static std::optional<std::uint64_t>
-  scanEndTimestamp(const Scan &scan, unsigned int points_per_second);
-
   /// Queues a sample. Samples older than the newest one seen are dropped.
   void push(const msensor::IMUData &imu);
 

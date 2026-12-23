@@ -11,7 +11,6 @@
 namespace mslam {
 
 enum class MapType { Voxel };
-enum class RegistrationMetric3D { PointToPoint, PointToPlane };
 enum class DownsampleFilter { VoxelGrid, VoxelHash };
 /// How the IMU enters the estimate when `with_imu` is on.
 /// PreintegrationFactor: the IMU is a residual of the joint optimization
@@ -67,17 +66,6 @@ inline spdlog::level::level_enum parseLogLevel(const std::string &log_level) {
   }
 
   throw std::runtime_error("Invalid log_level field: " + log_level);
-}
-
-inline constexpr std::string_view toString(RegistrationMetric3D metric) {
-  switch (metric) {
-  case RegistrationMetric3D::PointToPoint:
-    return "point_to_point";
-  case RegistrationMetric3D::PointToPlane:
-    return "point_to_plane";
-  }
-
-  throw std::runtime_error("Invalid 3D registration metric");
 }
 
 inline constexpr std::string_view toString(DownsampleFilter filter) {
@@ -148,7 +136,7 @@ inline std::optional<SlamMode> parseSlamMode(std::string_view text) {
 }
 
 /**
- * @brief Algorithm Paramters.
+ * @brief Algorithm Parameters.
  *
  */
 struct SlamParameters {
@@ -419,7 +407,7 @@ struct ImuExtrinsic {
 };
 
 /**
- * @brief SLAM Configuraton.
+ * @brief SLAM Configuration.
  *
  */
 struct SlamConfiguration {
@@ -517,15 +505,6 @@ struct SlamConfiguration {
     }
     return os;
   }
-};
-
-class IConfig {
-public:
-  virtual void load() = 0;
-  inline SlamConfiguration getConfig() const { return config_; }
-
-protected:
-  SlamConfiguration config_;
 };
 
 } // namespace mslam

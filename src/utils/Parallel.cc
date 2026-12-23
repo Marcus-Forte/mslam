@@ -42,7 +42,8 @@ void ParallelExecutor::run(std::size_t n, std::size_t grain,
     // the grain), no further splitting or stealing. The regions take a
     // fraction of a millisecond, so few tasks beat finer balancing: it was
     // faster than auto_partitioner and simple_partitioner on
-    // living_room_garden at 4 threads (sweep in improvement_tbb.md).
+    // living_room_garden at 4 threads (study:
+    // docs/engineering_notes.md, "Threads (oneTBB)").
     tbb::parallel_for(
         tbb::blocked_range<std::size_t>(0, n, grain),
         [&](const tbb::blocked_range<std::size_t> &range) {

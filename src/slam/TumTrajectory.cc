@@ -24,10 +24,6 @@ constexpr std::int64_t kNsPerSecond = 1'000'000'000;
 constexpr double kQuaternionNormTolerance = 1e-3;
 constexpr std::size_t kColumns = 8;
 
-std::string strategyName(SlamStrategy strategy) {
-  return std::string(toString(strategy));
-}
-
 [[noreturn]] void fail(const std::string &source, std::size_t line,
                        const std::string &what) {
   throw std::runtime_error(fmt::format("{}:{}: {}", source, line, what));
@@ -176,7 +172,7 @@ std::vector<std::string> tumHeaderLines(const TumExportInfo &info) {
                      "m, unit quaternion)");
   lines.push_back(
       fmt::format("# points_per_second = {}", info.points_per_second));
-  lines.push_back(fmt::format("# strategy = {}", strategyName(info.strategy)));
+  lines.push_back(fmt::format("# strategy = {}", toString(info.strategy)));
   if (!info.config_path.empty()) {
     lines.push_back(fmt::format("# config = {}", info.config_path));
   }

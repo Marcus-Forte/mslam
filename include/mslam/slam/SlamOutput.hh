@@ -29,7 +29,7 @@ struct GraphStatus {
 };
 
 /// Where the SLAM pipeline publishes its results. Implemented by the gRPC
-/// server; tests and benchmarks use their own or NullSlamOutput. All calls
+/// server; tests and benchmarks use their own. All calls
 /// come from the SLAM thread.
 class ISlamOutput {
 public:
@@ -109,18 +109,6 @@ public:
   virtual void updateKeyframePoses(std::uint64_t /*graph_version*/,
                                    std::span<const Eigen::Affine3d> /*poses*/) {
   }
-};
-
-/// Discards everything.
-class NullSlamOutput final : public ISlamOutput {
-public:
-  void updatePose(const Pose3D &) override {}
-  void updateTransformedScan(PointCloud) override {}
-  using ISlamOutput::updateMapIncrement;
-  void updateMapIncrement(PointCloud) override {}
-  // The shared overload would otherwise copy the cloud into the owning one.
-  void updateMapIncrement(std::shared_ptr<const PointCloud>) override {}
-  void reset() override {}
 };
 
 /// Control of a running SLAM loop, callable from any thread (the gRPC

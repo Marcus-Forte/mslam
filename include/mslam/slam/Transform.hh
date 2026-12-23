@@ -8,8 +8,6 @@
 
 namespace mslam {
 
-Eigen::Affine2d toAffine(double x, double y, double theta);
-
 /// Pose from a translation and the Euler angles (rx, ry, rz) of
 /// R = Rx(rx) * Ry(ry) * Rz(rz).
 Eigen::Affine3d toAffine(double x, double y, double z, double rx, double ry,
@@ -33,7 +31,5 @@ void setPose(SlamState &state, const Eigen::Affine3d &pose);
 SlamState toSlamState(const Eigen::Affine3d &pose);
 
 void transformCloud(const Eigen::Affine3d &transform, PointCloud &cloud_out);
-
-void transformCloud(const Eigen::Affine2d &transform, PointCloud &cloud_out);
 
 } // namespace mslam

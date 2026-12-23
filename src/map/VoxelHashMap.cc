@@ -315,11 +315,6 @@ void VoxelHashMap::prune(const Point &center, float max_range,
   }
 }
 
-/**
- * @brief Get a Point Cloud Representation, built lazily on request.
- *
- * @return PointCloud2D
- */
 const PointCloud &VoxelHashMap::getPointCloudRepresentation() const {
   if (!map_rep_dirty_) {
     return map_rep_;
@@ -341,12 +336,6 @@ const PointCloud &VoxelHashMap::getPointCloudRepresentation() const {
   return map_rep_;
 }
 
-/**
- * @brief Set number of adjacent voxels from the query point to search for
- * bucket\s. This number exponentially decreases performance, albeit to as much
- * for low numbers.
- * @param adjacent_voxels
- */
 void VoxelHashMap::clear() {
   requireWritable("clear");
   if (!map_.empty()) {

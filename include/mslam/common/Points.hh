@@ -1,7 +1,6 @@
 #pragma once
 
 #include "msensor/interface/ILidar.hh"
-#include <Eigen/Dense>
 #include <utility>
 #include <vector>
 
@@ -14,7 +13,5 @@ using Scan = msensor::Scan3DI;
 // Correspondence layout: [source scan point, target map point].
 using Correspondence = std::pair<Point, Point>;
 using Correspondences = std::vector<Correspondence>;
-
-using VectorPoint3d = std::vector<Eigen::Vector3d>;
 
 } // namespace mslam

@@ -1,8 +1,9 @@
 #pragma once
 
+#include "msensor/interface/IImu.hh"
+#include "mslam/common/Points.hh"
 #include "mslam/config/IConfig.hh"
 #include "mslam/map/IMap.hh"
-#include "mslam/slam/ISlam.hh"
 #include "mslam/slam/ImuPreintegration.hh"
 #include "mslam/slam/registration/ImuRegistration.hh"
 #include "mslam/slam/registration/PointToPlaneRegistration.hh"
@@ -72,13 +73,15 @@ struct RegistrationStats {
 /// scan and SlamRunner feeds the pipeline from live sensors.
 ///
 /// Not thread-safe: use it from the SLAM thread only.
-class Slam : public ISlam {
+class Slam {
 public:
   Slam(const std::shared_ptr<spdlog::logger> &logger,
        const SlamConfiguration &config, const std::shared_ptr<IMap> &map);
-  void ResetPose() override;
-  void Predict(const msensor::IMUData &imuData) override;
-  void Update(const Scan &lidarData) override;
+  void ResetPose();
+  /// Predicts the next pose from an IMU sample.
+  void Predict(const msensor::IMUData &imuData);
+  /// Corrects the pose estimate with a LiDAR scan.
+  void Update(const Scan &lidarData);
   Pose3D getPose() const;
   Eigen::Affine3d getTransform() const;
 
@@ -198,10 +201,11 @@ public:
    * @brief Registers against another map from the next Update() on (the
    * mapping-to-localization switch hands it the frozen map).
    *
-   * Drops what depends on the old map: nothing today (the surface normals are
-   * recomputed every scan; the day a cache of them exists, keyed on the map's
-   * pointer and contentVersion(), it is cleared here) and leaves the rest of
-   * the state alone: pose, velocity, biases, preintegration, the IMU clock.
+   * Nothing is dropped here: what depends on the old map is the surface normal
+   * cache of each registration, keyed on the map object and its
+   * contentVersion(), which the next Update() resets (IcpWorkspace::begin()).
+   * The rest of the state is left alone: pose, velocity, biases,
+   * preintegration, the IMU clock.
    * @p map must be in the frame the state is in (see changeFrame()).
    * \throws std::invalid_argument for a null map.
    */

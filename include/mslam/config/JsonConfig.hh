@@ -51,12 +51,15 @@ struct LocalizationOverrides {
 void applyLocalizationOverrides(SlamConfiguration &config,
                                 const LocalizationOverrides &overrides);
 
-class JsonConfig : public IConfig {
+class JsonConfig {
 public:
   JsonConfig(const std::filesystem::path &config_file);
-  void load() override;
+  void load();
+  /// What load() read; the defaults before it.
+  SlamConfiguration getConfig() const { return config_; }
 
 private:
+  SlamConfiguration config_;
   std::filesystem::path config_file_;
 };
 

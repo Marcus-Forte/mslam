@@ -88,8 +88,6 @@ public:
   void updateKeyframePoses(std::uint64_t graph_version,
                            std::span<const Eigen::Affine3d> poses) override;
 
-  void updateCorrespondences(const PointCloud &correspondences);
-
   /// The accumulated map: every published increment since the last reset,
   /// concatenated in order (what GetMap serves, without the gRPC message
   /// limit). Callable from any thread; the SLAM thread is never held for long
@@ -120,10 +118,6 @@ private:
 
   grpc::Status
   GetTransformedScan(grpc::ServerContext *context, const sensors::Empty *,
-                     grpc::ServerWriter<sensors::PointCloud3> *writer) override;
-
-  grpc::Status
-  GetCorrespondences(grpc::ServerContext *context, const sensors::Empty *,
                      grpc::ServerWriter<sensors::PointCloud3> *writer) override;
 
   grpc::Status GetPose(grpc::ServerContext *context, const sensors::Empty *,
@@ -163,8 +157,9 @@ private:
 
   // Keyframes (pose-graph strategy). Own epoch, not the map's: the map epoch
   // also changes whenever an optimization makes the pipeline re-send the point
-  // map, while the keyframes and their clouds stay valid then. Only reset()
-  // bumps keyframe_epoch_. Everything below is guarded by keyframe_mutex_.
+  // map, while the keyframes and their clouds stay valid then. Only
+  // resetKeyframes() (and so reset()) bumps keyframe_epoch_. Everything below
+  // is guarded by keyframe_mutex_.
   struct StoredKeyframe {
     std::shared_ptr<const PointCloud> cloud; // keyframe frame
     sensors::PoseQuat pose;                  // map frame, when it was added
@@ -194,12 +189,10 @@ private:
 
   mutable std::mutex map_increment_mutex_;
   mutable std::mutex transformed_scan_mutex_;
-  mutable std::mutex correspondences_mutex_;
   mutable std::mutex pose_mutex_;
 
   mutable std::condition_variable map_increment_cv_;
   mutable std::condition_variable transformed_scan_cv_;
-  mutable std::condition_variable correspondences_cv_;
   mutable std::condition_variable pose_cv_;
   Pose3D pose_;
   // The latest increment is the same object as the newest history entry: one
@@ -212,14 +205,11 @@ private:
   // restart at 0 in each epoch.
   std::vector<std::shared_ptr<const PointCloud>> map_history_;
   // Generation of map_history_ (guarded by map_increment_mutex_). Never 0,
-  // seeded randomly per process, incremented by reset().
+  // seeded randomly per process, incremented by clearMap().
   uint64_t map_epoch_;
   std::shared_ptr<const PointCloud> transformed_scan_;
-  PointCloud correspondences_;
-  uint64_t scan_version_ = 0;
   uint64_t map_increment_version_ = 0;
   uint64_t transformed_scan_version_ = 0;
-  uint64_t correspondences_version_ = 0;
   uint64_t pose_version_ = 0;
 };
 

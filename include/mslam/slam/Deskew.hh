@@ -16,25 +16,15 @@ class logger;
 
 namespace mslam {
 
-// Time convention: every overload expresses the points in the sensor frame at
-// the time of the LAST point of the scan (the scan end), which is where the
+// Time convention: every function here expresses the points in the sensor frame
+// at the time of the LAST point of the scan (the scan end), which is where the
 // estimator's state sits when the scan is registered (see docs/arch.md). The
 // last point is returned unchanged; earlier points are moved by the motion
 // between their time and the scan end.
 
-/// Deskew a scan by applying the inverse of a relative motion observed over the
-/// scan, using a constant-velocity twist.
-std::shared_ptr<Scan> deskew(const Scan &scan,
-                             const Eigen::Affine3d &relative_motion);
-
-/// Time-aware deskew: scales the twist from relative_motion (observed over
-/// delta_t seconds) to match the actual scan duration derived from scan_rate.
-std::shared_ptr<Scan> deskew(const Scan &scan,
-                             const Eigen::Affine3d &relative_motion,
-                             unsigned int scan_rate, double delta_t);
-
 /**
- * @brief Deskew a LiDAR scan using IMU gyroscope samples.
+ * @brief Deskew a LiDAR scan using IMU gyroscope samples, into a caller-owned
+ *        buffer.
  *
  * LiDAR points are assumed to be sampled at a constant interval: point i is
  * acquired at `scan.header.timestamp + i * delta_t`. The IMU samples provide
@@ -64,29 +54,18 @@ std::shared_ptr<Scan> deskew(const Scan &scan,
  *                    are used.
  * @param delta_t     Constant time between consecutive LiDAR points, in
  *                    seconds.
- * @param logger      Optional logger for the timing / sample-count diagnostics.
- * @return A new scan in the scan-end frame. The header and per-point
- *         intensities are preserved. If no IMU sample falls inside the scan
- *         window, the points are returned unchanged.
- *
- * @throws std::invalid_argument if @p delta_t is not finite and positive. An
- *         empty scan returns an empty result without validating the IMU input.
- */
-std::shared_ptr<Scan> deskew(const Scan &scan,
-                             const std::vector<msensor::IMUData> &imu_samples,
-                             double delta_t,
-                             std::shared_ptr<spdlog::logger> logger = nullptr);
-
-/**
- * @brief IMU deskew into a caller-owned buffer (same algorithm as the
- *        overload above, without allocating a scan).
- *
- * @param out Receives the deskewed points (resized to the scan size, its
- *            capacity is reused). Left untouched when the function returns
- *            false.
+ * @param logger      Logger for the timing / sample-count diagnostics; may be
+ *                    null.
+ * @param out         Receives the deskewed points, in the scan-end frame and
+ *                    with their intensities (resized to the scan size, its
+ *                    capacity is reused). Left untouched when the function
+ *                    returns false.
  * @return true if @p out holds the deskewed points (an empty scan yields an
  *         empty @p out); false if no IMU sample fell inside the scan window,
  *         in which case the scan is to be used undistorted as it is.
+ *
+ * @throws std::invalid_argument if @p delta_t is not finite and positive, also
+ *         for an empty scan.
  */
 bool deskewInto(const Scan &scan,
                 const std::vector<msensor::IMUData> &imu_samples,

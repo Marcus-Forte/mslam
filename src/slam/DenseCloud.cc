@@ -452,8 +452,8 @@ bool DenseScanProcessor::process(
     }
   }
 
-  // The comparisons of VoxelFilter::apply() / removePointsNearCenter() /
-  // filterByIntensity(); negated so that NaN fails them.
+  // The comparisons of VoxelFilter::apply() and removePointsNearCenter();
+  // negated so that NaN fails them.
   const float min_distance_squared =
       parameters_.min_distance * parameters_.min_distance;
   const bool max_range_test = parameters_.max_distance > 0.0F;

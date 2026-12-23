@@ -19,7 +19,6 @@ endif()
 # Silence GCC's aarch64 -Wpsabi notes (by-value Eigen argument passing changed in GCC 10.1). Harmless
 # here: the same GCC compiles all code passing Eigen types. Generated code is unchanged.
 add_compile_options($<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wno-psabi>)
-# add_compile_definitions(EIGEN_DONT_VECTORIZE)
 
 include(cmake/findGRPC.cmake)
 include(cmake/code_format.cmake)
@@ -77,10 +76,6 @@ target_link_libraries(register_scans maps slam slam_io mslam::config)
 add_executable(dense_cloud
 src/dense_cloud.cc)
 target_link_libraries(dense_cloud slam slam_io slam_dense mslam::config)
-
-add_executable(register_scans2d EXCLUDE_FROM_ALL
-src/register_scans2d.cc)
-target_link_libraries(register_scans2d maps slam slam_io mslam::config)
 
 install(
 	TARGETS mslam

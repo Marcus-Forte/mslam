@@ -1554,7 +1554,7 @@ TEST_F(ImuRunnerFixture, BoundedWaitExpiresWhenTheImuStalls) {
       f.output.waitFor([](const RecordingOutput &o) { return o.scans_ == 1; }));
   const auto waited = std::chrono::steady_clock::now() - start;
 
-  EXPECT_GE(waited, mslam::SlamRunner::kMaxImuWait);
+  EXPECT_GE(waited, mslam::kMaxImuWait);
   EXPECT_EQ(runner->imuWaitTimeouts(), 1U);
   EXPECT_EQ(f.pipeline.syncStats().scans_uncovered, 1U);
 }

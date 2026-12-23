@@ -17,25 +17,17 @@
 
 namespace mslam {
 
-/// Keeps the first point of every voxel, in the order the voxels are first
-/// seen (VoxelHash) or the voxel centroids in that order (VoxelGrid).
-/// \throws std::invalid_argument if voxel_size is not finite and positive.
-std::shared_ptr<Scan> downsample(const Scan &input, float voxel_size,
-                                 DownsampleFilter filter);
-
 std::shared_ptr<Scan> removePointsNearCenter(const Scan &input,
                                              float min_distance);
 
-/// Drops points below @p min_intensity. Always returns a new scan (a copy of
-/// the input when the filter is disabled, min_intensity <= 0).
-std::shared_ptr<Scan> filterByIntensity(const Scan &input, float min_intensity);
-
 /// Range filter, voxel downsample and intensity filter fused in one pass.
 ///
-/// Equivalent to removePointsNearCenter() -> downsample() ->
-/// filterByIntensity() run in sequence, without the intermediate clouds. The
-/// voxel tables are kept between calls, so a long-lived instance does not
-/// allocate in steady state.
+/// Equivalent to removePointsNearCenter(), a voxel downsample and an intensity
+/// filter run in sequence, without the intermediate clouds
+/// (test_preprocessor.cc holds that sequence as its reference). VoxelHash keeps
+/// the first point of every voxel and VoxelGrid the voxel centroids, both in
+/// the order the voxels are first seen. The voxel tables are kept between
+/// calls, so a long-lived instance does not allocate in steady state.
 class VoxelFilter {
 public:
   /// @param min_distance Points closer than this to the origin are dropped; a
@@ -74,7 +66,7 @@ public:
 
   /// Full pipeline: optional IMU deskew, then range filter, voxel downsample
   /// and intensity filter fused in one pass over the points. The IMU samples
-  /// are filtered to the scan window inside deskew(). The result goes to
+  /// are filtered to the scan window inside deskewInto(). The result goes to
   /// @p out (header copied, points replaced, capacity reused).
   ///
   /// With `deskew_translation` on (and `deskew`, `points_per_second`) the order

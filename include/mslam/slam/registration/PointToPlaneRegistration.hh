@@ -1,7 +1,9 @@
 #pragma once
 
+#include "mslam/common/Points.hh"
+#include "mslam/common/State.hh"
+#include "mslam/map/IMap.hh"
 #include "mslam/slam/SE3Manifold.hh"
-#include "mslam/slam/registration/IRegistration.hh"
 #include "mslam/slam/registration/IcpWorkspace.hh"
 
 #include "moptim/LossFunction.hh"
@@ -18,7 +20,7 @@ enum class RobustLossKind { None, Huber, Cauchy };
 /// through its map correspondence (normal from a KNN neighbourhood), with an
 /// analytical jacobian. The pose itself is the optimizer variable
 /// (SE3Manifold).
-class PointToPlaneRegistration : public IRegistration {
+class PointToPlaneRegistration {
 public:
   /// @param executor Runs the normal estimation (nullptr: sequential); give
   /// @p correspondence_finder the same one to parallelize the search too.
@@ -30,8 +32,13 @@ public:
       std::shared_ptr<const ParallelExecutor> executor = nullptr,
       std::shared_ptr<moptim::ExecutionContext> context = nullptr);
 
+  /// Refines a pose estimate against the map.
+  /// @param state Initial guess.
+  /// @param map   Reference map.
+  /// @param scan  Scan in the sensor (body) frame.
+  /// @return The refined state.
   SlamState Align(const SlamState &state, const IMap &map,
-                  const PointCloud &scan) override;
+                  const PointCloud &scan);
 
   /// Attaches a robust loss to the point-to-plane cost (Huber: quadratic up to
   /// @p scale_m, linear beyond; Cauchy: scale_m is its scale), for the Align
@@ -65,7 +72,7 @@ public:
   PointToPlaneRegistration(const PointToPlaneRegistration &) = delete;
   PointToPlaneRegistration &
   operator=(const PointToPlaneRegistration &) = delete;
-  ~PointToPlaneRegistration() override;
+  ~PointToPlaneRegistration();
 
 private:
   /// The optimizer and its cost, kept from one round and Align to the next

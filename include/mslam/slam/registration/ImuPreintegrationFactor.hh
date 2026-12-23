@@ -45,8 +45,6 @@ struct ImuPriorSigma {
  * in for the history before state_i, which is not modelled.
  * Observation: unused (zeros, kResidualDim entries).
  */
-class ImuPreintegrationFactor;
-
 class ImuPreintegrationFactor {
 public:
   static constexpr int kPoseStorageDim = SE3Manifold::kAmbientDim; // 12

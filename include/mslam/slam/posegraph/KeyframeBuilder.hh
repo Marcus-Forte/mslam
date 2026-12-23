@@ -52,15 +52,10 @@ public:
   KeyframeSelector(double distance, double angle, double max_interval_s);
 
   bool hasKeyframe() const { return has_keyframe_; }
-  /// True when the scan at (@p stamp_ns, @p pose) must open a new keyframe.
+  /// The reason the scan at (@p stamp_ns, @p pose) must open a keyframe, or
+  /// nothing. Distance is checked before angle before interval, so that is the
+  /// one reported when several hold.
   /// @param use_interval False ignores `max_interval_s` (the seed scans).
-  bool shouldStartKeyframe(std::int64_t stamp_ns, const Eigen::Affine3d &pose,
-                           bool use_interval = true) const {
-    return startTrigger(stamp_ns, pose, use_interval).has_value();
-  }
-  /// The reason the scan must open a keyframe, or nothing. Distance is checked
-  /// before angle before interval, so that is the one reported when several
-  /// hold.
   std::optional<StartTrigger> startTrigger(std::int64_t stamp_ns,
                                            const Eigen::Affine3d &pose,
                                            bool use_interval = true) const;
@@ -99,7 +94,6 @@ public:
   std::shared_ptr<const PointCloud> seal();
 
   std::size_t scanCount() const { return scan_count_; }
-  std::size_t voxelCount() const { return accumulators_.size(); }
 
 private:
   struct Accumulator {
@@ -161,9 +155,6 @@ public:
   /// Forgets everything, the sealed voxels included.
   void reset();
 
-  std::size_t openVoxels() const {
-    return max_points_per_voxel_ > 1 ? open_slots_.size() : open_.size();
-  }
   std::size_t sealedVoxels() const { return sealed_.size(); }
 
 private:

@@ -20,13 +20,6 @@ gravityCompensatedWorldAcceleration(const Eigen::Matrix3d &rotation,
                                     const msensor::IMUData &imu_data,
                                     double acceleration_scale);
 
-/// As gravityCompensatedWorldAcceleration(), with the body orientation given
-/// as Euler angles (rx, ry, rz).
-Eigen::Vector3d
-toGravityCompensatedWorldAcceleration(const Eigen::Vector3d &euler_rotation,
-                                      const msensor::IMUData &imu_data,
-                                      double acceleration_scale);
-
 /**
  * @brief Estimate roll and pitch (x, y) from the gravity direction measured
  *        by the accelerometer.

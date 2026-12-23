@@ -22,11 +22,19 @@
 
 namespace mslam {
 
+/// How long a scan waits for the IMU samples up to its end before it is
+/// processed with what has arrived (the default of
+/// SlamRunnerOptions::max_imu_wait). The data: the Mid360 gives a scan every
+/// 48 ms (9600 points at 200 kpts/s) and an IMU sample about every 5 ms. 50 ms
+/// is about one scan period, or ten IMU periods of slack. A stalled or absent
+/// IMU stream delays each scan by this much at worst, but never blocks it.
+inline constexpr std::chrono::milliseconds kMaxImuWait{50};
+
 /// How the loop takes its input. The defaults are the live behaviour.
 struct SlamRunnerOptions {
-  /// How long a scan waits for the IMU samples up to its end; see
-  /// SlamRunner::kMaxImuWait, the default.
-  std::chrono::milliseconds max_imu_wait{50};
+  /// How long a scan waits for the IMU samples up to its end; see kMaxImuWait,
+  /// the default.
+  std::chrono::milliseconds max_imu_wait = kMaxImuWait;
   /// Queue depths and overflow policy of the sensor input. With
   /// SensorOverflow::Block and a long max_imu_wait the loop loses nothing and
   /// takes no decision on the wall clock, so replaying a recording gives the
@@ -74,15 +82,6 @@ struct SlamRunnerOptions {
  */
 class SlamRunner : public ISlamControl {
 public:
-  /// How long a scan waits for the IMU samples up to its end before it is
-  /// processed with what has arrived (the default of
-  /// SlamRunnerOptions::max_imu_wait). The data: scans are 100 ms apart (20000
-  /// points at 200 kpts/s) and the IMU delivers every 5 ms. Half a scan period
-  /// is ten IMU periods of slack, and keeps the loop ahead of the sensors (the
-  /// scan queue holds one scan), so a stalled or absent IMU stream delays each
-  /// scan by this much at worst, but never blocks it.
-  static constexpr std::chrono::milliseconds kMaxImuWait{50};
-
   SlamRunner(SlamPipeline &pipeline, std::shared_ptr<msensor::ILidar> lidar,
              std::shared_ptr<msensor::IImu> imu,
              const SlamConfiguration &config,

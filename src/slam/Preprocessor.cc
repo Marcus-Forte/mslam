@@ -86,15 +86,6 @@ void VoxelFilter::apply(const PointCloud &in, float min_distance,
   }
 }
 
-std::shared_ptr<Scan> downsample(const Scan &input, float voxel_size,
-                                 DownsampleFilter filter) {
-  auto filtered_scan = std::make_shared<Scan>();
-  filtered_scan->header = input.header;
-  VoxelFilter{}.apply(input.points, /*min_distance=*/-1.0F, voxel_size, filter,
-                      /*min_intensity=*/0.0F, filtered_scan->points);
-  return filtered_scan;
-}
-
 std::shared_ptr<Scan> removePointsNearCenter(const Scan &input,
                                              float min_distance) {
   auto filtered_scan = std::make_shared<Scan>();
@@ -105,25 +96,6 @@ std::shared_ptr<Scan> removePointsNearCenter(const Scan &input,
 
   for (const auto &point : input.points) {
     if (squaredDistanceToCenter(point) >= min_distance_squared) {
-      filtered_scan->points.push_back(point);
-    }
-  }
-
-  return filtered_scan;
-}
-
-std::shared_ptr<Scan> filterByIntensity(const Scan &input,
-                                        float min_intensity) {
-  if (min_intensity <= 0.0F) {
-    return std::make_shared<Scan>(input); // filter disabled: plain copy
-  }
-  auto filtered_scan = std::make_shared<Scan>();
-  filtered_scan->header = input.header;
-
-  filtered_scan->points.reserve(input.points.size());
-
-  for (const auto &point : input.points) {
-    if (point.intensity >= min_intensity) {
       filtered_scan->points.push_back(point);
     }
   }

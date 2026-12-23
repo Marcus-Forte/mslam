@@ -15,38 +15,7 @@ inline Eigen::Matrix3d skewSymmetric(const Eigen::Vector3d &v) {
 
 namespace mslam {
 
-// ─── ImuState
-// ─────────────────────────────────────────────────────────────────
-
-Eigen::Matrix<double, 15, 1> ImuState::toVector() const {
-  Eigen::Matrix<double, 15, 1> x;
-  x.segment<3>(kPosIdx) = position;
-  const Eigen::AngleAxisd aa(rotation);
-  x.segment<3>(kRotIdx) = aa.axis() * aa.angle();
-  x.segment<3>(kVelIdx) = velocity;
-  x.segment<3>(kGyroBiasIdx) = gyro_bias;
-  x.segment<3>(kAccelBiasIdx) = accel_bias;
-  return x;
-}
-
-ImuState ImuState::fromVector(const Eigen::Matrix<double, 15, 1> &x) {
-  ImuState state;
-  state.position = x.segment<3>(kPosIdx);
-  const Eigen::Vector3d omega = x.segment<3>(kRotIdx);
-  const double theta = omega.norm();
-  if (theta > 1e-10) {
-    state.rotation = Eigen::AngleAxisd(theta, omega / theta).toRotationMatrix();
-  } else {
-    state.rotation = Eigen::Matrix3d::Identity();
-  }
-  state.velocity = x.segment<3>(kVelIdx);
-  state.gyro_bias = x.segment<3>(kGyroBiasIdx);
-  state.accel_bias = x.segment<3>(kAccelBiasIdx);
-  return state;
-}
-
-// ─── SO(3) helpers
-// ────────────────────────────────────────────────────────────
+// --- SO(3) helpers ---
 
 Eigen::Matrix3d
 ImuPreintegrator::rightJacobianSO3(const Eigen::Vector3d &omega) {
@@ -65,8 +34,7 @@ ImuPreintegrator::rightJacobianSO3(const Eigen::Vector3d &omega) {
          ((theta - s) / (theta * theta * theta)) * omega_hat * omega_hat;
 }
 
-// ─── ImuPreintegrator
-// ─────────────────────────────────────────────────────────
+// --- ImuPreintegrator ---
 
 ImuPreintegrator::ImuPreintegrator(const ImuNoiseParams &noise,
                                    const Eigen::Vector3d &initial_gyro_bias,
@@ -151,23 +119,6 @@ void ImuPreintegrator::integrate(const Eigen::Vector3d &gyro,
   delta_v_ += delta_R_ * acc * dt;
   delta_R_ = delta_R_ * dR;
   dt_sum_ += dt;
-}
-
-void ImuPreintegrator::integrate(
-    const std::vector<ImuMeasurement> &measurements) {
-  for (size_t i = 1; i < measurements.size(); ++i) {
-    const double dt =
-        measurements[i].timestamp_s - measurements[i - 1].timestamp_s;
-    if (dt <= 0.0) {
-      continue;
-    }
-    // Mid-point integration
-    const Eigen::Vector3d gyro_mid =
-        0.5 * (measurements[i - 1].gyroscope + measurements[i].gyroscope);
-    const Eigen::Vector3d accel_mid = 0.5 * (measurements[i - 1].accelerometer +
-                                             measurements[i].accelerometer);
-    integrate(gyro_mid, accel_mid, dt);
-  }
 }
 
 Eigen::Matrix<double, 15, 15> ImuPreintegrator::sqrtInformation() const {

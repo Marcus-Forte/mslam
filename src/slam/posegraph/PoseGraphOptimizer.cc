@@ -249,10 +249,6 @@ OptimizerResult optimizePoseGraph(PoseGraph &graph,
   return result;
 }
 
-} // namespace mslam
-
-namespace mslam {
-
 EdgeResidual edgeResidualNorms(const PoseGraph &graph, const PoseEdge &edge) {
   const Vector6d r = edgeResidual(graph, edge);
   return {r.head<3>().norm(), r.tail<3>().norm()};

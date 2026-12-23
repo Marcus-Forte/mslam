@@ -1,6 +1,5 @@
 #include "mslam/slam/Deskew.hh"
 #include "mslam/slam/DeskewMath.hh"
-#include "mslam/slam/SE3.hh"
 
 #include <Eigen/Geometry>
 #include <algorithm>
@@ -28,75 +27,6 @@ using deskew_detail::rotationIncrement;
 using deskew_detail::RotationIncrementMemo;
 
 } // namespace
-
-std::shared_ptr<Scan> deskew(const Scan &scan,
-                             const Eigen::Affine3d &relative_motion) {
-  auto result = std::make_shared<Scan>();
-  result->header = scan.header;
-  const std::size_t num_points = scan.points.size();
-  if (num_points == 0) {
-    return result;
-  }
-
-  const auto omega = se3Log(relative_motion);
-
-  result->points.resize(num_points);
-
-  for (std::size_t i = 0; i < num_points; ++i) {
-    const double stamp =
-        static_cast<double>(i) / static_cast<double>(num_points - 1);
-    const Eigen::Affine3d pose = se3Exp((stamp - 1.0) * omega);
-
-    const auto &pt = scan.points[i];
-    const Eigen::Vector3d p(pt.x, pt.y, pt.z);
-    const Eigen::Vector3d p_corrected = pose * p;
-
-    result->points[i].x = static_cast<float>(p_corrected.x());
-    result->points[i].y = static_cast<float>(p_corrected.y());
-    result->points[i].z = static_cast<float>(p_corrected.z());
-    result->points[i].intensity = pt.intensity;
-  }
-
-  return result;
-}
-
-std::shared_ptr<Scan> deskew(const Scan &scan,
-                             const Eigen::Affine3d &relative_motion,
-                             unsigned int scan_rate, double delta_t) {
-  auto result = std::make_shared<Scan>();
-  result->header = scan.header;
-  const std::size_t num_points = scan.points.size();
-  if (num_points == 0) {
-    return result;
-  }
-
-  const auto omega_ref = se3Log(relative_motion);
-
-  // Scale twist: relative_motion was observed over delta_t seconds,
-  // but this scan spans scan_duration seconds at the known scan_rate.
-  const double scan_duration =
-      static_cast<double>(num_points - 1) / static_cast<double>(scan_rate);
-  const auto omega = omega_ref * (scan_duration / delta_t);
-
-  result->points.resize(num_points);
-
-  for (std::size_t i = 0; i < num_points; ++i) {
-    const double stamp =
-        static_cast<double>(i) / static_cast<double>(num_points - 1);
-    const Eigen::Affine3d pose = se3Exp((stamp - 1.0) * omega);
-
-    const auto &pt = scan.points[i];
-    const Eigen::Vector3d p(pt.x, pt.y, pt.z);
-    const Eigen::Vector3d p_corrected = pose * p;
-
-    result->points[i].x = static_cast<float>(p_corrected.x());
-    result->points[i].y = static_cast<float>(p_corrected.y());
-    result->points[i].z = static_cast<float>(p_corrected.z());
-    result->points[i].intensity = pt.intensity;
-  }
-
-  return result;
-}
 
 bool deskewInto(const Scan &scan,
                 const std::vector<msensor::IMUData> &imu_samples,
@@ -384,18 +314,6 @@ bool deskewSelected(const Scan &scan, std::span<const std::uint32_t> indices,
     result.z = static_cast<float>(corrected.z());
   }
   return true;
-}
-
-std::shared_ptr<Scan> deskew(const Scan &scan,
-                             const std::vector<msensor::IMUData> &imu_samples,
-                             double delta_t,
-                             std::shared_ptr<spdlog::logger> logger) {
-  auto result = std::make_shared<Scan>();
-  result->header = scan.header;
-  if (!deskewInto(scan, imu_samples, delta_t, logger, result->points)) {
-    result->points = scan.points;
-  }
-  return result;
 }
 
 } // namespace mslam

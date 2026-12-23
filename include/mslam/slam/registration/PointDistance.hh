@@ -1,32 +1,12 @@
 #pragma once
 
-#include "mslam/slam/SE3.hh"
 #include "mslam/slam/SE3Manifold.hh"
-#include "mslam/slam/Transform.hh"
 #include <Eigen/Dense>
 
 #include <cmath>
 
 namespace mslam {
 namespace detail {
-
-inline Eigen::Matrix2d rotation2D(double theta) {
-  const double c = std::cos(theta);
-  const double s = std::sin(theta);
-
-  Eigen::Matrix2d rotation;
-  rotation << c, -s, s, c;
-  return rotation;
-}
-
-inline Eigen::Matrix2d rotation2DDerivative(double theta) {
-  const double c = std::cos(theta);
-  const double s = std::sin(theta);
-
-  Eigen::Matrix2d derivative;
-  derivative << -s, -c, c, -s;
-  return derivative;
-}
 
 #if defined(__AVX__) && defined(__FMA__)
 /// Keeps the compiler from fusing the value into a following add (FMA
@@ -57,39 +37,7 @@ inline PlanePoint transformPoint(const State &state, const double *p) {
 } // namespace detail
 
 /**
- * @brief 2D Point distance model
- *
- */
-struct Point2Distance {
-  void setState(const double *x) { transform_ = toAffine(x[0], x[1], x[2]); }
-
-  void residual(const double * /*x*/, const double *input,
-                const double *measurement, double *f_x) const {
-    Eigen::Map<const Eigen::Vector2d> target{measurement};
-    Eigen::Map<const Eigen::Vector2d> source{input};
-    Eigen::Map<Eigen::Vector2d> transformed_point{f_x};
-
-    transformed_point = target - transform_ * source;
-  }
-
-  void jacobian(const double *x, const double *input,
-                const double * /*measurement*/, double *jacobian) const {
-    Eigen::Map<const Eigen::Vector2d> source{input};
-    Eigen::Map<Eigen::Matrix<double, 3, 2>> jacobian_transposed{jacobian};
-
-    const Eigen::Matrix2d rotation_derivative =
-        detail::rotation2DDerivative(x[2]);
-    const Eigen::Vector2d d_theta = -rotation_derivative * source;
-
-    jacobian_transposed.col(0) << -1.0, 0.0, d_theta.x();
-    jacobian_transposed.col(1) << 0.0, -1.0, d_theta.y();
-  }
-
-  Eigen::Affine2d transform_;
-};
-
-/**
- * @brief State and conventions shared by the 3D point models.
+ * @brief State and conventions of the 3D point model.
  *
  * The optimizer variable is the absolute pose T (the first 12 entries of x,
  * SE3Manifold storage). The inputs are source points that were ALREADY moved
@@ -115,42 +63,6 @@ struct SE3PointState {
 
 private:
   Eigen::Affine3d source_pose_inverse_ = Eigen::Affine3d::Identity();
-};
-
-/**
- * @brief 3D point-to-point distance model on SE(3).
- *
- * Input: [source_xyz] (input_dim = 3), observation: [target_xyz]
- * (observation_dim = 3). The residual is target - q with q = (T *
- * source_pose^-1) p.
- *
- * The jacobian is with respect to the left increment of SE3Manifold at zero:
- * dq = rho + omega x q, so d r / d rho = -I and d r / d omega = hat(q). It is
- * written transposed (6 x 3, column-major), as moptim expects.
- */
-struct Point3Distance : SE3PointState {
-  Point3Distance() = default;
-  explicit Point3Distance(const Eigen::Affine3d &source_pose)
-      : SE3PointState(source_pose) {}
-
-  void residual(const double * /*x*/, const double *input,
-                const double *measurement, double *f_x) const {
-    Eigen::Map<const Eigen::Vector3d> target{measurement};
-    Eigen::Map<const Eigen::Vector3d> source{input};
-    Eigen::Map<Eigen::Vector3d> r{f_x};
-
-    r = target - (rotation_ * source + translation_);
-  }
-
-  void jacobian(const double * /*x*/, const double *input,
-                const double * /*measurement*/, double *jacobian) const {
-    Eigen::Map<const Eigen::Vector3d> source{input};
-    Eigen::Map<Eigen::Matrix<double, 6, 3>> jacobian_transposed{jacobian};
-
-    const Eigen::Vector3d q = rotation_ * source + translation_;
-    jacobian_transposed.topRows<3>() = -Eigen::Matrix3d::Identity();
-    jacobian_transposed.bottomRows<3>() = hat(q).transpose();
-  }
 };
 
 /**

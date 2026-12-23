@@ -164,13 +164,12 @@ double toMs(std::chrono::nanoseconds duration) {
   return std::chrono::duration<double, std::milli>(duration).count();
 }
 
-/// Keeps every map increment, in order (what SlamServer::map_history_ holds).
-/// The chunks are moved in, so the per-scan cost does not depend on the map
-/// size. Pose and transformed scan are ignored.
-/// The run's output: the published map increments (only with --save-map)
-/// and every registered scan's confidence sample, from which the `confidence:`
-/// line is computed exactly (the pipeline's monitor keeps bounded statistics
-/// only).
+/// The run's output: the published map increments in order (what
+/// SlamServer::map_history_ holds; kept only with --save-map) and every
+/// registered scan's confidence sample, from which the `confidence:` line is
+/// computed exactly (the pipeline's monitor keeps bounded statistics only). The
+/// chunks are moved in, so the per-scan cost does not depend on the map size.
+/// Pose and transformed scan are ignored.
 class BenchOutput final : public mslam::ISlamOutput {
 public:
   BenchOutput(bool collect_map, const mslam::LocalizabilityGates &gates)

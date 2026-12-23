@@ -15,8 +15,8 @@ namespace {
 // Minimum new map points per task in estimateAll() (each costs a 5-NN search
 // and a 3x3 eigen-solve). Lists shorter than twice this run inline. 16 beat 32
 // and 64 on living_room_garden at 4 threads, because the short lists of the
-// later registration rounds then still run in parallel; 8 was no better (sweep
-// in improvement_tbb.md).
+// later registration rounds then still run in parallel; 8 was no better (study:
+// docs/engineering_notes.md, "Threads (oneTBB)").
 constexpr std::size_t kNormalGrain = 16;
 
 } // namespace

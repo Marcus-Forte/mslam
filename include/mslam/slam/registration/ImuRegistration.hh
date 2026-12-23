@@ -15,13 +15,11 @@ namespace mslam {
 /// preintegration factor in a joint optimization of the new state (pose,
 /// velocity, biases) and the previous state's velocity and biases.
 ///
-/// It is deliberately not an IRegistration: it needs the previous state and
-/// the preintegrated IMU measurements, so it has no plain
-/// (state, map, scan) alignment.
+/// Unlike PointToPlaneRegistration it has no plain (state, map, scan)
+/// alignment: it needs the previous state and the preintegrated IMU
+/// measurements.
 class ImuRegistration {
 public:
-  using FirstRoundIncrement = mslam::FirstRoundIncrement;
-
   /// @param executor Runs the normal estimation (nullptr: sequential); give
   /// @p correspondence_finder the same one to parallelize the search too.
   /// @param context The moptim context of the costs (nullptr: a default one).

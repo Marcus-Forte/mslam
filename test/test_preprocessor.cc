@@ -1,3 +1,5 @@
+#include "DeskewScan.hh"
+
 #include "mslam/map/VoxelHashMap.hh"
 #include "mslam/slam/Deskew.hh"
 #include "mslam/slam/Preprocessor.hh"
@@ -26,6 +28,32 @@ mslam::Point makePoint(float x, float y, float z, float intensity = 0.0F) {
   return point;
 }
 
+// The steps VoxelFilter fuses, as separate functions: with
+// removePointsNearCenter() they are its reference.
+
+std::shared_ptr<mslam::Scan> downsample(const mslam::Scan &input,
+                                        float voxel_size,
+                                        mslam::DownsampleFilter filter) {
+  auto result = std::make_shared<mslam::Scan>();
+  result->header = input.header;
+  mslam::VoxelFilter{}.apply(input.points, /*min_distance=*/-1.0F, voxel_size,
+                             filter, /*min_intensity=*/0.0F, result->points);
+  return result;
+}
+
+/// Drops points below @p min_intensity; a value <= 0 disables the filter.
+std::shared_ptr<mslam::Scan> filterByIntensity(const mslam::Scan &input,
+                                               float min_intensity) {
+  auto result = std::make_shared<mslam::Scan>();
+  result->header = input.header;
+  for (const auto &point : input.points) {
+    if (min_intensity <= 0.0F || point.intensity >= min_intensity) {
+      result->points.push_back(point);
+    }
+  }
+  return result;
+}
+
 TEST(Preprocessor, RemovesPointsCloserThanConfiguredCenterDistance) {
   mslam::Scan input;
   input.header.timestamp = 1234;
@@ -50,7 +78,7 @@ TEST(Preprocessor, DownsampleCanKeepOriginalPointPositions) {
   input.points.push_back(makePoint(1.2F, 1.3F, 1.4F, 4.0F));
 
   const auto filtered =
-      mslam::downsample(input, 1.0F, mslam::DownsampleFilter::VoxelHash);
+      downsample(input, 1.0F, mslam::DownsampleFilter::VoxelHash);
 
   ASSERT_EQ(filtered->header.timestamp, input.header.timestamp);
   ASSERT_EQ(filtered->points.size(), 2U);
@@ -74,8 +102,8 @@ TEST(Preprocessor, VoxelHashDownsamplePreservesIntensityForFiltering) {
   input.points.push_back(makePoint(1.1F, 1.2F, 1.3F, 8.0F));
 
   const auto downsampled =
-      mslam::downsample(input, 1.0F, mslam::DownsampleFilter::VoxelHash);
-  const auto filtered = mslam::filterByIntensity(*downsampled, 5.0F);
+      downsample(input, 1.0F, mslam::DownsampleFilter::VoxelHash);
+  const auto filtered = filterByIntensity(*downsampled, 5.0F);
 
   ASSERT_EQ(filtered->points.size(), 1U);
   EXPECT_FLOAT_EQ(filtered->points.front().intensity, 8.0F);
@@ -88,7 +116,7 @@ TEST(Preprocessor, VoxelGridDownsampleReturnsVoxelCentroids) {
   input.points.push_back(makePoint(1.2F, 1.3F, 1.4F));
 
   const auto filtered =
-      mslam::downsample(input, 1.0F, mslam::DownsampleFilter::VoxelGrid);
+      downsample(input, 1.0F, mslam::DownsampleFilter::VoxelGrid);
 
   ASSERT_EQ(filtered->points.size(), 2U);
   EXPECT_FLOAT_EQ(filtered->points.at(0).x, 0.2F);
@@ -99,82 +127,8 @@ TEST(Preprocessor, VoxelGridDownsampleReturnsVoxelCentroids) {
 
 TEST(Preprocessor, DownsampleRejectsNonPositiveVoxelSize) {
   mslam::Scan input;
-  EXPECT_THROW(
-      mslam::downsample(input, 0.0F, mslam::DownsampleFilter::VoxelGrid),
-      std::invalid_argument);
-}
-
-// --- Deskew tests ---
-
-TEST(Preprocessor, DeskewIsIdentityWhenMotionIsIdentity) {
-  mslam::Scan scan;
-  scan.header.timestamp = 0;
-  scan.points.push_back(makePoint(1.0F, 0.0F, 0.0F));
-  scan.points.push_back(makePoint(0.0F, 1.0F, 0.0F));
-  scan.points.push_back(makePoint(0.0F, 0.0F, 1.0F));
-
-  const Eigen::Affine3d identity = Eigen::Affine3d::Identity();
-  const auto result = mslam::deskew(scan, identity);
-
-  ASSERT_EQ(result->points.size(), 3U);
-  EXPECT_NEAR(result->points.at(0).x, 1.0F, 1e-5F);
-  EXPECT_NEAR(result->points.at(0).y, 0.0F, 1e-5F);
-  EXPECT_NEAR(result->points.at(1).y, 1.0F, 1e-5F);
-  EXPECT_NEAR(result->points.at(2).z, 1.0F, 1e-5F);
-}
-
-TEST(Preprocessor, DeskewCompensatesPureTranslation) {
-  mslam::Scan scan;
-  scan.header.timestamp = 0;
-  scan.points.push_back(makePoint(0.0F, 0.0F, 0.0F));
-  scan.points.push_back(makePoint(0.0F, 0.0F, 0.0F));
-
-  // Relative motion: 1m translation in X
-  Eigen::Affine3d delta = Eigen::Affine3d::Identity();
-  delta.translation() = Eigen::Vector3d(1.0, 0.0, 0.0);
-
-  const auto result = mslam::deskew(scan, delta);
-
-  ASSERT_EQ(result->points.size(), 2U);
-  // Last point (stamp=1) is identity => stays at (0,0,0)
-  // First point (stamp=0) gets exp(-1 * log(delta)) applied
-  // = inverse(delta) => translated by (-1,0,0)
-  EXPECT_NEAR(result->points.at(0).x, -1.0F, 1e-4F);
-  EXPECT_NEAR(result->points.at(0).y, 0.0F, 1e-5F);
-  EXPECT_NEAR(result->points.at(1).x, 0.0F, 1e-5F);
-  EXPECT_NEAR(result->points.at(1).y, 0.0F, 1e-5F);
-}
-
-TEST(Preprocessor, DeskewCompensatesPureRotation) {
-  mslam::Scan scan;
-  scan.header.timestamp = 0;
-  scan.points.push_back(makePoint(1.0F, 0.0F, 0.0F));
-  scan.points.push_back(makePoint(1.0F, 0.0F, 0.0F));
-
-  // Relative motion: 90 degree rotation around Z
-  Eigen::Affine3d delta = Eigen::Affine3d::Identity();
-  delta.linear() = Eigen::AngleAxisd(M_PI / 2.0, Eigen::Vector3d::UnitZ())
-                       .toRotationMatrix();
-
-  const auto result = mslam::deskew(scan, delta);
-
-  ASSERT_EQ(result->points.size(), 2U);
-  // Last point (stamp=1): identity correction => (1,0,0)
-  EXPECT_NEAR(result->points.at(1).x, 1.0F, 1e-5F);
-  EXPECT_NEAR(result->points.at(1).y, 0.0F, 1e-5F);
-  // First point (stamp=0): full inverse rotation (-90 deg)
-  // (1,0,0) rotated by -90 deg around Z => (0,-1,0)
-  EXPECT_NEAR(result->points.at(0).x, 0.0F, 1e-4F);
-  EXPECT_NEAR(result->points.at(0).y, -1.0F, 1e-4F);
-}
-
-TEST(Preprocessor, DeskewThrowsWhenScanIsEmpty) {
-  mslam::Scan scan;
-  scan.header.timestamp = 0;
-
-  const Eigen::Affine3d delta = Eigen::Affine3d::Identity();
-  const auto result = mslam::deskew(scan, delta);
-  EXPECT_EQ(result->points.size(), 0U);
+  EXPECT_THROW(downsample(input, 0.0F, mslam::DownsampleFilter::VoxelGrid),
+               std::invalid_argument);
 }
 
 // --- Fused voxel filter ---
@@ -217,9 +171,8 @@ TEST(Preprocessor, FusedFilterMatchesTheSequentialPipeline) {
         constexpr float voxel_size = 0.5F;
 
         const auto near = mslam::removePointsNearCenter(scan, min_distance);
-        const auto down =
-            mslam::downsample(*near, voxel_size, downsample_filter);
-        const auto expected = mslam::filterByIntensity(*down, min_intensity);
+        const auto down = downsample(*near, voxel_size, downsample_filter);
+        const auto expected = filterByIntensity(*down, min_intensity);
 
         mslam::PointCloud fused;
         filter.apply(scan.points, min_distance, voxel_size, downsample_filter,
@@ -249,7 +202,7 @@ TEST(Preprocessor, VoxelHashKeepsFirstSeenPointPerVoxelInInputOrder) {
   input.points.push_back(makePoint(9.5F, 0.5F, 0.5F, 4.0F));
 
   const auto result =
-      mslam::downsample(input, 1.0F, mslam::DownsampleFilter::VoxelHash);
+      downsample(input, 1.0F, mslam::DownsampleFilter::VoxelHash);
   ASSERT_EQ(result->points.size(), 3U);
   EXPECT_FLOAT_EQ(result->points[0].intensity, 1.0F);
   EXPECT_FLOAT_EQ(result->points[1].intensity, 2.0F);
@@ -284,9 +237,9 @@ TEST(Preprocessor, ProcessReusesBuffersAndMatchesSequentialResult) {
     const auto scan = randomScan(rng, 1500);
     preprocessor.process(scan, {}, out);
 
-    const auto expected = mslam::filterByIntensity(
-        *mslam::downsample(*mslam::removePointsNearCenter(scan, 1.0F), 0.5F,
-                           mslam::DownsampleFilter::VoxelHash),
+    const auto expected = filterByIntensity(
+        *downsample(*mslam::removePointsNearCenter(scan, 1.0F), 0.5F,
+                    mslam::DownsampleFilter::VoxelHash),
         20.0F);
     EXPECT_EQ(out.header.timestamp, scan.header.timestamp);
     expectSameCloud(out.points, expected->points);
@@ -315,7 +268,7 @@ TEST(Preprocessor, ProcessDeskewsBeforeFiltering) {
   imu[0].gz = imu[1].gz = 1.0F; // 1 rad/s about z
 
   const auto result = preprocessor.process(scan, imu);
-  const auto expected = mslam::deskew(scan, imu, 1e-3);
+  const auto expected = test::deskew(scan, imu, 1e-3);
   ASSERT_EQ(result->points.size(), expected->points.size());
   for (std::size_t i = 0; i < result->points.size(); ++i) {
     EXPECT_EQ(result->points[i].x, expected->points[i].x);
@@ -336,7 +289,7 @@ TEST(Preprocessor, VoxelHashDownsampleKeepsTheSamePointsAsAOnePointVoxelMap) {
   map.addScan(scan.points);
   auto expected = map.getPointCloudRepresentation();
   auto actual =
-      mslam::downsample(scan, 0.4F, mslam::DownsampleFilter::VoxelHash)->points;
+      downsample(scan, 0.4F, mslam::DownsampleFilter::VoxelHash)->points;
 
   const auto order = [](const mslam::Point &a, const mslam::Point &b) {
     return std::tie(a.x, a.y, a.z, a.intensity) <

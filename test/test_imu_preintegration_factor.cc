@@ -113,7 +113,8 @@ TEST(ImuPreintegrationFactor, ResidualIsPreintegrationPlusPrior) {
   const mslam::ImuState state_i = stateOf(f.input.data(), f.x.data() + 21);
   const Eigen::Matrix<double, 15, 1> expected_head =
       kWeight * f.preintegrator.sqrtInformation() *
-      f.preintegrator.residual(state_i, state_j);
+      mslam::preintegrationResidual(f.preintegrator.preintegrated(), state_i,
+                                    state_j);
   EXPECT_NEAR((res.head<15>() - expected_head).norm(), 0.0,
               1e-9 * (1.0 + expected_head.norm()));
 

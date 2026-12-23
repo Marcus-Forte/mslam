@@ -28,11 +28,6 @@ struct TransformedScanSnapshot {
   uint64_t version = 0;
 };
 
-struct CorrespondenceSnapshot {
-  mslam::PointCloud correspondences;
-  uint64_t version = 0;
-};
-
 struct PoseSnapshot {
   mslam::Pose3D pose;
   uint64_t version = 0;
@@ -103,7 +98,6 @@ void SlamServer::stop() {
   map_increment_cv_.notify_all();
   keyframe_cv_.notify_all();
   transformed_scan_cv_.notify_all();
-  correspondences_cv_.notify_all();
   pose_cv_.notify_all();
 
   server_->Shutdown(std::chrono::system_clock::now() + g_shutdown_grace);
@@ -472,15 +466,8 @@ void SlamServer::clearMap() {
     ++map_increment_version_;
   }
   map_increment_cv_.notify_all();
-  // Pose version bumps come from updatePose(); the transformed scan and
-  // correspondences are replaced by the next scan.
-}
-
-void SlamServer::updateCorrespondences(const PointCloud &correspondences) {
-  std::scoped_lock lock(correspondences_mutex_);
-  correspondences_ = correspondences;
-  ++correspondences_version_;
-  correspondences_cv_.notify_all();
+  // Pose version bumps come from updatePose(); the transformed scan is
+  // replaced by the next scan.
 }
 
 std::vector<std::shared_ptr<const PointCloud>>
@@ -828,38 +815,6 @@ grpc::Status SlamServer::GetTransformedScan(
 
     last_version = snapshot.version;
     auto response = toGRPC(*snapshot.scan);
-    if (!writer->Write(response)) {
-      break;
-    }
-  }
-
-  return grpc::Status::OK;
-}
-
-grpc::Status SlamServer::GetCorrespondences(
-    grpc::ServerContext *context, const sensors::Empty *,
-    grpc::ServerWriter<sensors::PointCloud3> *writer) {
-  uint64_t last_version = 0;
-  while (!context->IsCancelled() && !stopping_.load()) {
-    CorrespondenceSnapshot snapshot;
-    {
-      std::unique_lock lock(correspondences_mutex_);
-      correspondences_cv_.wait_for(lock, std::chrono::milliseconds(100), [&]() {
-        return stopping_.load() || correspondences_version_ != last_version;
-      });
-      if (stopping_.load()) {
-        break;
-      }
-      if (correspondences_version_ == last_version) {
-        continue;
-      }
-
-      snapshot.correspondences = correspondences_;
-      snapshot.version = correspondences_version_;
-    }
-
-    last_version = snapshot.version;
-    auto response = toGRPC(snapshot.correspondences);
     if (!writer->Write(response)) {
       break;
     }

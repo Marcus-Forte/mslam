@@ -8,7 +8,8 @@ namespace {
 
 // Minimum scan points per task; scans shorter than twice this run inline. A
 // live scan has about 1000 points after filtering. 64, 128 and 256 measured
-// the same on living_room_garden at 4 threads (sweep in improvement_tbb.md).
+// the same on living_room_garden at 4 threads (study:
+// docs/engineering_notes.md, "Threads (oneTBB)").
 constexpr std::size_t kSearchGrain = 128;
 
 } // namespace

@@ -1,3 +1,5 @@
+#include "DeskewScan.hh"
+
 #include "mslam/slam/DenseCloud.hh"
 #include "mslam/slam/DenseCloudExport.hh"
 #include "mslam/slam/Deskew.hh"
@@ -258,7 +260,7 @@ TEST(DenseScanProcessor, DeskewedPointsAreFilteredThenMovedByThePose) {
   PointCloud out;
   ASSERT_TRUE(processor.process(scan, imu, pose, out));
 
-  const auto deskewed = mslam::deskew(scan, imu, 0.5);
+  const auto deskewed = test::deskew(scan, imu, 0.5);
   ASSERT_EQ(deskewed->points.size(), 3U);
   // The first point really moved (so the test would notice no deskew).
   ASSERT_NE(deskewed->points[0].y, 0.0F);
@@ -705,7 +707,7 @@ TEST(DenseCloudBuilder, AScanWaitsForTheImuAndIsDeskewedWithItsWindow) {
   EXPECT_EQ(builder.stats().scans_deskewed, 1U);
   EXPECT_EQ(builder.syncStats().scans_uncovered, 0U);
 
-  const auto expected = mslam::deskew(scan, imu, 0.5);
+  const auto expected = test::deskew(scan, imu, 0.5);
   expectSameCloud(clouds[0], expected->points);
 }
 
@@ -742,11 +744,11 @@ TEST(DenseCloudBuilder, AnImuExtrinsicRotatesTheGyroBeforeTheDeskew) {
   for (const auto &sample : imu) {
     rotated.push_back(converter.convert(sample));
   }
-  const auto expected = mslam::deskew(scan, rotated, 0.5);
+  const auto expected = test::deskew(scan, rotated, 0.5);
   expectSameCloud(clouds[0], expected->points);
 
   // Not vacuous: the unrotated gyro gives a different cloud.
-  const auto unrotated = mslam::deskew(scan, imu, 0.5);
+  const auto unrotated = test::deskew(scan, imu, 0.5);
   ASSERT_EQ(clouds[0].size(), unrotated->points.size());
   double largest_difference = 0.0;
   for (std::size_t i = 0; i < clouds[0].size(); ++i) {
@@ -908,8 +910,8 @@ TEST(DenseCloudExport, PairsTheImuSamplesAndDeskewsLikeThePipeline) {
   EXPECT_EQ(result.sync.scans, 2U);
   EXPECT_EQ(result.sync.scans_uncovered, 0U);
 
-  PointCloud expected = mslam::deskew(scans[0], imu, 0.5)->points;
-  auto later = mslam::deskew(scans[1], imu, 0.5)->points;
+  PointCloud expected = test::deskew(scans[0], imu, 0.5)->points;
+  auto later = test::deskew(scans[1], imu, 0.5)->points;
   mslam::transformCloud(mslam::toAffine(1, 2, 3, 0, 0, 0), later);
   expected.insert(expected.end(), later.begin(), later.end());
   expectSameCloud(mslam::readPlyPointCloud(output), expected);

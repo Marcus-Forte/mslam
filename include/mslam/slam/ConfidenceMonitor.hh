@@ -95,10 +95,6 @@ public:
   ConfidenceSummary summary() const;
 
   const LocalizabilityGates &gates() const { return gates_; }
-  /// The group names seen so far, in order of appearance; at most
-  /// kMaxConfidenceGroups.
-  std::span<const std::string> groupNames() const { return ids_.names(); }
-
   /// The bytes the monitor holds: the object, its run statistics and the
   /// heap blocks of its names and last window. Constant once the groups and
   /// the first window are known (tests).

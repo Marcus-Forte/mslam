@@ -52,8 +52,7 @@ bool isValidIPAndPort(const std::string &input) {
 
   return isValidIPv4(ip) && isValidPort(port);
 }
-} // namespace mslam
-namespace mslam {
+
 void rejectUnknownKeys(const Json::Value &object, std::string_view section,
                        std::initializer_list<std::string_view> known,
                        std::string_view what) {

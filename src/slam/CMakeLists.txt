@@ -1,5 +1,4 @@
 add_library(slam 
-registration/PointToPointRegistration.cc
 registration/PointToPlaneRegistration.cc
 registration/ImuRegistration.cc
 registration/IcpWorkspace.cc

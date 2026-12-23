@@ -14,7 +14,6 @@
 
 namespace {
 
-using mslam::Point3Distance;
 using mslam::Point3PlaneDistance;
 using mslam::SE3Manifold;
 using Vector6 = Eigen::Matrix<double, 6, 1>;
@@ -261,105 +260,6 @@ TEST(Point3PlaneDistance, SourcePoseCompensatesMovedInputs) {
       Vector6 j_moved;
       reference.jacobian(x.data(), input.data(), &offset, j_ref.data());
       moved.jacobian(x.data(), moved_input.data(), &offset, j_moved.data());
-      EXPECT_NEAR((j_ref - j_moved).norm(), 0.0, 1e-9);
-    }
-  }
-}
-
-// ---- Point3Distance ----
-
-TEST(Point3Distance, ResidualIsTargetMinusTransformedSource) {
-  for (const auto &pose : testPoses()) {
-    const Pose x = storageOf(pose);
-    Point3Distance model;
-    model.setState(x.data());
-    for (const auto &sample : makeSamples(20, 9)) {
-      Eigen::Vector3d residual;
-      model.residual(x.data(), sample.source.data(), sample.target.data(),
-                     residual.data());
-      EXPECT_NEAR((residual - (sample.target - pose * sample.source)).norm(),
-                  0.0, 1e-9);
-    }
-  }
-}
-
-TEST(Point3Distance, JacobianMatchesCentralDifferencesThroughPlus) {
-  for (const auto &pose : testPoses()) {
-    const Pose x = storageOf(pose);
-    for (const auto &sample : makeSamples(20, 13)) {
-      Point3Distance model;
-      model.setState(x.data());
-      // Transposed: 6 x 3, column-major.
-      Eigen::Matrix<double, 6, 3> analytic;
-      model.jacobian(x.data(), sample.source.data(), sample.target.data(),
-                     analytic.data());
-
-      const Eigen::MatrixXd numeric = numericalJacobian(
-          Point3Distance{}, x, sample.source.data(), sample.target.data(), 3);
-      EXPECT_NEAR((analytic - numeric.transpose()).norm(), 0.0, 1e-6);
-    }
-  }
-}
-
-TEST(Point3Distance, AnalyticalCostMatchesNumericalNormalEquations) {
-  const auto samples = makeSamples(200, 4);
-  std::vector<double> inputs;
-  std::vector<double> targets;
-  for (const auto &sample : samples) {
-    inputs.insert(inputs.end(), sample.source.data(), sample.source.data() + 3);
-    targets.insert(targets.end(), sample.target.data(),
-                   sample.target.data() + 3);
-  }
-
-  const auto manifold = std::make_shared<const SE3Manifold>();
-  moptim::AnalyticalCost<Point3Distance, double> analytical(
-      inputs.data(), targets.data(), samples.size(), 3, 3, manifold,
-      Point3Distance{}, 6);
-  moptim::NumericalCostCentral<Point3Distance, double> numerical(
-      inputs.data(), targets.data(), samples.size(), 3, 3, manifold);
-
-  for (const auto &pose : testPoses()) {
-    const Pose x = storageOf(pose);
-    Eigen::Matrix<double, 6, 6> jtj_a;
-    Eigen::Matrix<double, 6, 6> jtj_n;
-    Vector6 jtb_a;
-    Vector6 jtb_n;
-    double cost_a = 0.0;
-    double cost_n = 0.0;
-    analytical.computeLinearSystem(x.data(), jtj_a.data(), jtb_a.data(),
-                                   cost_a);
-    numerical.computeLinearSystem(x.data(), jtj_n.data(), jtb_n.data(), cost_n);
-    EXPECT_NEAR(cost_a, cost_n, 1e-9 * (1.0 + cost_n));
-    EXPECT_NEAR((jtj_a - jtj_n).norm() / (1.0 + jtj_n.norm()), 0.0, 1e-6);
-    EXPECT_NEAR((jtb_a - jtb_n).norm() / (1.0 + jtb_n.norm()), 0.0, 1e-6);
-  }
-}
-
-TEST(Point3Distance, SourcePoseCompensatesMovedInputs) {
-  const Eigen::Affine3d source_pose = someSourcePose();
-  for (const auto &pose : testPoses()) {
-    const Pose x = storageOf(pose);
-    Point3Distance reference;
-    reference.setState(x.data());
-    Point3Distance moved(source_pose);
-    moved.setState(x.data());
-    for (const auto &sample : makeSamples(10, 6)) {
-      const Eigen::Vector3d moved_source = source_pose * sample.source;
-
-      Eigen::Vector3d r_ref;
-      Eigen::Vector3d r_moved;
-      reference.residual(x.data(), sample.source.data(), sample.target.data(),
-                         r_ref.data());
-      moved.residual(x.data(), moved_source.data(), sample.target.data(),
-                     r_moved.data());
-      EXPECT_NEAR((r_ref - r_moved).norm(), 0.0, 1e-9);
-
-      Eigen::Matrix<double, 6, 3> j_ref;
-      Eigen::Matrix<double, 6, 3> j_moved;
-      reference.jacobian(x.data(), sample.source.data(), sample.target.data(),
-                         j_ref.data());
-      moved.jacobian(x.data(), moved_source.data(), sample.target.data(),
-                     j_moved.data());
       EXPECT_NEAR((j_ref - j_moved).norm(), 0.0, 1e-9);
     }
   }

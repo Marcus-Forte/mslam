@@ -49,7 +49,11 @@ At a high level:
   `ImuRegistration` also takes the previous state and the preintegrated IMU data
   and solves for both states. Each owns an `IcpWorkspace` (configuration,
   correspondence search, normals, constraint buffers), which also holds the loop
-  over the ICP rounds that they share.
+  over the ICP rounds that they share. `slam.registration_metric` selects what
+  a correspondence constrains: the distance to the map point's plane (default)
+  or, for `point_to_point`, to the point itself, written as three plane
+  constraints whose normals are the coordinate axes, so the cost model and the
+  solvers are the same.
 - `SE3Manifold` (`SE3Manifold.hh`) is the pose manifold the registrations hand
   to moptim: 12 doubles `[R | t]` (the 3x4 matrix, column-major), a 6-vector
   tangent `[rho, omega]`, `plus(T, delta) = se3Exp(delta) * T`. The optimizer

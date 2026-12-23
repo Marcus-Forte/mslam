@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mslam/common/Points.hh"
+#include "mslam/config/Options.hh"
 #include "mslam/map/IMap.hh"
 #include "mslam/slam/ICorrespondenceFinder.hh"
 #include "mslam/slam/NormalEstimator.hh"
@@ -28,14 +29,16 @@ struct IcpParameters {
   int registration_iterations = 5; ///< Correspondence re-association rounds.
   int optimizer_iterations = 5;    ///< Optimizer iterations per round.
   float max_correspondence_distance = 0.1F;
+  /// What a correspondence constrains (see findPlaneConstraints()).
+  RegistrationMetric metric = RegistrationMetric::PointToPlane;
 };
 
 /// Wall time spent in the parts of the registrations, summed over every Align
 /// (bench_slam prints it). search: the 1-NN correspondence search; normals: the
-/// normal estimation of the matched map points; assembly: building the
-/// point-to-plane constraints; solve: building the costs and the optimizer
-/// runs. Reading the clock a few times per round costs
-/// nothing measurable.
+/// normal estimation of the matched map points (zero with the point-to-point
+/// metric); assembly: building the constraints; solve: building the costs and
+/// the optimizer runs. Reading the clock a few times per round costs nothing
+/// measurable.
 struct RegistrationTimings {
   std::chrono::nanoseconds search{0};
   std::chrono::nanoseconds normals{0};
@@ -85,18 +88,20 @@ struct FirstRoundIncrement {
   double rotation_rad = 0.0;
 };
 
-/// How well the pose a registration ended on fits the point-to-plane
-/// constraints of its last round: those constraints evaluated at the final pose
-/// (not found again there, so it is cheap: one pass over them per Align). The
+/// How well the pose a registration ended on fits the constraints of its last
+/// round: those constraints evaluated at the final pose (not found again
+/// there, so it is cheap: one pass over them per Align). The
 /// last round's pose before its solve is the one that built them, so this is
 /// the fit the optimizer left, a little optimistic against a fresh search.
 /// `valid` is false if no round found constraints, or if the last one found
 /// none (the constraints of the round before are gone).
 struct RegistrationFit {
   bool valid = false;
-  std::size_t matched = 0; ///< point-to-plane constraints of the last round
+  std::size_t matched = 0; ///< matched scan points of the last round
   std::size_t points = 0;  ///< points of the scan
-  double rms_m = 0.0;      ///< RMS of the constraints' residuals at the pose
+  /// RMS over the matched points of each one's residual at the pose: the
+  /// distance to the plane, or the 3D distance with the point-to-point metric.
+  double rms_m = 0.0;
   double matchedFraction() const {
     return points == 0
                ? 0.0
@@ -106,8 +111,7 @@ struct RegistrationFit {
 
 /**
  * @brief State and helpers shared by the registrations: configuration, the
- * moving source cloud, the correspondence search and the point-to-plane
- * constraint buffers.
+ * moving source cloud, the correspondence search and the constraint buffers.
  *
  * It is a concrete helper that a registration owns, not a base class, so each
  * registration exposes only the `Align` it actually supports. Buffers keep
@@ -180,6 +184,12 @@ public:
   /// Constraint i is the pair (planeInputs()[i], planeOffsets()[i]) =
   /// ([source_xyz, normal_xyz], normal . map_point), the layout of
   /// Point3PlaneDistance.
+  ///
+  /// With RegistrationMetric::PointToPoint no normal is estimated: each
+  /// correspondence gives three constraints, in correspondence order, whose
+  /// normals are the axes e_x, e_y, e_z (offsets: the map point's
+  /// coordinates). Their squared residuals add up to the squared distance of
+  /// the two points, so the same cost model minimizes point-to-point.
   std::size_t findPlaneConstraints(const IMap &map);
 
   std::span<const Vector6d> planeInputs() const { return plane_inputs_; }
@@ -192,7 +202,9 @@ public:
 
   /// The information of the same constraints moved by the same @p delta as
   /// fitAfter(), so it describes the fit fitAfter() reports: the J^T J of the
-  /// point-to-plane residuals, their chi2 and count (PlaneInformation; rows
+  /// constraints' residuals, their chi2 and count (constraints, not matched
+  /// points: three per point with the point-to-point metric). See
+  /// PlaneInformation; rows
   /// [n, (q - @p centre) x n] with q the moved source point, accumulated
   /// sequentially in constraint order, so the result does not depend on the
   /// thread count). @p centre 0 gives the left increment [rho, omega]; the
@@ -226,6 +238,12 @@ public:
   const RegistrationTimings &timings() const { return timings_; }
 
 private:
+  /// Append the constraints of the current correspondences.
+  void appendPlaneConstraints(); ///< needs normal_slots_
+  void appendPointConstraints();
+  /// Constraints a matched scan point gives with the metric.
+  std::size_t constraintsPerMatch() const;
+
   IcpParameters parameters_;
   std::shared_ptr<spdlog::logger> logger_;
   std::shared_ptr<ICorrespondenceFinder> correspondence_finder_;
@@ -249,10 +267,10 @@ private:
 /// (`SequenceStep::matched_points`, `rms_m`) and `LoopCloser` gates on.
 ///
 /// @p cloud is moved by @p pose, a new correspondence search runs against
-/// @p map in @p workspace (distance gate and search of the workspace's
-/// `IcpParameters`), and the RMS of the point-to-plane residuals of the
-/// resulting constraints is taken at that pose, in constraint order. `points`
-/// is @p cloud's size, `matched` the number of constraints; `valid` is true
+/// @p map in @p workspace (distance gate, search and metric of the workspace's
+/// `IcpParameters`), and the RMS of the per-point residuals of the resulting
+/// constraints is taken at that pose, in constraint order. `points` is
+/// @p cloud's size, `matched` the number of matched points; `valid` is true
 /// when there is at least one (as in IcpWorkspace::fitAfter), and then
 /// `rms_m` is the RMS; with none, `rms_m` is 0.
 ///

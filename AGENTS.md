@@ -22,7 +22,7 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - Profiling (`gprof`), ASan/UBSan and out-of-tree build recipes: engineering notes, "Profiling, sanitizers and trying a change". Run `bench_slam` under ASan with `ASAN_OPTIONS=detect_container_overflow=0`. TSan does not run in this container.
 
 ## Tools (in `build/gcc/` unless noted; options in the readme)
-- `test/bench_slam <config> <recording> [repeats]`: deterministic replay through `SlamPipeline`, the regression check. Prints timings and the final pose. Main options: `--threads`, `--strategy`, `--imu-fusion`, `--deskew-translation on|off`, `--trajectory <csv>`, `--tum <file>`, `--save-map <ply>`, `--map <ply> --initial-pose x,y,z,heading`, `--switch`.
+- `test/bench_slam <config> <recording> [repeats]`: deterministic replay through `SlamPipeline`, the regression check. Prints timings and the final pose. Main options: `--threads`, `--strategy`, `--imu-fusion`, `--metric`, `--deskew-translation on|off`, `--trajectory <csv>`, `--tum <file>`, `--save-map <ply>`, `--map <ply> --initial-pose x,y,z,heading`, `--switch`.
 - `test/bench_threads.py`: compares builds and thread counts; exits 1 if a pose changes.
 - `register_scans`: registers whole clouds point-to-plane. It exits 0 on a wrong convergence too, so read the matched % and RMS. No deskew: `.pbscan` inputs must be static.
 - `dense_cloud`: dense cloud from a recording plus a trajectory. Use the same config and deskew mode as the trajectory's run; mixing modes is the largest error.

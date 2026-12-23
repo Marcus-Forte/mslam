@@ -140,6 +140,16 @@ SlamStrategy parseSlamStrategyKey(const std::string &strategy) {
   throw std::runtime_error("Invalid slam strategy: " + strategy);
 }
 
+RegistrationMetric parseRegistrationMetricKey(const std::string &metric) {
+  if (const auto parsed = parseRegistrationMetric(metric)) {
+    return *parsed;
+  }
+
+  throw std::runtime_error(
+      "Invalid slam registration_metric: " + metric +
+      " (expected \"point_to_plane\" or \"point_to_point\")");
+}
+
 SlamMode parseSlamModeKey(const std::string &mode) {
   if (const auto parsed = parseSlamMode(mode)) {
     return *parsed;
@@ -292,6 +302,11 @@ void parseSlam(Section &block, SlamConfiguration &config) {
 
   if (const auto fusion = block.text("imu_fusion")) {
     parameters.imu_fusion = parseImuFusion(*fusion);
+  }
+  if (const auto metric =
+          block.text("registration_metric",
+                     " (\"point_to_plane\" or \"point_to_point\")")) {
+    parameters.registration_metric = parseRegistrationMetricKey(*metric);
   }
   if (const auto strategy = block.text("strategy")) {
     config.strategy = parseSlamStrategyKey(*strategy);

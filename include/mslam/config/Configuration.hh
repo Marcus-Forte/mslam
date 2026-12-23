@@ -19,6 +19,8 @@ struct SlamParameters {
   unsigned int reg_iterations = 5;
   float max_correspondence_distance = 0.1;
   ImuFusion imu_fusion = ImuFusion::PreintegrationFactor; // only with_imu
+  // Residual of the per-scan registration (mapping and localization tracking).
+  RegistrationMetric registration_metric = RegistrationMetric::PointToPlane;
   // Threads for the correspondence search and normal estimation: 1 runs
   // sequentially, 0 uses every hardware thread. Results do not depend on it.
   unsigned int num_threads = 1;

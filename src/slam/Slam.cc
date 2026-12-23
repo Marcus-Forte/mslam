@@ -72,12 +72,12 @@ Slam::Slam(const std::shared_ptr<spdlog::logger> &logger,
           config.parameters.reg_iterations, config.parameters.opt_iterations,
           config.parameters.max_correspondence_distance, logger,
           createLoggingCorrespondenceFinder(logger, executor_), executor_,
-          context_)),
+          context_, config.parameters.registration_metric)),
       imu_registration_(std::make_unique<ImuRegistration>(
           config.parameters.reg_iterations, config.parameters.opt_iterations,
           config.parameters.max_correspondence_distance, logger,
           createLoggingCorrespondenceFinder(logger, executor_), executor_,
-          context_)),
+          context_, config.parameters.registration_metric)),
       map_(map) {
   if (const auto *voxel_map = dynamic_cast<const VoxelHashMap *>(map_.get())) {
     warnIfGateExceedsMapReach(

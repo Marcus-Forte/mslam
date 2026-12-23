@@ -24,6 +24,11 @@ def parse_args() -> argparse.Namespace:
         help="Port for the local viser web UI.",
     )
     parser.add_argument(
+        "--camera",
+        metavar="HOST:PORT",
+        help="Address of the sensor server (not the SLAM server) whose camera image to show.",
+    )
+    parser.add_argument(
         "--point-size",
         type=float,
         default=DEFAULT_POINT_SIZE,
@@ -50,6 +55,7 @@ def main() -> None:
             server_addr=args.server_addr,
             viser_port=args.viser_port,
             point_size=args.point_size,
+            camera_addr=args.camera,
         )
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from exc

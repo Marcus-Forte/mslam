@@ -18,6 +18,9 @@
   `docs/arch.md` "Confidence"). Not started.
 - [ ] Model GNSS as part of the optimization, as a new residual group, and
   decide how it enters the pose graph. Not started.
+- [x] Cameras in the simulator, in recordings and in the Python viewer, with
+  no change to the estimator. See "Cameras: simulator, recordings and viewer"
+  below; done 2026-12-22, msensor's part merged 2026-12-23.
 
 ## Open issues (not fixed)
 
@@ -635,3 +638,115 @@ compare only within the table.
   real recordings above, which have no ground truth).
 - LiDAR–IMU time offset.
 - Online estimation or an offline calibration check of `r`.
+
+## Cameras: simulator, recordings and viewer (plan, 2026-12-22)
+
+Goal: msim renders a camera and serves it with the msensor protocol, a
+`.pbscan` can hold the images next to the scans and the IMU, and the Python
+viewer shows them. **Out of scope: any use of images by the estimator.** The
+poses of every existing recording must stay equal to the last digit.
+
+One step at a time, in this order.
+
+### What is there today [code]
+
+- msensor has the whole live path: `ICamera`, `CameraService.getCameraFrame`
+  (`proto/camera.proto`), an OpenCV and a simulated driver. The service always
+  answers MJPEG (JPEG quality 85 unless configured), whatever the enum allows;
+  its queue is 1 frame by default and 8 at most
+  (`grpc/camera_service.cc`, `kCameraQueueLimits`).
+- `RecordingEntry` (`proto/recording.proto`) holds a scan or an IMU sample, no
+  image. Its readers skip an entry of a kind they do not know
+  (`recording_driver.cc`, the `default:` of the entry switch), so a new kind
+  does not break older binaries.
+- `CameraStreamReply` carries no intrinsics and no mounting pose.
+- mslam has no camera code. `"camera"` in the configs is read by nothing.
+- msim serves LiDAR and IMU and records both (`serve --record x.pbscan`).
+  MuJoCo renders the `fab` scene in 1.5 ms per 640x480 frame (Mac, measured
+  2026-12-22), so a camera fits in real time.
+
+### Step 1: colour the `fab` scene (done 2026-12-22)
+
+- [x] `color`, `colors`, `faces` and `floor_image` in the scene format
+  (`simulator/src/msim/scene.py`). For drawing only: the ray casters and the
+  intensity never read them. A scene without them gives the same MJCF.
+- [x] `scenes/fab.yaml`: images projected from `fab.ply` on the faces the scan
+  saw, its measured colours elsewhere. No people in the images.
+- [x] Tests for the new keys. The `fab_loop` recording and its ground truth are
+  byte-identical with and without the colours [measured].
+
+### Step 2: a camera in msim (done 2026-12-22)
+
+- [x] Camera model: pinhole, mounted on the sensor with a fixed offset and
+  attitude; size, vertical field of view and rate configurable, off by default.
+  Rendered from the pose at the frame's own time, on the same clock as the
+  LiDAR and the IMU. Without it, a run is byte-identical to today.
+- [x] `CameraService` in `streams.py`, with the behaviour of the real one: MJPEG,
+  queue 1 / cap 8, at most 8 clients, UNAVAILABLE when the camera is off.
+- [x] `msim check` also reports the camera's rate, sizes and sequence gaps.
+- [x] Tests: a known scene seen from a known pose lands on the right pixels; the
+  stream end to end; the same run twice gives the same images.
+- Limits to document: no lens distortion, rolling shutter, motion blur or
+  exposure, so it checks geometry, timing and plumbing, not robustness.
+- Measured (Mac, `fab_loop`): 2.3 ms to render and 1.4 ms to encode a 640x480
+  frame; 701 frames at 10.00 Hz, no gaps. Scans, IMU and ground truth are
+  byte-identical with the camera off and on. Box edges land within 0.15 px of
+  the documented intrinsics.
+- Not checked: Linux (`MUJOCO_GL` egl / osmesa).
+
+### Step 3: camera frames in `.pbscan` (done 2026-12-22, msensor PR #1 merged 2026-12-23)
+
+- [x] msensor: `CameraStreamReply camera = 3;` in `RecordingEntry`. It is a wire
+  format change in another repository, so mslam needs msensor `bfba2a3` or
+  later.
+- [x] msim: `serve --record` writes the frames when the camera is on.
+- [x] Check: `bench_slam` on a recording with frames gives the pose of the same
+  run without them, also with a binary built before the change.
+- [x] msensor tools, needed to replay and to record real cameras:
+  `playback_publisher` serves the recorded frames, `BusRecorder` and
+  `remote_recorder` record them, `scan_checker` counts them.
+  On a real sensor it is opt-in (`recording.camera`, `remote_recorder
+  --camera`), because the files grow.
+- Measured: `fab_loop` with frames is 197.0 MB against 182.7 MB (12 MB/min for
+  640x480 at 10 Hz), and minus its 701 frames it is byte-identical to the one
+  without. `bench_slam` built before and after the change gives the same pose
+  to the last digit on both; `living_room_garden` equals its reference. Playback
+  to `remote_recorder --camera`: every received entry byte-identical, 0 lost.
+- Open: on hardware the OpenCV camera stamps with the host's steady clock and
+  the Mid360 with its own [code], so image and scan stamps are probably not
+  comparable [judgment]. To solve before an algorithm uses the images.
+- Open: two servers can listen on the same port without an error, because gRPC
+  sets `SO_REUSEPORT` (seen with msim). `grpc.so_reuseport` 0 would refuse the
+  second one.
+- Not checked: real hardware; the mslam integration tests (its unit tests pass).
+
+### Step 4: camera image in the Python viewer (done 2026-12-22)
+
+- [x] `client/`: read `getCameraFrame` from the sensor server directly
+  (`--camera host:port`), in its own thread, newest frame only, with the
+  reconnection and the state LED of the other streams. No change to
+  `slam.proto` or to `SlamServer`.
+- [x] Show the image in the side panel, with its age and rate; nothing appears
+  without `--camera`.
+- [x] Tests with a fake camera server; a run against msim.
+- Not covered: with `"remote_scanner": "local"` there is no sensor server to
+  read from. That needs a relay in `SlamServer`.
+- Measured: msim, live `mslam` (`mslam_sim.jsonc`) and the viewer together on
+  `fab_loop`: camera 10.0 Hz, age at most 0.1 s, all 1459 scans registered,
+  position error mean 5.5 mm, max 28.3 mm, final 11.5 mm. The viewer uses about
+  7 % of a core with the camera, 1 % without (M3 Pro, no SLAM server).
+- Not checked: a throttled browser, the viewer's Docker image, a real camera.
+
+### Later, not in this plan
+
+- Intrinsics and the camera's mounting pose: where they live (protocol,
+  recording or config). Same question as for the IMU extrinsic ("Capture it in
+  the system"). Needed before any algorithm uses the images, and to draw the
+  image in the 3D view at the sensor's pose.
+- Camera loop closure: the camera proposes a candidate and a relative pose, the
+  LiDAR verification of `LoopCloser` accepts it. First with AprilTags on the
+  columns, then with image features.
+- Moving people and vehicles in msim (time-aware ray caster).
+- `fab` with `config/mslam.jsonc`: the height bounces. Suspect [judgment, not
+  verified]: `min_intensity` 5 drops the floor (about 4 at the grazing angle
+  the Mid360 sees it from 1.2 m) and the scene has no roof.

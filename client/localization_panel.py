@@ -20,7 +20,8 @@ from typing import Any
 
 import numpy as np
 
-from follow import Transform
+from geometry import Transform, matrix_heading, wxyz_to_matrix
+from led import GREEN, GREY, RED
 from localization_control import (
     DEFAULT_HEADING_SIGMA_RAD,
     DEFAULT_POSITION_SIGMA_M,
@@ -33,16 +34,8 @@ from localization_control import (
     send_set_mode,
     send_set_pose,
 )
-from localization_status import GREEN, LocalizationView, alignment_html, mode_html
-from placement import (
-    candidate_transform,
-    click_to_map_point,
-    degrees_to_radians,
-    heading_of,
-    move_scan,
-    wrap_angle,
-    wxyz_to_matrix,
-)
+from localization_status import LocalizationView, alignment_html, mode_html
+from placement import candidate_transform, click_to_map_point, move_scan, wrap_angle
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +47,7 @@ OUTCOME_TIMEOUT_SEC = 45.0
 
 def outcome_html(text: str, ok: bool | None) -> str:
     """One status line: green for success, red for a failure, grey while pending (`ok` None)."""
-    color = {True: GREEN, False: "#e03131", None: "#868e96"}[ok]
+    color = {True: GREEN, False: RED, None: GREY}[ok]
     return f'<div style="font-size:0.85em;color:{color};padding:0 0.5em">{html.escape(text)}</div>'
 
 
@@ -140,9 +133,9 @@ class LocalizationPanel:
             hint = PoseHint(
                 x=float(self._x.value),
                 y=float(self._y.value),
-                heading_rad=degrees_to_radians(float(self._heading.value)),
+                heading_rad=math.radians(float(self._heading.value)),
                 position_sigma_m=float(self._position_sigma.value),
-                heading_sigma_rad=degrees_to_radians(float(self._heading_sigma.value)),
+                heading_sigma_rad=math.radians(float(self._heading_sigma.value)),
             )
             self._start_request("SetPose", self._run_set_pose, hint)
 
@@ -195,34 +188,47 @@ class LocalizationPanel:
             row.content = outcome_html(text, ok)
 
     def _run_set_mode(self, token: int, label: str, mode: str) -> None:
-        row = self._mode_outcome
-        self._show_outcome(row, token, f"{label}: sending", None)
-        sent = send_set_mode(self._stub, mode)
-        if isinstance(sent, Outcome):
-            self._show_outcome(row, token, sent.reason, False)
-            return
-        self._show_outcome(row, token, f"{label}: request {sent} pending", None)
-        outcome = await_outcome(self._stub, RequestKind.SET_MODE, sent, timeout=OUTCOME_TIMEOUT_SEC)
-        self._show_outcome(row, token, f"{label}: {outcome.text()}", outcome.result.success)
+        self._follow_request(
+            token, label, self._mode_outcome, RequestKind.SET_MODE, lambda: send_set_mode(self._stub, mode)
+        )
 
     def _run_set_pose(self, token: int, label: str, hint: PoseHint) -> None:
-        row = self._pose_outcome
+        outcome = self._follow_request(
+            token,
+            label,
+            self._pose_outcome,
+            RequestKind.SET_POSE,
+            lambda: send_set_pose(self._stub, hint),
+            show_progress=True,
+        )
+        if outcome is not None and outcome.result is Result.ACCEPTED and self._is_current(token):
+            self._place_checkbox.value = False
+
+    def _follow_request(
+        self,
+        token: int,
+        label: str,
+        row: Any,
+        kind: RequestKind,
+        send: Callable[[], int | Outcome],
+        show_progress: bool = False,
+    ) -> Outcome | None:
+        """Send a request and show in `row` how it goes; its outcome, or None when it could not be sent."""
         self._show_outcome(row, token, f"{label}: sending", None)
-        sent = send_set_pose(self._stub, hint)
+        sent = send()
         if isinstance(sent, Outcome):
             self._show_outcome(row, token, sent.reason, False)
-            return
+            return None
         self._show_outcome(row, token, f"{label}: request {sent} pending", None)
 
         def progress(p: Progress) -> None:
             self._show_outcome(row, token, f"{label}: request {sent} pending, {p.text()}", None)
 
         outcome = await_outcome(
-            self._stub, RequestKind.SET_POSE, sent, timeout=OUTCOME_TIMEOUT_SEC, on_progress=progress
+            self._stub, kind, sent, timeout=OUTCOME_TIMEOUT_SEC, on_progress=progress if show_progress else None
         )
         self._show_outcome(row, token, f"{label}: {outcome.text()}", outcome.result.success)
-        if outcome.result is Result.ACCEPTED and self._is_current(token):
-            self._place_checkbox.value = False
+        return outcome
 
     # --- the placement preview ------------------------------------------------------------------------------------
 
@@ -240,7 +246,7 @@ class LocalizationPanel:
         if placing:
             # Start from the pose being shown, so the preview first coincides with the scan on screen.
             wxyz, position = self._get_prior()
-            heading = heading_of(wxyz_to_matrix(wxyz))
+            heading = matrix_heading(wxyz_to_matrix(wxyz))
             self._x.value = round(float(position[0]), 3)
             self._y.value = round(float(position[1]), 3)
             self._heading.value = round(math.degrees(heading if heading is not None else 0.0), 1)
@@ -275,7 +281,7 @@ class LocalizationPanel:
                 prior,
                 float(self._x.value),
                 float(self._y.value),
-                wrap_angle(degrees_to_radians(float(self._heading.value))),
+                wrap_angle(math.radians(float(self._heading.value))),
             )
             self._candidate_frame.wxyz = candidate[0]
             self._candidate_frame.position = candidate[1]

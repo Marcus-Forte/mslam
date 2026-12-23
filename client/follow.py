@@ -1,6 +1,6 @@
 """Follow the SLAM pose the way rviz does: by moving the scene, never the browser's camera.
 
-Every visual (map, scan, correspondences, pose axes) lives under one root frame, `/world`. Following sets that
+Every visual (map, scan, pose axes) lives under one root frame, `/world`. Following sets that
 root to `A * F(t)^-1`, where `F(t)` is the followed part of the pose and `A` is fixed when following starts, so
 the followed frame stays where it is on screen and the rest of the world moves around it. The camera is left
 alone, so orbiting, panning and zooming work while following and are never overwritten.
@@ -17,18 +17,14 @@ Why not move the camera: viser animates a camera position set from the server ov
 at once, so the view wobbles, and the camera state the browser reports back lags behind what the server set, so
 an offset read from it drags the view behind the sensor.
 
-Pure numpy, no viser: transforms are `(wxyz, position)` pairs, rotation `R(wxyz)`, `p_parent = R p + t`.
+Pure numpy, no viser: transforms are `geometry.Transform`s.
 """
 
-import math
 from enum import Enum
 
 import numpy as np
 
-Transform = tuple[np.ndarray, np.ndarray]
-"""(wxyz unit quaternion, position), float64."""
-
-IDENTITY: Transform = (np.array([1.0, 0.0, 0.0, 0.0]), np.zeros(3))
+from geometry import IDENTITY, Transform, apply, compose, inverse, quaternion_heading, yaw_quaternion
 
 
 class FollowMode(str, Enum):
@@ -39,56 +35,6 @@ class FollowMode(str, Enum):
 
 
 FOLLOW_MODES = tuple(m.value for m in FollowMode)
-
-
-def _qmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    aw, ax, ay, az = a
-    bw, bx, by, bz = b
-    return np.array(
-        [
-            aw * bw - ax * bx - ay * by - az * bz,
-            aw * bx + ax * bw + ay * bz - az * by,
-            aw * by - ax * bz + ay * bw + az * bx,
-            aw * bz + ax * by - ay * bx + az * bw,
-        ]
-    )
-
-
-def _qrot(q: np.ndarray, v: np.ndarray) -> np.ndarray:
-    u = q[1:]
-    t = 2.0 * np.cross(u, v)
-    return v + q[0] * t + np.cross(u, t)
-
-
-def _qconj(q: np.ndarray) -> np.ndarray:
-    return np.array([q[0], -q[1], -q[2], -q[3]])
-
-
-def compose(a: Transform, b: Transform) -> Transform:
-    """a * b."""
-    q = _qmul(a[0], b[0])
-    return q / np.linalg.norm(q), a[1] + _qrot(a[0], b[1])
-
-
-def inverse(a: Transform) -> Transform:
-    qi = _qconj(a[0] / np.linalg.norm(a[0]))
-    return qi, -_qrot(qi, a[1])
-
-
-def apply(a: Transform, p: np.ndarray) -> np.ndarray:
-    return a[1] + _qrot(a[0], np.asarray(p, float))
-
-
-def heading(wxyz: np.ndarray) -> float | None:
-    """Yaw of the body x axis about the world z, or None when x is (nearly) vertical."""
-    x = _qrot(np.asarray(wxyz, float), np.array([1.0, 0.0, 0.0]))
-    if math.hypot(x[0], x[1]) < 1e-3:
-        return None
-    return math.atan2(x[1], x[0])
-
-
-def yaw_quaternion(yaw: float) -> np.ndarray:
-    return np.array([math.cos(0.5 * yaw), 0.0, 0.0, math.sin(0.5 * yaw)])
 
 
 class FollowView:
@@ -105,7 +51,7 @@ class FollowView:
         if self.mode is FollowMode.POSITION:
             return IDENTITY[0], p
         if self.mode is FollowMode.POSITION_YAW:
-            h = heading(q)
+            h = quaternion_heading(q)
             if h is not None:
                 self._heading = h
             return yaw_quaternion(self._heading), p

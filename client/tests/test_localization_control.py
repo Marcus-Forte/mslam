@@ -13,8 +13,7 @@ from localization_control import (  # noqa: E402
     RequestKind,
     Result,
     evaluate,
-    run_set_mode,
-    run_set_pose,
+    await_outcome,
     send_set_mode,
     send_set_pose,
 )
@@ -86,15 +85,24 @@ class Clock:
         self.now += seconds
 
 
-def run_pose(stub: FakeStub, timeout: float = 10.0, **kwargs):
+def follow(stub: FakeStub, kind: RequestKind, sent: int | Outcome, timeout: float, **kwargs):
+    """What the tools do with what `send_*` returned; `(request id, outcome)`, id 0 when the call itself failed."""
+    if isinstance(sent, Outcome):
+        return 0, sent
     clock = Clock()
+    outcome = await_outcome(
+        stub, kind, sent, timeout=timeout, poll_interval=0.5, sleep=clock.sleep, clock=clock, **kwargs
+    )
+    return sent, outcome
+
+
+def run_pose(stub: FakeStub, timeout: float = 10.0, **kwargs):
     hint = PoseHint(x=1.0, y=2.0, heading_rad=0.5)
-    return run_set_pose(stub, hint, timeout=timeout, poll_interval=0.5, sleep=clock.sleep, clock=clock, **kwargs)
+    return follow(stub, RequestKind.SET_POSE, send_set_pose(stub, hint), timeout, **kwargs)
 
 
 def run_mode(stub: FakeStub, mode: str = "localization", timeout: float = 10.0):
-    clock = Clock()
-    return run_set_mode(stub, mode, timeout=timeout, poll_interval=0.5, sleep=clock.sleep, clock=clock)
+    return follow(stub, RequestKind.SET_MODE, send_set_mode(stub, mode), timeout)
 
 
 class SendTest(unittest.TestCase):
@@ -170,16 +178,7 @@ class SetPoseOutcomeTest(unittest.TestCase):
             ]
         )
         progress: list[Progress] = []
-        clock = Clock()
-        request_id, outcome = run_set_pose(
-            stub,
-            PoseHint(0.0, 0.0, 0.0),
-            timeout=10.0,
-            poll_interval=0.5,
-            sleep=clock.sleep,
-            clock=clock,
-            on_progress=progress.append,
-        )
+        request_id, outcome = run_pose(stub, on_progress=progress.append)
         self.assertEqual(request_id, 7)
         self.assertIs(outcome.result, Result.ACCEPTED)
         self.assertEqual(outcome.exit_code(), 0)

@@ -9,67 +9,30 @@ accelerometer on the server, so the candidate keeps the prior's tilt; z is the p
 so the server keeps the current one). Heading is the direction of the sensor's x axis in the map's horizontal plane,
 `atan2(R[1, 0], R[0, 0])`, the config's definition.
 
-Pure numpy, no viser. Transforms are `(wxyz, position)` pairs as in `follow.py`.
+Pure numpy, no viser. Transforms are `geometry.Transform`s.
 """
 
 import math
 
 import numpy as np
 
-from follow import Transform, apply, inverse
+from geometry import (
+    Transform,
+    apply,
+    inverse,
+    matrix_heading,
+    matrix_to_wxyz,
+    rotation_about_z,
+    wxyz_to_matrix,
+)
 
 TWO_PI = 2.0 * math.pi
-
-
-def wxyz_to_matrix(wxyz: np.ndarray) -> np.ndarray:
-    """The rotation matrix of a (not necessarily unit) quaternion, w first."""
-    w, x, y, z = np.asarray(wxyz, dtype=float) / np.linalg.norm(wxyz)
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ]
-    )
-
-
-def matrix_to_wxyz(rotation: np.ndarray) -> np.ndarray:
-    """A unit quaternion (w >= 0) of a rotation matrix."""
-    m = np.asarray(rotation, dtype=float)
-    trace = m[0, 0] + m[1, 1] + m[2, 2]
-    if trace > 0.0:
-        s = 2.0 * math.sqrt(trace + 1.0)
-        q = np.array([0.25 * s, (m[2, 1] - m[1, 2]) / s, (m[0, 2] - m[2, 0]) / s, (m[1, 0] - m[0, 1]) / s])
-    elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
-        s = 2.0 * math.sqrt(1.0 + m[0, 0] - m[1, 1] - m[2, 2])
-        q = np.array([(m[2, 1] - m[1, 2]) / s, 0.25 * s, (m[0, 1] + m[1, 0]) / s, (m[0, 2] + m[2, 0]) / s])
-    elif m[1, 1] > m[2, 2]:
-        s = 2.0 * math.sqrt(1.0 + m[1, 1] - m[0, 0] - m[2, 2])
-        q = np.array([(m[0, 2] - m[2, 0]) / s, (m[0, 1] + m[1, 0]) / s, 0.25 * s, (m[1, 2] + m[2, 1]) / s])
-    else:
-        s = 2.0 * math.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1])
-        q = np.array([(m[1, 0] - m[0, 1]) / s, (m[0, 2] + m[2, 0]) / s, (m[1, 2] + m[2, 1]) / s, 0.25 * s])
-    q /= np.linalg.norm(q)
-    return q if q[0] >= 0.0 else -q
-
-
-def heading_of(rotation: np.ndarray) -> float | None:
-    """The heading of a rotation matrix (the horizontal direction of its x axis), or None when x is (nearly)
-    vertical."""
-    if math.hypot(rotation[0, 0], rotation[1, 0]) < 1e-3:
-        return None
-    return math.atan2(rotation[1, 0], rotation[0, 0])
-
-
-def rotation_about_z(angle: float) -> np.ndarray:
-    c, s = math.cos(angle), math.sin(angle)
-    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
 
 
 def candidate_rotation(prior_rotation: np.ndarray, heading: float) -> np.ndarray:
     """The prior's tilt with the heading changed to `heading`: `Rz(heading - heading(prior)) * prior`, whose
     heading is exactly `heading`. A prior whose x axis is vertical has no heading: the candidate is level."""
-    current = heading_of(prior_rotation)
+    current = matrix_heading(prior_rotation)
     if current is None:
         return rotation_about_z(heading)
     return rotation_about_z(heading - current) @ prior_rotation
@@ -96,11 +59,6 @@ def wrap_angle(angle: float) -> float:
     if wrapped <= 0.0:
         wrapped += TWO_PI
     return wrapped - math.pi
-
-
-def degrees_to_radians(degrees: float) -> float:
-    """What goes on the wire: heading and sigma in radians, from the degrees of the command line and the GUI."""
-    return math.radians(degrees)
 
 
 def ray_plane_point(origin: np.ndarray, direction: np.ndarray, z: float) -> np.ndarray | None:

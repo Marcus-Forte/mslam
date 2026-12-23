@@ -16,28 +16,20 @@ States:
 
 import html
 import logging
-from dataclasses import dataclass
-import sys
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
 from typing import Any
 
 import grpc
 
 from camera_status import CameraFeedInfo, camera_info_from_status
-from confidence_status import ConfidenceView
-from confidence_status import view_from_status as confidence_view_from_status
-from connection import led_row_html
+from led import AMBER, BLUE, GREEN, GREY, RED, led_row_html
 from localization_status import LocalizationView, view_from_status
-
-PROTO_GEN_DIR = Path(__file__).resolve().parent / "proto_gen"
-if str(PROTO_GEN_DIR) not in sys.path:
-    sys.path.insert(0, str(PROTO_GEN_DIR))
-
-from proto_gen import slam_pb2  # noqa: E402
-
+from proto_gen import slam_pb2
+from trust_status import TrustView
+from trust_status import view_from_status as trust_view_from_status
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +37,11 @@ POLL_INTERVAL_SEC = 1.0
 RPC_TIMEOUT_SEC = 2.0
 """A status call that takes longer than this counts as the SLAM server being unreachable."""
 
-GREY = "#868e96"
-
 
 class SensorState(Enum):
-    STREAMING = ("streaming", "#2fb344")
-    IDLE = ("connected, no data", "#f59f00")
-    DISCONNECTED = ("disconnected", "#e03131")
+    STREAMING = ("streaming", GREEN)
+    IDLE = ("connected, no data", AMBER)
+    DISCONNECTED = ("disconnected", RED)
     NOT_APPLICABLE = ("on-board sensor", GREY)
     UNKNOWN = ("unknown", GREY)
     SERVER_UNREACHABLE = ("unknown (SLAM server unreachable)", GREY)
@@ -100,12 +90,36 @@ def graph_led_html(info: GraphInfo) -> str:
     if not info.pose_graph:
         return ""
     closures = f"{info.loop_closures} loop closure{'s' if info.loop_closures != 1 else ''}"
-    return led_row_html("#228be6", f"Pose graph: {info.keyframes} keyframes, {closures}")
+    return led_row_html(BLUE, f"Pose graph: {info.keyframes} keyframes, {closures}")
 
 
 def sensor_led_html(state: SensorState, address: str) -> str:
     prefix = f"Sensor <code>{html.escape(address)}</code>" if address else "Sensor"
     return led_row_html(state.color, f"{prefix}: {state.label}")
+
+
+class _Watched[T]:
+    """One part of the status: the latest value polled, and the one last reported to `on_change`."""
+
+    def __init__(self, initial: T, on_change: Callable[[T], None] | None) -> None:
+        self.latest = initial
+        self.reported = initial
+        self._on_change = on_change
+
+    @property
+    def changed(self) -> bool:
+        return self.latest != self.reported
+
+    def announce(self) -> None:
+        """Report the value held, changed or not (once, at start)."""
+        if self._on_change is not None:
+            self._on_change(self.reported)
+
+    def publish(self) -> None:
+        """Report the latest value if it differs from the last one reported."""
+        if self.changed:
+            self.reported = self.latest
+            self.announce()
 
 
 class SensorStatusMonitor:
@@ -120,89 +134,59 @@ class SensorStatusMonitor:
         rpc_timeout: float = RPC_TIMEOUT_SEC,
         on_graph: Callable[[GraphInfo], None] | None = None,
         on_localization: Callable[[LocalizationView], None] | None = None,
-        on_confidence: Callable[[ConfidenceView], None] | None = None,
         on_camera: Callable[[CameraFeedInfo], None] | None = None,
+        on_trust: Callable[[TrustView], None] | None = None,
     ) -> None:
         """`on_graph(info)` (optional) is called from the polling thread when the pose-graph part of the status
         changes, and once at start with the default (odometry) info. `on_localization(view)` (optional) likewise
         for the localization part: the default (absent) view at start, and again whenever it changes, also back to
-        the default when the SLAM server cannot be reached. `on_confidence(view)` (optional) likewise for the
-        confidence part (`confidence_status.py`), which changes with every registered scan, so about once per
-        poll while the server runs. `on_camera(info)` (optional) likewise for the camera feed (`camera_status.py`): the
-        default (absent) info at start, on changes, and again when the SLAM server cannot be reached."""
+        the default when the SLAM server cannot be reached. `on_camera(info)` (optional) likewise for the camera feed
+        (`camera_status.py`): the default (absent) info at start, on changes, and again when the SLAM server cannot be
+        reached. `on_trust(view)` (optional) likewise for the trust part (`trust_status.py`), which changes with every
+        registered scan, so about once per poll while the server runs."""
         self._stub = stub
-        self._on_change = on_change
-        self._on_graph = on_graph
-        self._graph = GraphInfo()
-        self._latest_graph: GraphInfo | None = None
-        self._on_localization = on_localization
-        self._localization = LocalizationView()
-        self._latest_localization = LocalizationView()
-        self._on_confidence = on_confidence
-        self._confidence = ConfidenceView()
-        self._latest_confidence = ConfidenceView()
-        self._on_camera = on_camera
-        self._camera = CameraFeedInfo()
-        self._latest_camera = CameraFeedInfo()
         self._poll_interval = poll_interval
         self._rpc_timeout = rpc_timeout
-        self._state = SensorState.UNKNOWN
-        self._address = ""
+        self._sensor = _Watched((SensorState.UNKNOWN, ""), lambda link: on_change(*link))
+        self._graph = _Watched(GraphInfo(), on_graph)
+        self._localization = _Watched(LocalizationView(), on_localization)
+        self._camera = _Watched(CameraFeedInfo(), on_camera)
+        self._trust = _Watched(TrustView(), on_trust)
+        self._parts = (self._sensor, self._graph, self._localization, self._camera, self._trust)
         self._thread: threading.Thread | None = None
 
-    @property
-    def state(self) -> SensorState:
-        return self._state
-
     def poll_once(self) -> tuple[SensorState, str]:
+        """Ask for the status once; returns the sensor link and keeps the other parts for the next report."""
         try:
             status = self._stub.GetStatus(slam_pb2.Empty(), timeout=self._rpc_timeout)
         except grpc.RpcError as exc:
-            self._latest_localization = LocalizationView()
-            self._latest_confidence = ConfidenceView()
-            self._latest_camera = CameraFeedInfo()
+            # The pose-graph row keeps its last counts; the other parts no longer hold.
+            self._localization.latest = LocalizationView()
+            self._camera.latest = CameraFeedInfo()
+            self._trust.latest = TrustView()
             if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
                 return SensorState.SERVER_TOO_OLD, ""
             return SensorState.SERVER_UNREACHABLE, ""
-        self._latest_graph = graph_info_from_status(status)
-        self._latest_localization = view_from_status(status)
-        self._latest_confidence = confidence_view_from_status(status)
-        self._latest_camera = camera_info_from_status(status)
+        self._graph.latest = graph_info_from_status(status)
+        self._localization.latest = view_from_status(status)
+        self._camera.latest = camera_info_from_status(status)
+        self._trust.latest = trust_view_from_status(status)
         return state_from_status(status), status.sensor_address
 
     def start(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:
         """Start polling; `wait(seconds)` sleeps and returns True when the viewer shuts down."""
-        self._on_change(self._state, self._address)
-        if self._on_graph is not None:
-            self._on_graph(self._graph)
-        if self._on_localization is not None:
-            self._on_localization(self._localization)
-        if self._on_confidence is not None:
-            self._on_confidence(self._confidence)
-        if self._on_camera is not None:
-            self._on_camera(self._camera)
+        for part in self._parts:
+            part.announce()
         self._thread = threading.Thread(target=self._loop, args=(should_stop, wait), daemon=True)
         self._thread.start()
 
     def _loop(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:
         while not should_stop():
-            state, address = self.poll_once()
-            if (state, address) != (self._state, self._address):
-                self._log(state, address)
-                self._state, self._address = state, address
-                self._on_change(state, address)
-            if self._on_graph is not None and self._latest_graph not in (None, self._graph):
-                self._graph = self._latest_graph
-                self._on_graph(self._graph)
-            if self._on_localization is not None and self._latest_localization != self._localization:
-                self._localization = self._latest_localization
-                self._on_localization(self._localization)
-            if self._on_confidence is not None and self._latest_confidence != self._confidence:
-                self._confidence = self._latest_confidence
-                self._on_confidence(self._confidence)
-            if self._on_camera is not None and self._latest_camera != self._camera:
-                self._camera = self._latest_camera
-                self._on_camera(self._camera)
+            self._sensor.latest = self.poll_once()
+            if self._sensor.changed:
+                self._log(*self._sensor.latest)
+            for part in self._parts:
+                part.publish()
             if wait(self._poll_interval):
                 return
 

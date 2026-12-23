@@ -69,19 +69,13 @@ class PbscanWriter:
         self._f.write(data)
 
     def on_imu(self, s: ImuSample) -> None:
-        e = recording_pb2.RecordingEntry()
-        e.imu.CopyFrom(imu_to_proto(s))
-        self._write(e)
+        self._write(recording_pb2.RecordingEntry(imu=imu_to_proto(s)))
 
     def on_scan(self, scan: ScanData, gt: GroundTruth) -> None:
-        e = recording_pb2.RecordingEntry()
-        e.scan.CopyFrom(scan_to_proto(scan))
-        self._write(e)
+        self._write(recording_pb2.RecordingEntry(scan=scan_to_proto(scan)))
 
     def on_camera(self, frame: CameraFrame) -> None:
-        e = recording_pb2.RecordingEntry()
-        e.camera.CopyFrom(camera_to_proto(encoded(frame)))   # the message a client gets
-        self._write(e)
+        self._write(recording_pb2.RecordingEntry(camera=camera_to_proto(encoded(frame))))   # what a client gets
 
     def close(self) -> None:
         self._f.close()

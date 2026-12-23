@@ -10,15 +10,9 @@ import html
 from dataclasses import dataclass
 from typing import Any
 
-from connection import led_row_html
+from led import AMBER, BLUE, GREEN, ORANGE, RED, led_row_html
 from localization_control import alignment_reason_name
 from proto_gen import slam_pb2
-
-BLUE = "#228be6"
-GREEN = "#2fb344"
-AMBER = "#f59f00"
-RED = "#e03131"
-ORANGE = "#f76707"
 
 _STATE_LABEL = {
     slam_pb2.LOCALIZATION_STATE_INITIALIZING: ("Initializing", AMBER, False),

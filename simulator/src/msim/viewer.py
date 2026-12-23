@@ -19,6 +19,7 @@ import time
 import numpy as np
 
 from .engine import GroundTruth, SimEngine
+from .geometry import quat_from_rot
 from .motion import Command, GameController
 from .scene import Scene
 from .sensors import ScanData
@@ -124,7 +125,6 @@ def run_viewer(scene: Scene, engine: SimEngine, keyboard: KeyboardControl | None
             handle.opt.flags[:] = default_flags   # undo the viewer's own letter hotkeys (see top of file)
             k = engine.latest
             if k is not None:
-                from .geometry import quat_from_rot
                 data.mocap_pos[mocap] = k.p
                 data.mocap_quat[mocap] = quat_from_rot(k.R)
             if keyboard:

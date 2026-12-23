@@ -115,7 +115,6 @@ class SimEngine:
         if self.stop_event.is_set():
             return
         self._append(self.motion.initial())
-        n_imu = 0
         scan_idx = 0
         cam = self.camera.cfg if self.camera else None
         cam_idx = 0
@@ -125,10 +124,10 @@ class SimEngine:
         k = 0
         warned = False
         while not self.stop_event.is_set():
-            # produce everything that is due at the current history end
+            # produce everything that is due at the current history end, oldest first
             now_ns = self.history.latest_ns
             while True:
-                t_imu = cfg.start_ns + cfg.imu_phase_ns + n_imu * cfg.imu_period_ns
+                t_imu = cfg.start_ns + cfg.imu_phase_ns + self._imu_seq * cfg.imu_period_ns
                 t_scan0 = cfg.start_ns + cfg.scan_phase_ns + scan_idx * cfg.scan_period_ns
                 t_scan_end = t_scan0 + span_ns
                 t_cam = cfg.start_ns + cam.phase_ns + cam_idx * cam.period_ns if cam else 0
@@ -138,27 +137,12 @@ class SimEngine:
                 if not (due_imu or due_scan or due_cam):
                     break
                 if due_cam and (not due_imu or t_cam < t_imu) and (not due_scan or t_cam < t_scan_end):
-                    if self.camera_wanted():
-                        frame = CameraFrame(t_cam, self._cam_seq, self.camera.render(self.history, t_cam))
-                        self._cam_seq += 1
-                        for s in self.camera_sinks:
-                            s(frame)
+                    self._emit_camera(t_cam)
                     cam_idx += 1
                 elif due_imu and (not due_scan or t_imu <= t_scan_end):
-                    sample = self.imu.sample(self.history, t_imu, self._imu_seq)
-                    self._imu_seq += 1
-                    n_imu += 1
-                    for s in self.imu_sinks:
-                        s(sample)
+                    self._emit_imu(t_imu)
                 else:
-                    if self.scan_wanted():
-                        scan = self.lidar.scan(self.history, t_scan0, scan_idx)
-                        scan.seq = self._scan_seq
-                        self._scan_seq += 1
-                        g = self.history.sample(scan.t_end_ns)
-                        gt = GroundTruth(scan.t_end_ns, scan.seq, g.p[0], g.q[0], g.R[0])
-                        for s in self.scan_sinks:
-                            s(scan, gt)
+                    self._emit_scan(t_scan0, scan_idx)
                     scan_idx += 1
                 if self.stop_event.is_set():
                     return
@@ -167,14 +151,41 @@ class SimEngine:
             # advance one tick
             k += 1
             if cfg.speed > 0.0:
-                target = wall0 + k * TICK_NS * 1e-9 / cfg.speed
-                delay = target - time.perf_counter()
+                delay = wall0 + k * TICK_NS * 1e-9 / cfg.speed - time.perf_counter()
                 if delay > 0.0:
                     self.stop_event.wait(delay)
                 elif delay < -0.5 and not warned:
                     warned = True
                     log.warning("simulation is %.2f s behind real time (ray casting too slow?)", -delay)
             self._append(self.motion.step(k * TICK_NS * 1e-9, TICK_NS * 1e-9))
+
+    def _emit_imu(self, t_ns: int) -> None:
+        """Every IMU sample is made and numbered, consumer or not."""
+        sample = self.imu.sample(self.history, t_ns, self._imu_seq)
+        self._imu_seq += 1
+        for sink in self.imu_sinks:
+            sink(sample)
+
+    def _emit_scan(self, t0_ns: int, index: int) -> None:
+        """Cast scan `index` of the timeline if wanted; only then does it get a sequence number."""
+        if not self.scan_wanted():
+            return
+        scan = self.lidar.scan(self.history, t0_ns, index)
+        scan.seq = self._scan_seq
+        self._scan_seq += 1
+        g = self.history.sample(scan.t_end_ns)
+        gt = GroundTruth(scan.t_end_ns, scan.seq, g.p[0], g.q[0], g.R[0])
+        for sink in self.scan_sinks:
+            sink(scan, gt)
+
+    def _emit_camera(self, t_ns: int) -> None:
+        """Render the frame of `t_ns` if wanted; only then does it get a sequence number."""
+        if not self.camera_wanted():
+            return
+        frame = CameraFrame(t_ns, self._cam_seq, self.camera.render(self.history, t_ns))
+        self._cam_seq += 1
+        for sink in self.camera_sinks:
+            sink(frame)
 
     def start_thread(self) -> threading.Thread:
         t = threading.Thread(target=self.run, name="msim-engine", daemon=True)

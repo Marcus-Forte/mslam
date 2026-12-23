@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mslam/common/Points.hh"
+#include "mslam/slam/SE3.hh"
 
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
@@ -10,9 +11,6 @@
 #include <vector>
 
 namespace mslam {
-
-using Vector6d = Eigen::Matrix<double, 6, 1>;
-using Matrix6d = Eigen::Matrix<double, 6, 6>;
 
 /// Inverse of a rigid transform by transposing its rotation (more exact than
 /// the general 4x4 inverse an Affine3d would use).
@@ -51,6 +49,12 @@ struct Keyframe {
   /// cloud, so a voxel appears once in the published map.
   std::shared_ptr<const PointCloud> mini_map;
 };
+
+/// The correction of the odom frame into the map frame as @p keyframe has it:
+/// `pose * pose_odom^-1`.
+inline Eigen::Affine3d mapOdomCorrection(const Keyframe &keyframe) {
+  return Eigen::Affine3d(keyframe.pose * inverseRigid(keyframe.pose_odom));
+}
 
 enum class EdgeKind { Odometry, Loop };
 

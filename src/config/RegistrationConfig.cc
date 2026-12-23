@@ -2,13 +2,12 @@
 
 #include "jsoncpp/json/reader.h"
 #include "jsoncpp/json/writer.h"
-#include "mslam/config/IConfig.hh"
-#include "mslam/config/Validation.hh"
+#include "mslam/config/JsonSection.hh"
+#include "mslam/config/Options.hh"
 
 #include <cmath>
 #include <cstdio>
 #include <fstream>
-#include <initializer_list>
 #include <ostream>
 #include <stdexcept>
 #include <string_view>
@@ -45,125 +44,113 @@ Json::Value parseObjectFile(const std::filesystem::path &path,
   return root;
 }
 
-std::string qualified(std::string_view section, std::string_view key) {
-  return section.empty() ? std::string(key)
-                         : std::string(section) + "." + std::string(key);
+constexpr std::string_view k_what = "registration config";
+
+[[noreturn]] void failKey(const JsonSection &section, std::string_view key,
+                          const std::string &rule) {
+  fail("registration config: '" + section.path(key) + "' " + rule);
 }
 
-void rejectUnknownKeys(const Json::Value &object, std::string_view section,
-                       std::initializer_list<std::string_view> known) {
-  mslam::rejectUnknownKeys(object, section, known, "registration config");
-}
-
-const Json::Value *optionalMember(const Json::Value &object,
-                                  std::string_view key) {
-  const std::string name(key);
-  return object.isMember(name) ? &object[name] : nullptr;
-}
+// The reads below leave `value` untouched for an absent key; an explicit null
+// is a value of the wrong type.
 
 // A finite number > 0 that is still finite and > 0 as a float.
-float readPositiveFloat(const Json::Value &object, std::string_view section,
-                        std::string_view key, float fallback) {
-  const Json::Value *value = optionalMember(object, key);
-  if (value == nullptr) {
-    return fallback;
+void readPositiveFloat(JsonSection &section, const char *key, float &value) {
+  if (!section.has(key)) {
+    return;
   }
-  if (!value->isNumeric()) {
-    fail("registration config: '" + qualified(section, key) +
-         "' must be a number");
+  const Json::Value &node = section.at(key);
+  if (!node.isNumeric()) {
+    failKey(section, key, "must be a number");
   }
-  const double number = value->asDouble();
+  const double number = node.asDouble();
   const auto as_float = static_cast<float>(number);
   if (!std::isfinite(number) || !std::isfinite(as_float) || as_float <= 0.0F) {
-    fail("registration config: '" + qualified(section, key) +
-         "' must be finite and > 0");
+    failKey(section, key, "must be finite and > 0");
   }
-  return as_float;
+  value = as_float;
 }
 
-// An integer in [min, max].
-std::int64_t readInteger(const Json::Value &object, std::string_view section,
-                         std::string_view key, std::int64_t fallback,
-                         std::int64_t min, std::int64_t max) {
-  const Json::Value *value = optionalMember(object, key);
-  if (value == nullptr) {
-    return fallback;
+// An integer in [min, max] (2.0 counts as one).
+template <typename T>
+void readInteger(JsonSection &section, const char *key, T &value,
+                 std::int64_t min, std::int64_t max) {
+  if (!section.has(key)) {
+    return;
   }
-  if (!value->isIntegral()) {
-    fail("registration config: '" + qualified(section, key) +
-         "' must be an integer");
+  const Json::Value &node = section.at(key);
+  if (!node.isIntegral()) {
+    failKey(section, key, "must be an integer");
   }
-  const double number = value->asDouble();
+  const double number = node.asDouble();
   if (number < static_cast<double>(min) || number > static_cast<double>(max)) {
-    fail("registration config: '" + qualified(section, key) + "' must be in [" +
-         std::to_string(min) + ", " + std::to_string(max) + "]");
+    failKey(section, key,
+            "must be in [" + std::to_string(min) + ", " + std::to_string(max) +
+                "]");
   }
-  return value->asInt64();
+  value = static_cast<T>(node.asInt64());
 }
 
-// An integer in [1, max].
-std::int64_t readCount(const Json::Value &object, std::string_view section,
-                       std::string_view key, std::int64_t fallback,
-                       std::int64_t max) {
-  return readInteger(object, section, key, fallback, 1, max);
+// The object @p key of @p root, if it is there.
+std::optional<JsonSection> optionalSection(JsonSection &root, const char *key) {
+  if (!root.has(key)) {
+    return std::nullopt;
+  }
+  Json::Value &node = root.at(key);
+  if (!node.isObject()) {
+    failKey(root, key, "must be an object");
+  }
+  return JsonSection(node, key);
 }
 
-const Json::Value *optionalSection(const Json::Value &root,
-                                   std::string_view key) {
-  const Json::Value *section = optionalMember(root, key);
-  if (section != nullptr && !section->isObject()) {
-    fail("registration config: '" + std::string(key) + "' must be an object");
-  }
-  return section;
+void parseMapSection(JsonSection map, RegistrationConfig &config) {
+  map.rejectUnknownKeys({"resolution", "max_points_per_voxel"}, k_what);
+  readPositiveFloat(map, "resolution", config.map_resolution);
+  readInteger(map, "max_points_per_voxel", config.max_points_per_voxel, 1,
+              1'000'000);
+}
+
+void parseRegistrationSection(JsonSection registration,
+                              RegistrationConfig &config) {
+  registration.rejectUnknownKeys({"reg_iterations", "optimizer_iterations",
+                                  "max_correspondence_distance", "num_threads"},
+                                 k_what);
+  readInteger(registration, "reg_iterations", config.reg_iterations, 1,
+              1'000'000);
+  readInteger(registration, "optimizer_iterations", config.optimizer_iterations,
+              1, 1'000'000);
+  readPositiveFloat(registration, "max_correspondence_distance",
+                    config.max_correspondence_distance);
+  readInteger(registration, "num_threads", config.num_threads, 0, 256);
 }
 
 } // namespace
 
 RegistrationConfig loadRegistrationConfig(const std::filesystem::path &path) {
-  const Json::Value root = parseObjectFile(path, "registration config");
+  Json::Value json = parseObjectFile(path, k_what);
+  JsonSection root(json);
   // SYCL was removed: name the replacement instead of "unknown key".
-  if (root.isMember("sycl")) {
+  if (root.has("sycl")) {
     fail("registration config: the \"sycl\" block was removed: SYCL is gone; "
          "use registration.num_threads for threads");
   }
-  rejectUnknownKeys(root, "",
-                    {"log_level", "voxel_size", "map", "registration"});
+  root.rejectUnknownKeys({"log_level", "voxel_size", "map", "registration"},
+                         k_what);
 
   RegistrationConfig config;
-  if (const auto *level = optionalMember(root, "log_level")) {
-    if (!level->isString()) {
-      fail("registration config: 'log_level' must be a string");
+  if (root.has("log_level")) {
+    const Json::Value &level = root.at("log_level");
+    if (!level.isString()) {
+      failKey(root, "log_level", "must be a string");
     }
-    config.log_level = parseLogLevel(level->asString());
+    config.log_level = parseLogLevel(level.asString());
   }
-  config.voxel_size =
-      readPositiveFloat(root, "", "voxel_size", config.voxel_size);
-
-  if (const auto *map = optionalSection(root, "map")) {
-    rejectUnknownKeys(*map, "map", {"resolution", "max_points_per_voxel"});
-    config.map_resolution =
-        readPositiveFloat(*map, "map", "resolution", config.map_resolution);
-    config.max_points_per_voxel = static_cast<std::uint32_t>(
-        readCount(*map, "map", "max_points_per_voxel",
-                  config.max_points_per_voxel, 1'000'000));
+  readPositiveFloat(root, "voxel_size", config.voxel_size);
+  if (const auto map = optionalSection(root, "map")) {
+    parseMapSection(*map, config);
   }
-
-  if (const auto *registration = optionalSection(root, "registration")) {
-    rejectUnknownKeys(*registration, "registration",
-                      {"reg_iterations", "optimizer_iterations",
-                       "max_correspondence_distance", "num_threads"});
-    config.reg_iterations = static_cast<int>(
-        readCount(*registration, "registration", "reg_iterations",
-                  config.reg_iterations, 1'000'000));
-    config.optimizer_iterations = static_cast<int>(
-        readCount(*registration, "registration", "optimizer_iterations",
-                  config.optimizer_iterations, 1'000'000));
-    config.max_correspondence_distance = readPositiveFloat(
-        *registration, "registration", "max_correspondence_distance",
-        config.max_correspondence_distance);
-    config.num_threads = static_cast<unsigned>(
-        readInteger(*registration, "registration", "num_threads",
-                    config.num_threads, 0, 256));
+  if (const auto registration = optionalSection(root, "registration")) {
+    parseRegistrationSection(*registration, config);
   }
   return config;
 }

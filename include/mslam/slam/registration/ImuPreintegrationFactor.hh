@@ -45,8 +45,6 @@ struct ImuPriorSigma {
  * in for the history before state_i, which is not modelled.
  * Observation: unused (zeros, kResidualDim entries).
  */
-class ImuPreintegrationFactor;
-
 class ImuPreintegrationFactor {
 public:
   static constexpr int kPoseStorageDim = SE3Manifold::kAmbientDim; // 12
@@ -98,9 +96,6 @@ public:
   /// error); the velocity, position and bias rows are linear in the step.
   void jacobian(const double *x, const double *input,
                 const double * /*observation*/, double *jac) const {
-    using imu_detail::rightJacobianInverseSO3;
-    using imu_detail::rightJacobianSO3;
-    using imu_detail::skew;
     const ImuState state_i = stateFrom(input, x + kExtrasI);
     const ImuState state_j = stateFrom(x, x + kExtrasJ);
     const PreintegratedImu &pre = preintegrated_;
@@ -108,12 +103,10 @@ public:
     const Eigen::Vector3d dbg = state_i.gyro_bias - pre.bias_gyro;
     const Eigen::Vector3d phi_bias = pre.J_R_bg * dbg;
     const Eigen::Matrix3d Ri_T = state_i.rotation.transpose();
-    const Eigen::Matrix3d corrected_delta_R =
-        pre.delta_R * imu_detail::expSO3(phi_bias);
+    const Eigen::Matrix3d corrected_delta_R = pre.delta_R * expSO3(phi_bias);
     const Eigen::Matrix3d error =
         corrected_delta_R.transpose() * Ri_T * state_j.rotation;
-    const Eigen::Matrix3d Jr_inv =
-        rightJacobianInverseSO3(imu_detail::logSO3(error));
+    const Eigen::Matrix3d Jr_inv = rightJacobianInverseSO3(logSO3(error));
     const Eigen::Matrix3d I = Eigen::Matrix3d::Identity();
 
     // Columns of the step: rho 0, omega 3, v_j 6, bg_j 9, ba_j 12, v_i 15,
@@ -128,7 +121,7 @@ public:
     J.block<3, 3>(3, 18) = -pre.J_v_bg;
     J.block<3, 3>(3, 21) = -pre.J_v_ba;
     J.block<3, 3>(6, 0) = Ri_T;
-    J.block<3, 3>(6, 3) = -Ri_T * skew(state_j.position);
+    J.block<3, 3>(6, 3) = -Ri_T * hat(state_j.position);
     J.block<3, 3>(6, 15) = -pre.dt * Ri_T;
     J.block<3, 3>(6, 18) = -pre.J_p_bg;
     J.block<3, 3>(6, 21) = -pre.J_p_ba;

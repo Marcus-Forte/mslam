@@ -1,7 +1,10 @@
 # MSLAM client
 
 This client subscribes to the mslam gRPC server and renders map snapshots,
-transformed scans, correspondences, and poses in viser.
+transformed scans and poses in viser.
+
+`viewer.py` wires the parts: the scene objects (`scene.py`), the pose on screen and the follow view (`pose_view.py`),
+the GUI controls (`control_panel.py` and the `*_panel.py` folders) and the stream consumers (`stream_consumers.py`).
 
 The LED at the top of the panel shows the connection to the SLAM server (`connection.py`): green when connected,
 amber while connecting, red when unreachable (retried every 1 to 2 s, so it turns green within about 2 s of the
@@ -184,45 +187,20 @@ replay and `tools/` commands below ran as written. The viewer itself was not dri
    applied; a second `mapping` says `no-op`). Switching to mapping extends the loaded map from the current pose; it is
    refused unless the state is Tracking.
 
-## Confidence
+## Trust in the pose
 
-Needs a SLAM server with the confidence (`SlamStatus.confidence` and `confidence_window`; meaning and formulas in the
-readme and `../docs/arch.md`, "Confidence"). The status poll (`sensor_status.py`, once a second) reads them; against an
-older server, before the first registered scan and after a reset they are absent and the viewer shows none of what
-follows. Everything shown is **scan-to-map and not calibrated**: relative to the map (taken as exact), optimistic.
+The row under the pose-graph one says how far the pose of the latest registered scan can be trusted (`SlamStatus.trust`,
+meaning in the readme, "Trust in the pose"; `trust_status.py`, shown by `control_panel.py`). The figures are one
+standard deviation in the worst direction: how tightly the scan fixes the pose on the map, which is taken as exact, so
+they are not an absolute error. They are in mm below 1 m, else m, and in mrad below 0.1 rad, else degrees.
 
-- `confidence_status.py` is the model (no viser): the status becomes a `ConfidenceView`; the LED, the HTML rows,
-  the "pose determined by" split, the plot history and the ellipsoid geometry are functions of it.
-  `tests/test_confidence_status.py` covers it, the absent case and the monitor's callback.
-- `confidence_panel.py` is the viser glue: a **Confidence** folder, hidden until the status carries a confidence.
-  - **LED**: red when the latest scan is invalid (no constraints) or degenerate (the LiDAR leaves a direction free),
-    or when the last window had any such scan (the 1 Hz poll sees about one scan in 20, the window all of them; the
-    reason names the counts); amber when the last window's smallest translation or rotation localizability is
-    below the server's gates (`ConfidenceWindow.translation_localizability_gate` / `rotation_localizability_gate`,
-    the configured `localization.init_min_*_information`; for an older server that does not send them, the
-    defaults 0.03 and 0.1 m², `TRANSLATION_LOCALIZABILITY_GATE` and `ROTATION_LOCALIZABILITY_GATE`); green
-    otherwise. The row says why.
-  - **Numbers** of the latest scan: the largest sigma of the sensor position (mm) with its axis in the sensor frame,
-    of the rotation (mrad), sigma0 (mm), and the consistency of every residual group.
-  - **Pose determined by**: a bar with one segment per residual group of `ScanConfidence.groups`, `pose_share / 6`,
-    and a legend with names and percentages (`pose_segments()`). The pose shares of all groups sum to 6, so the
-    split is exact for any number of groups; a degenerate scan leaves a grey "not determined" segment. Known names
-    have fixed colours (`lidar` blue, `imu` purple, `imu_prior` pink); any other name (a new sensor, e.g.
-    `wheel_odometry`) takes the next colour of a fallback palette and is shown without a code change. On a
-    LiDAR-only scan the LiDAR fills the bar.
-  - **Localizability**: the smallest translation and rotation information per point with the weakest direction,
-    green or amber against the two gates.
-  - **Last window** (20 registered scans): max sigma, the number of weak scans (below the gates; the server warns
-    when 3 of the last 5 are), and each group's minimum pose share and median consistency (`ConfidenceWindow.groups`,
-    any name; none from an older server).
-  - **Plot** (viser's `add_uplot`): per poll over the last 2 minutes, the window's max sigma of the position (mm)
-    and the `lidar` group's minimum pose share (0 to 6; a gap when the window has no such group).
-  - **Covariance ellipsoid** (checkbox, default on): the 3-sigma ellipsoid of the position block of the sensor
-    covariance, drawn in the sensor frame as a child of the pose axes, so it follows the pose at the 30 Hz pose redraw
-    while its shape changes with the status (1 Hz). Semi-transparent orange. Sigma is about a millimetre, so the
-    radii are multiplied by **Ellipsoid scale (x)** (1 to 1000, default 100: a 1 mm sigma is drawn with a 0.3 m
-    radius). Hidden for a degenerate scan or an infinite position sigma (`ellipsoid_for()`): the covariance the
-    server sends is then the observable part only, flat along the free direction.
+- **green**: `Trust: position ±0.7 mm, rotation ±0.3 mrad`;
+- **amber**, `poorly_constrained`: `Trust: low, too little structure around the sensor (position ±12 mm, rotation
+  ±2.1 mrad)`;
+- **grey**: a figure is infinite (the scan leaves a direction free or matched nothing) but the server does not yet call
+  the pose poorly constrained; an infinite figure reads `unknown`, in the amber row too;
+- no row: the status has no `trust` (an older server, before the first registered scan, after a reset, in localization
+  unless Tracking), or the SLAM server is unreachable.
 
 ## Map stream
 
@@ -233,8 +211,10 @@ viewer logs one error ("too old for this viewer") and keeps retrying at the norm
 - `map_store.py` is the model (no viser, no gRPC). `MapStore.apply(chunk)` implements the client side of the
   contract and returns a `MapChange`. Points live in blocks of 200,000: points are appended to one open block, a full
   block is sealed and never modified again, so an append costs time proportional to the appended points.
-- `map_stream.py` runs one `StreamMap` call against a store (`stream_map`).
-- `map_renderer.py` shows a store in viser. Each sealed block is one point-cloud node, created once. The open block is
+- `map_stream.py` runs one `StreamMap` call against a store (`stream_map`); `resumable_stream.py` is the loop it shares
+  with the keyframe stream (stop, protocol violation, server too old).
+- `map_renderer.py` shows a store in viser (the dirty flag and flush loop are `store_renderer.py`'s, shared with the
+  keyframe renderer). Each sealed block is one point-cloud node, created once. The open block is
   one node, re-sent when it changed, at most twice per second (a flush thread; many chunks between two flushes cause one
   update), so the data sent per update is bounded by the block size however large the map is. Points and colours of
   the open node are assigned inside `ViserServer.atomic()` (viser, as of 1.1.1, has no single-message update).
@@ -269,7 +249,7 @@ Resume and reset:
 - Every request carries the stored `(epoch, next_offset)`. After a stream error the viewer reconnects (every 5 s) and
   continues from there; the local map stays on screen while disconnected. A new server process or a reset changes the
   epoch, and the map is cleared when the stream announces it.
-- The **Reset** button calls the `Reset` RPC and clears the scan, correspondence and pose visuals. The map clears
+- The **Reset** button calls the `Reset` RPC and clears the scan and pose visuals. The map clears
   when the stream announces the new epoch, so every connected viewer clears, not only the one that clicked. In
   localization a Reset also leaves it: the map is dropped and the server is in mapping with an empty map (use Set pose
   to keep the map).
@@ -277,7 +257,7 @@ Resume and reset:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (standard library `unittest`, no server or browser needed; 193 on 2026-12-23), from this directory:
+Tests (standard library `unittest`, no server or browser needed; 191 on 2026-12-23), from this directory:
 
 ```bash
 uv run python -m unittest

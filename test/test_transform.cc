@@ -56,6 +56,18 @@ TEST(Transform, StateConversionsAreInverse) {
   EXPECT_EQ(target.velocity, state.velocity);
 }
 
+TEST(Transform, Pose3DConversionsAreInverse) {
+  mslam::Pose3D pose;
+  pose << 1.0, -2.0, 0.5, 0.3, -0.4, 2.0;
+
+  const mslam::SlamState state = mslam::toSlamState(pose);
+  EXPECT_EQ(state.position, Eigen::Vector3d(1.0, -2.0, 0.5));
+  EXPECT_EQ(state.rotation, Eigen::Vector3d(0.3, -0.4, 2.0));
+  EXPECT_EQ(state.velocity, Eigen::Vector3d::Zero());
+  EXPECT_NEAR((mslam::toPose3D(mslam::toAffine(state)) - pose).norm(), 0.0,
+              1e-12);
+}
+
 TEST(Transform, TransformCloudAppliesThePose) {
   mslam::PointCloud cloud;
   cloud.emplace_back(1.0F, 0.0F, 0.0F, 7.0F);

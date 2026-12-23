@@ -1,12 +1,13 @@
 #pragma once
 
 #include "mslam/common/Points.hh"
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/map/IMap.hh"
 #include "mslam/map/LocalizationMap.hh"
 #include "mslam/map/VoxelHashMap.hh"
 #include "mslam/slam/LocalizationStatus.hh"
 #include "mslam/slam/Preprocessor.hh"
+#include "mslam/slam/SE3.hh"
 #include "mslam/slam/registration/IcpWorkspace.hh"
 #include "mslam/slam/registration/PointToPlaneRegistration.hh"
 #include "mslam/utils/Parallel.hh"
@@ -20,24 +21,12 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <spdlog/logger.h>
 #include <string_view>
 #include <vector>
 
 namespace mslam {
-
-/// The search radius, in voxels, that makes a voxel map of @p resolution_m
-/// answer a nearest-neighbour query out to @p gate_m: `ceil(gate / resolution)`
-/// clamped to [1, VoxelHashMap::kMaxAdjacentVoxels]. A tolerance of 1e-6 keeps
-/// a quotient such as 0.3 / 0.1 (3.0000000000000004) from costing an extra
-/// ring of voxels. `ScanSequenceRegistration` has the same rule for its private
-/// map.
-struct SearchRadius {
-  int voxels = 1;
-  bool clamped = false; ///< The wanted radius was outside the range.
-  double wanted = 1.0;  ///< Before clamping.
-};
-SearchRadius searchRadiusForGate(double gate_m, double resolution_m);
 
 /// Every setting of the initial alignment (`localization.init_*`,
 /// docs/localization_history.md, Step 4b). The defaults are those of
@@ -107,6 +96,9 @@ struct AlignmentResult {
   Eigen::Affine3d coarse_pose = Eigen::Affine3d::Identity();
   AlignedPose fine;       ///< fine ICP pose and its fresh fit
   bool plausible = false; ///< matched and fraction pass the gates
+  /// H of the fine fit's constraints (see InitialAlignment's degeneracy
+  /// figures).
+  Matrix6d information = Matrix6d::Zero();
 };
 
 /// Milliseconds (steady_clock) of the parts of one align().
@@ -235,12 +227,38 @@ public:
                          const Eigen::Vector3d &specific_force,
                          const AlignmentHint &hint) override;
 
-  const InitialAlignerParameters &parameters() const { return parameters_; }
-
   InitialAligner(const InitialAligner &) = delete;
   InitialAligner &operator=(const InitialAligner &) = delete;
 
 private:
+  // The steps of align(), in order. Each fills its part of the alignment.
+
+  /// Everything between the hint check and the total time: the verdict.
+  AlignmentReason search(const IMap &fine, const VoxelHashMap &coarse,
+                         const PointCloud &window,
+                         const Eigen::Vector3d &specific_force,
+                         const AlignmentHint &hint, InitialAlignment &out);
+  /// The window thinned for the coarse and for the fine stage.
+  void thinWindow(const PointCloud &window, InitialAlignment &out);
+  /// The candidates and their start poses, or why there are none.
+  std::optional<AlignmentReason> generateCandidates(
+      const AlignmentHint &hint, const Eigen::Vector3d &specific_force,
+      InitialAlignment &out, std::vector<Eigen::Affine3d> &starts) const;
+  /// Each candidate's score: the coarse window's points it puts into occupied
+  /// voxels.
+  void scoreCandidates(const VoxelHashMap &coarse,
+                       std::span<const Eigen::Affine3d> starts,
+                       InitialAlignment &out) const;
+  /// ICP on the coarse map from the best scores first (ties to the lower
+  /// index), until there are enough distinct results or the budget of ICPs is
+  /// spent.
+  void refineCoarse(const VoxelHashMap &coarse,
+                    std::span<const Eigen::Affine3d> starts,
+                    InitialAlignment &out);
+  /// ICP on the fine map from each coarse result, then a fresh fit and the
+  /// information of its constraints.
+  void refineFine(const IMap &fine, InitialAlignment &out);
+
   InitialAlignerParameters parameters_;
   std::shared_ptr<spdlog::logger> logger_;
   /// Declared before the registrations that use them; null when sequential.

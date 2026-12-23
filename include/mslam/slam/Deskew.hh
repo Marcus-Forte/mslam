@@ -7,7 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace spdlog {
@@ -16,25 +18,13 @@ class logger;
 
 namespace mslam {
 
-// Time convention: every overload expresses the points in the sensor frame at
-// the time of the LAST point of the scan (the scan end), which is where the
-// estimator's state sits when the scan is registered (see docs/arch.md). The
-// last point is returned unchanged; earlier points are moved by the motion
-// between their time and the scan end.
-
-/// Deskew a scan by applying the inverse of a relative motion observed over the
-/// scan, using a constant-velocity twist.
-std::shared_ptr<Scan> deskew(const Scan &scan,
-                             const Eigen::Affine3d &relative_motion);
-
-/// Time-aware deskew: scales the twist from relative_motion (observed over
-/// delta_t seconds) to match the actual scan duration derived from scan_rate.
-std::shared_ptr<Scan> deskew(const Scan &scan,
-                             const Eigen::Affine3d &relative_motion,
-                             unsigned int scan_rate, double delta_t);
+// Every function here expresses the points in the sensor frame at the scan end
+// (ScanTiming.hh): the last point is returned unchanged; earlier points are
+// moved by the motion between their time and the scan end.
 
 /**
- * @brief Deskew a LiDAR scan using IMU gyroscope samples.
+ * @brief Deskew a LiDAR scan using IMU gyroscope samples, into a caller-owned
+ *        buffer.
  *
  * LiDAR points are assumed to be sampled at a constant interval: point i is
  * acquired at `scan.header.timestamp + i * delta_t`. The IMU samples provide
@@ -53,10 +43,8 @@ std::shared_ptr<Scan> deskew(const Scan &scan,
  * logged when a logger is provided.
  *
  * Only rotation is compensated here: the translation the sensor made over the
- * scan (v * (t_end - t_i), about 50 mm for the first point at 1 m/s) is left in
- * the points. The starting velocity this needs is not a problem (the state
- * has it, and over 48 ms the acceleration adds only about 1 mm per m/s^2); the
- * switch-on path deskewSelected() below applies it.
+ * scan (v * (t_end - t_i)) is left in the points; deskewSelected() below
+ * removes it too.
  *
  * @param scan        Single LiDAR scan. `header.timestamp` is the acquisition
  *                    time of `points[0]`, in nanoseconds.
@@ -64,29 +52,18 @@ std::shared_ptr<Scan> deskew(const Scan &scan,
  *                    are used.
  * @param delta_t     Constant time between consecutive LiDAR points, in
  *                    seconds.
- * @param logger      Optional logger for the timing / sample-count diagnostics.
- * @return A new scan in the scan-end frame. The header and per-point
- *         intensities are preserved. If no IMU sample falls inside the scan
- *         window, the points are returned unchanged.
- *
- * @throws std::invalid_argument if @p delta_t is not finite and positive. An
- *         empty scan returns an empty result without validating the IMU input.
- */
-std::shared_ptr<Scan> deskew(const Scan &scan,
-                             const std::vector<msensor::IMUData> &imu_samples,
-                             double delta_t,
-                             std::shared_ptr<spdlog::logger> logger = nullptr);
-
-/**
- * @brief IMU deskew into a caller-owned buffer (same algorithm as the
- *        overload above, without allocating a scan).
- *
- * @param out Receives the deskewed points (resized to the scan size, its
- *            capacity is reused). Left untouched when the function returns
- *            false.
+ * @param logger      Logger for the timing / sample-count diagnostics; may be
+ *                    null.
+ * @param out         Receives the deskewed points, in the scan-end frame and
+ *                    with their intensities (resized to the scan size, its
+ *                    capacity is reused). Left untouched when the function
+ *                    returns false.
  * @return true if @p out holds the deskewed points (an empty scan yields an
  *         empty @p out); false if no IMU sample fell inside the scan window,
  *         in which case the scan is to be used undistorted as it is.
+ *
+ * @throws std::invalid_argument if @p delta_t is not finite and positive, also
+ *         for an empty scan.
  */
 bool deskewInto(const Scan &scan,
                 const std::vector<msensor::IMUData> &imu_samples,
@@ -122,10 +99,43 @@ inline constexpr double kMaxDeskewSpeed = 20.0;
 /// (a motion that does not translate is left alone). Returns true if it did.
 bool limitDeskewSpeed(DeskewMotion &motion);
 
-/// The time of point @p index of a scan, in nanoseconds after the first point:
-/// `llround(index * 1e9 / points_per_second)`. The scan end is the offset of
-/// its last point, the same formula as ImuScanSynchronizer::scanEndTimestamp().
-std::int64_t pointOffsetNs(std::size_t index, unsigned int points_per_second);
+/// What a run compensates in a scan.
+enum class DeskewMode { Off, RotationOnly, Translation };
+
+/// The token of @p mode in a `# deskew = ` header line of a TUM file and in a
+/// map's provenance: a file format.
+constexpr std::string_view toString(DeskewMode mode) {
+  switch (mode) {
+  case DeskewMode::Translation:
+    return "translation";
+  case DeskewMode::RotationOnly:
+    return "rotation-only";
+  case DeskewMode::Off:
+    break;
+  }
+  return "off";
+}
+
+/// The mode toString() names @p token, or nullopt.
+constexpr std::optional<DeskewMode> parseDeskewMode(std::string_view token) {
+  for (const DeskewMode mode :
+       {DeskewMode::Off, DeskewMode::RotationOnly, DeskewMode::Translation}) {
+    if (toString(mode) == token) {
+      return mode;
+    }
+  }
+  return std::nullopt;
+}
+
+/// The mode of a run that deskews the points (@p deskewed: the rotation at
+/// least) and was asked to remove the @p translation too, which needs the
+/// former.
+constexpr DeskewMode deskewModeFor(bool deskewed, bool translation) {
+  if (!deskewed) {
+    return DeskewMode::Off;
+  }
+  return translation ? DeskewMode::Translation : DeskewMode::RotationOnly;
+}
 
 /// Selects the points of a RAW scan that are worth deskewing and filtering:
 /// the indices (ascending) of those that are not an exact (0, 0, 0), which is
@@ -148,8 +158,9 @@ void selectRawPoints(const PointCloud &points, float min_distance,
  * sensor frame of that time (the second term is dropped when not translating).
  * A point exactly at (0, 0, 0), a miss, stays there.
  *
- * Time: `t_i = pointOffsetNs(i)`, `t_end = pointOffsetNs(N - 1)` with N the
- * size of the scan (not of @p indices). The IMU samples with offset in
+ * Time: `t_i = pointOffsetNs(i)` (ScanTiming.hh), `t_end = pointOffsetNs(N -
+ * 1)` with N the size of the scan (not of @p indices). The IMU samples with
+ * offset in
  * `[0, t_end]` (their stamp minus the scan's, as a signed difference) are used,
  * sorted; the others are ignored. The gyro is `sample - motion.gyro_bias`. Each
  * sample is held forward over its interval, the first one backward to the scan

@@ -1,5 +1,8 @@
 add_library(mslam_config
+ConfigChecks.cc
+Configuration.cc
 JsonConfig.cc
+JsonSection.cc
 RegistrationConfig.cc
 Validation.cc)
 add_library(mslam::config ALIAS mslam_config)

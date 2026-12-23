@@ -6,8 +6,6 @@ from pathlib import Path
 CLIENT_DIR = Path(__file__).resolve().parent.parent
 if str(CLIENT_DIR) not in sys.path:
     sys.path.insert(0, str(CLIENT_DIR))
-if str(CLIENT_DIR / "proto_gen") not in sys.path:
-    sys.path.insert(0, str(CLIENT_DIR / "proto_gen"))
 
 from proto_gen import lidar_pb2, slam_pb2  # noqa: E402
 

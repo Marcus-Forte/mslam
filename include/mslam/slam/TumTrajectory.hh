@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/slam/ScanTrajectory.hh"
 
 #include <cstddef>

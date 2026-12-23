@@ -1,3 +1,5 @@
+#include "DeskewScan.hh"
+
 #include "mslam/slam/DenseCloud.hh"
 #include "mslam/slam/DenseCloudExport.hh"
 #include "mslam/slam/Deskew.hh"
@@ -258,7 +260,7 @@ TEST(DenseScanProcessor, DeskewedPointsAreFilteredThenMovedByThePose) {
   PointCloud out;
   ASSERT_TRUE(processor.process(scan, imu, pose, out));
 
-  const auto deskewed = mslam::deskew(scan, imu, 0.5);
+  const auto deskewed = test::deskew(scan, imu, 0.5);
   ASSERT_EQ(deskewed->points.size(), 3U);
   // The first point really moved (so the test would notice no deskew).
   ASSERT_NE(deskewed->points[0].y, 0.0F);
@@ -705,7 +707,7 @@ TEST(DenseCloudBuilder, AScanWaitsForTheImuAndIsDeskewedWithItsWindow) {
   EXPECT_EQ(builder.stats().scans_deskewed, 1U);
   EXPECT_EQ(builder.syncStats().scans_uncovered, 0U);
 
-  const auto expected = mslam::deskew(scan, imu, 0.5);
+  const auto expected = test::deskew(scan, imu, 0.5);
   expectSameCloud(clouds[0], expected->points);
 }
 
@@ -742,11 +744,11 @@ TEST(DenseCloudBuilder, AnImuExtrinsicRotatesTheGyroBeforeTheDeskew) {
   for (const auto &sample : imu) {
     rotated.push_back(converter.convert(sample));
   }
-  const auto expected = mslam::deskew(scan, rotated, 0.5);
+  const auto expected = test::deskew(scan, rotated, 0.5);
   expectSameCloud(clouds[0], expected->points);
 
   // Not vacuous: the unrotated gyro gives a different cloud.
-  const auto unrotated = mslam::deskew(scan, imu, 0.5);
+  const auto unrotated = test::deskew(scan, imu, 0.5);
   ASSERT_EQ(clouds[0].size(), unrotated->points.size());
   double largest_difference = 0.0;
   for (std::size_t i = 0; i < clouds[0].size(); ++i) {
@@ -908,8 +910,8 @@ TEST(DenseCloudExport, PairsTheImuSamplesAndDeskewsLikeThePipeline) {
   EXPECT_EQ(result.sync.scans, 2U);
   EXPECT_EQ(result.sync.scans_uncovered, 0U);
 
-  PointCloud expected = mslam::deskew(scans[0], imu, 0.5)->points;
-  auto later = mslam::deskew(scans[1], imu, 0.5)->points;
+  PointCloud expected = test::deskew(scans[0], imu, 0.5)->points;
+  auto later = test::deskew(scans[1], imu, 0.5)->points;
   mslam::transformCloud(mslam::toAffine(1, 2, 3, 0, 0, 0), later);
   expected.insert(expected.end(), later.begin(), later.end());
   expectSameCloud(mslam::readPlyPointCloud(output), expected);
@@ -949,7 +951,7 @@ TEST(TrajectoryFormats, TheCsvIsToldByItsHeaderAndKeepsItsMeaning) {
                "100,1,2,3,0.1,0.2,0.3\n");
   ASSERT_EQ(trajectory.size(), 1U);
   EXPECT_EQ(trajectory.stamp(), mslam::TrajectoryStamp::ScanStart);
-  EXPECT_EQ(trajectory.deskewMode(), "");
+  EXPECT_EQ(trajectory.deskewMode(), std::nullopt);
   EXPECT_TRUE(trajectory.row(0).pose().isApprox(
       mslam::toAffine(1, 2, 3, 0.1, 0.2, 0.3), 0.0));
 }
@@ -964,7 +966,7 @@ TEST(TrajectoryFormats, TumIsToldByContentAndKeepsTheRotationExactly) {
                tumRow(1'764'000'000'223'456'789ULL, 4, 5, 6));
   ASSERT_EQ(trajectory.size(), 2U);
   EXPECT_EQ(trajectory.stamp(), mslam::TrajectoryStamp::ScanEnd);
-  EXPECT_EQ(trajectory.deskewMode(), "translation");
+  EXPECT_EQ(trajectory.deskewMode(), mslam::DeskewMode::Translation);
   EXPECT_EQ(trajectory.row(0).timestamp_ns, 1'764'000'000'123'456'789ULL);
   const auto pose = trajectory.row(0).pose();
   EXPECT_NEAR((pose.translation() - Eigen::Vector3d(1, 2, 3)).norm(), 0.0,
@@ -981,10 +983,11 @@ TEST(TrajectoryFormats, TheDeskewModeIsTheTokenOfTheHeaderLine) {
   EXPECT_EQ(parseAny("# deskew = rotation-only: only the rotation\n" +
                      tumRow(1, 0, 0, 0))
                 .deskewMode(),
-            "rotation-only");
+            mslam::DeskewMode::RotationOnly);
   EXPECT_EQ(parseAny("# deskew = off\n" + tumRow(1, 0, 0, 0)).deskewMode(),
-            "off");
-  EXPECT_EQ(parseAny(tumRow(1, 0, 0, 0)).deskewMode(), ""); // another tool
+            mslam::DeskewMode::Off);
+  EXPECT_EQ(parseAny(tumRow(1, 0, 0, 0)).deskewMode(),
+            std::nullopt); // another tool
 }
 
 TEST(TrajectoryFormats, ATumFileWithoutRowsIsEmptyAndABadOneNamesTheLine) {
@@ -1022,7 +1025,8 @@ TEST(TrajectoryFormats, TheModeWarningCoversEveryPairOfModes) {
       {"off", "--no-deskew"}};
   for (const auto &made : modes) {
     for (const auto &built : modes) {
-      const auto warning = mslam::trajectoryModeWarning(tum(made), built);
+      const auto warning = mslam::trajectoryModeWarning(
+          tum(made), mslam::parseDeskewMode(built).value());
       if (made == built) {
         EXPECT_FALSE(warning)
             << made << " against " << built << ": " << warning.value_or("");
@@ -1054,7 +1058,9 @@ TEST(TrajectoryFormats, TheModeWarningCoversEveryPairOfModes) {
 
 TEST(TrajectoryFormats, TheModeWarningIsSilentWithoutAKnownToken) {
   // No statement in the file: nothing to compare with.
-  for (const char *built : {"translation", "rotation-only", "off"}) {
+  for (const auto built :
+       {mslam::DeskewMode::Translation, mslam::DeskewMode::RotationOnly,
+        mslam::DeskewMode::Off}) {
     EXPECT_FALSE(
         mslam::trajectoryModeWarning(parseAny(tumRow(1, 0, 0, 0)), built));
     EXPECT_FALSE(mslam::trajectoryModeWarning(
@@ -1070,23 +1076,24 @@ TEST(DenseCloudParametersTest, TheDeskewModeIsTheOneTheTumHeaderWouldSay) {
   parameters.with_imu = true;
   parameters.points_per_second = 1000;
   parameters.deskew = true;
-  EXPECT_EQ(parameters.deskewMode(), "rotation-only");
+  EXPECT_EQ(parameters.deskewMode(), mslam::DeskewMode::RotationOnly);
   parameters.deskew_translation = true;
-  EXPECT_EQ(parameters.deskewMode(), "translation");
+  EXPECT_EQ(parameters.deskewMode(), mslam::DeskewMode::Translation);
 
   auto no_imu = parameters;
   no_imu.with_imu = false;
-  EXPECT_EQ(no_imu.deskewMode(), "off");
+  EXPECT_EQ(no_imu.deskewMode(), mslam::DeskewMode::Off);
   auto no_rate = parameters;
   no_rate.points_per_second = 0;
-  EXPECT_EQ(no_rate.deskewMode(), "off");
+  EXPECT_EQ(no_rate.deskewMode(), mslam::DeskewMode::Off);
   auto no_deskew = parameters;
   no_deskew.deskew = false;
-  EXPECT_EQ(no_deskew.deskewMode(), "off"); // translation needs deskew
+  EXPECT_EQ(no_deskew.deskewMode(),
+            mslam::DeskewMode::Off); // translation needs deskew
   auto rotation_only = parameters;
   rotation_only.deskew_translation = false;
-  EXPECT_EQ(rotation_only.deskewMode(), "rotation-only");
-  EXPECT_EQ(mslam::DenseCloudParameters{}.deskewMode(), "off");
+  EXPECT_EQ(rotation_only.deskewMode(), mslam::DeskewMode::RotationOnly);
+  EXPECT_EQ(mslam::DenseCloudParameters{}.deskewMode(), mslam::DeskewMode::Off);
 }
 
 TEST(Trajectory, FindNearestTakesTheClosestUnusedRowWithinTheTolerance) {

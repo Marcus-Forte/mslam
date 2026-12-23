@@ -22,6 +22,8 @@ from enum import Enum
 
 import grpc
 
+from led import AMBER, GREEN, RED, led_row_html
+
 logger = logging.getLogger(__name__)
 
 RECONNECT_BACKOFF_MS = 1000
@@ -37,9 +39,9 @@ KICK_INTERVAL_SEC = 1.0
 
 
 class ConnectionState(Enum):
-    CONNECTING = ("connecting", "#f59f00")
-    CONNECTED = ("connected", "#2fb344")
-    DISCONNECTED = ("unreachable", "#e03131")
+    CONNECTING = ("connecting", AMBER)
+    CONNECTED = ("connected", GREEN)
+    DISCONNECTED = ("unreachable", RED)
 
     @property
     def label(self) -> str:
@@ -59,17 +61,6 @@ def next_state(current: ConnectionState, connectivity: grpc.ChannelConnectivity)
     return ConnectionState.DISCONNECTED if current is ConnectionState.DISCONNECTED else ConnectionState.CONNECTING
 
 
-def led_row_html(color: str, text_html: str) -> str:
-    """One status row: a glowing dot in `color` and `text_html` (already escaped)."""
-    return (
-        '<div style="display:flex;align-items:center;gap:0.6em;padding:0.1em 0.75em;font-size:0.875em">'
-        f'<span style="flex:none;width:0.85em;height:0.85em;border-radius:50%;background:{color};'
-        f'box-shadow:0 0 0.4em {color}"></span>'
-        f"<span>{text_html}</span>"
-        "</div>"
-    )
-
-
 def led_html(state: ConnectionState, address: str) -> str:
     return led_row_html(state.color, f"SLAM <code>{html.escape(address)}</code>: {state.label}")
 
@@ -86,11 +77,6 @@ class ConnectionMonitor:
         self._connectivity = grpc.ChannelConnectivity.IDLE
         self._channel = grpc.insecure_channel(address, options=MONITOR_CHANNEL_OPTIONS)
         self._thread: threading.Thread | None = None
-
-    @property
-    def state(self) -> ConnectionState:
-        with self._lock:
-            return self._state
 
     def start(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:
         """Start watching; `wait(seconds)` sleeps and returns True when the viewer shuts down."""

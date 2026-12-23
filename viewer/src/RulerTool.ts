@@ -8,6 +8,7 @@ import {
   PointsMaterial,
   Vector3,
 } from "three";
+import { discardOutsideDisc } from "./roundPoints";
 
 type Measurement = {
   id: number;
@@ -29,10 +30,7 @@ const MARKER_COLOR = "#d63030";
 function createMarkerMaterial(): PointsMaterial {
   const mat = new PointsMaterial({ color: MARKER_COLOR, size: MARKER_SIZE, sizeAttenuation: true });
   mat.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      "void main() {",
-      "void main() {\n  vec2 c = 2.0 * gl_PointCoord - 1.0;\n  if (dot(c, c) > 1.0) discard;",
-    );
+    shader.fragmentShader = discardOutsideDisc(shader.fragmentShader);
   };
   return mat;
 }

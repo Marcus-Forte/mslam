@@ -11,26 +11,19 @@ States:
 * no row: the SLAM server is unreachable or from before the relay.
 """
 
-import sys
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
 from typing import Any
 
-from connection import led_row_html
-
-PROTO_GEN_DIR = Path(__file__).resolve().parent / "proto_gen"
-if str(PROTO_GEN_DIR) not in sys.path:
-    sys.path.insert(0, str(PROTO_GEN_DIR))
-
-from proto_gen import slam_pb2  # noqa: E402
+from led import AMBER, GREEN, GREY, led_row_html
+from proto_gen import slam_pb2
 
 
 class CameraFeed(Enum):
     ABSENT = ("", "")
-    OFF = ("off", "#868e96")
-    NO_FRAMES = ("no frames", "#f59f00")
-    RECEIVING = ("receiving", "#2fb344")
+    OFF = ("off", GREY)
+    NO_FRAMES = ("no frames", AMBER)
+    RECEIVING = ("receiving", GREEN)
 
     @property
     def label(self) -> str:

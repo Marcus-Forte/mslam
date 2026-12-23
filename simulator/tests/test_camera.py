@@ -84,6 +84,13 @@ def predicted_extent(box: Box, p_sensor, R_sensor, cfg: CameraConfig) -> tuple[f
     return u.min(), u.max(), v.min(), v.max()
 
 
+def project(cfg: CameraConfig, p_optical: np.ndarray) -> np.ndarray:
+    """Pixel (u, v), pixel-edge convention, of points (N, 3) in the optical frame, with `cfg`'s intrinsics."""
+    cx, cy = cfg.principal_point
+    f = cfg.focal_px
+    return np.stack([f * p_optical[:, 0] / p_optical[:, 2] + cx, f * p_optical[:, 1] / p_optical[:, 2] + cy], axis=1)
+
+
 def mask_extent(mask: np.ndarray) -> tuple[int, int, int, int]:
     rows, cols = np.nonzero(mask)
     assert len(rows), "colour not found in the image"
@@ -123,7 +130,7 @@ def test_defaults_and_intrinsics():
     assert cfg.focal_px == pytest.approx(240 / np.tan(np.radians(30)))
     assert cfg.principal_point == (320.0, 240.0)
     # a point on the optical axis lands on the principal point; one at the vertical half angle on the image edge
-    uv = cfg.project(np.array([[0.0, 0.0, 2.0], [0.0, 2.0 * np.tan(np.radians(30)), 2.0]]))
+    uv = project(cfg, np.array([[0.0, 0.0, 2.0], [0.0, 2.0 * np.tan(np.radians(30)), 2.0]]))
     assert np.allclose(uv, [[320, 240], [320, 480]])
     # mounted level the camera looks along sensor +x with the image's right on sensor -y and its top on sensor +z
     R = cfg.rotation_sensor_optical()

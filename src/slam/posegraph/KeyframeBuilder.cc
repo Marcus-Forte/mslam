@@ -7,6 +7,33 @@
 
 namespace mslam {
 
+namespace {
+
+Point toPoint(const Eigen::Vector3d &position, float intensity) {
+  Point point;
+  point.x = static_cast<float>(position.x());
+  point.y = static_cast<float>(position.y());
+  point.z = static_cast<float>(position.z());
+  point.intensity = intensity;
+  return point;
+}
+
+/// Why the current keyframe closes when @p trigger opens the next one.
+CloseReason closeReasonOf(StartTrigger trigger) {
+  switch (trigger) {
+  case StartTrigger::Angle:
+    return CloseReason::Angle;
+  case StartTrigger::Interval:
+    return CloseReason::Interval;
+  case StartTrigger::First: // no keyframe to close
+  case StartTrigger::Distance:
+    break;
+  }
+  return CloseReason::Distance;
+}
+
+} // namespace
+
 KeyframeSelector::KeyframeSelector(double distance, double angle,
                                    double max_interval_s)
     : distance_(distance), angle_(angle),
@@ -50,7 +77,7 @@ MiniMapBuilder::MiniMapBuilder(double voxel_size) {
 void MiniMapBuilder::begin(const Eigen::Affine3d &pose_odom) {
   odom_from_keyframe_ = pose_odom;
   slots_.clear();
-  accumulators_.clear();
+  centroids_.clear();
   scan_count_ = 0;
 }
 
@@ -59,36 +86,22 @@ void MiniMapBuilder::add(const PointCloud &points_in_odom) {
   for (const auto &point : points_in_odom) {
     const Eigen::Vector3d p =
         keyframe_from_odom * Eigen::Vector3d(point.x, point.y, point.z);
-    const Voxel3 voxel(
-        static_cast<int>(std::floor(p.x() * inverse_voxel_size_)),
-        static_cast<int>(std::floor(p.y() * inverse_voxel_size_)),
-        static_cast<int>(std::floor(p.z() * inverse_voxel_size_)));
-    const auto [it, inserted] = slots_.try_emplace(
-        voxel, static_cast<std::uint32_t>(accumulators_.size()));
+    const auto [it, inserted] =
+        slots_.try_emplace(voxelAt(p.x(), p.y(), p.z(), inverse_voxel_size_),
+                           static_cast<std::uint32_t>(centroids_.size()));
     if (inserted) {
-      accumulators_.emplace_back();
+      centroids_.emplace_back();
     }
-    auto &acc = accumulators_[it->second];
-    acc.x += p.x();
-    acc.y += p.y();
-    acc.z += p.z();
-    acc.intensity += point.intensity;
-    ++acc.count;
+    centroids_[it->second].add(p.x(), p.y(), p.z(), point.intensity);
   }
   ++scan_count_;
 }
 
 PointCloud MiniMapBuilder::snapshot() const {
   PointCloud cloud;
-  cloud.reserve(accumulators_.size());
-  for (const auto &acc : accumulators_) {
-    const double inv = 1.0 / static_cast<double>(acc.count);
-    Point point;
-    point.x = static_cast<float>(acc.x * inv);
-    point.y = static_cast<float>(acc.y * inv);
-    point.z = static_cast<float>(acc.z * inv);
-    point.intensity = static_cast<float>(acc.intensity * inv);
-    cloud.push_back(point);
+  cloud.reserve(centroids_.size());
+  for (const auto &centroid : centroids_) {
+    cloud.push_back(toPoint(centroid.position(), centroid.meanIntensity()));
   }
   return cloud;
 }
@@ -96,7 +109,7 @@ PointCloud MiniMapBuilder::snapshot() const {
 std::shared_ptr<const PointCloud> MiniMapBuilder::seal() {
   auto sealed = std::make_shared<const PointCloud>(snapshot());
   slots_.clear();
-  accumulators_.clear();
+  centroids_.clear();
   scan_count_ = 0;
   return sealed;
 }
@@ -121,12 +134,7 @@ void OwnedMapBuilder::begin(const Eigen::Affine3d &pose_odom) {
 }
 
 Voxel3 OwnedMapBuilder::voxelOf(const Point &point) const {
-  return Voxel3(static_cast<int>(std::floor(static_cast<double>(point.x) *
-                                            inverse_voxel_size_)),
-                static_cast<int>(std::floor(static_cast<double>(point.y) *
-                                            inverse_voxel_size_)),
-                static_cast<int>(std::floor(static_cast<double>(point.z) *
-                                            inverse_voxel_size_)));
+  return voxelAt(point.x, point.y, point.z, inverse_voxel_size_);
 }
 
 PointCloud OwnedMapBuilder::add(const PointCloud &points_in_odom) {
@@ -168,31 +176,19 @@ PointCloud OwnedMapBuilder::addCentroids(const PointCloud &points_in_odom) {
       open_.emplace_back();
       fresh_.emplace_back();
     }
-    const auto add_to = [&point](Accumulator &acc) {
-      acc.x += point.x;
-      acc.y += point.y;
-      acc.z += point.z;
-      acc.intensity += point.intensity;
-      ++acc.count;
-    };
     // The keyframe's centroid keeps every scan's points; the returned point
     // is only this scan's, and only for a voxel the scan made owned.
-    add_to(open_[it->second]);
+    open_[it->second].add(point.x, point.y, point.z, point.intensity);
     if (it->second >= first_new) {
-      add_to(fresh_[it->second - first_new]);
+      fresh_[it->second - first_new].add(point.x, point.y, point.z,
+                                         point.intensity);
     }
   }
 
   PointCloud owned_now;
   owned_now.reserve(fresh_.size());
-  for (const auto &acc : fresh_) {
-    const double inv = 1.0 / static_cast<double>(acc.count);
-    Point point;
-    point.x = static_cast<float>(acc.x * inv);
-    point.y = static_cast<float>(acc.y * inv);
-    point.z = static_cast<float>(acc.z * inv);
-    point.intensity = static_cast<float>(acc.intensity * inv);
-    owned_now.push_back(point);
+  for (const auto &centroid : fresh_) {
+    owned_now.push_back(toPoint(centroid.position(), centroid.meanIntensity()));
   }
   return owned_now;
 }
@@ -205,27 +201,14 @@ PointCloud OwnedMapBuilder::snapshot() const {
     for (const auto &raw : open_points_) {
       const Eigen::Vector3d p =
           keyframe_from_odom * Eigen::Vector3d(raw.x, raw.y, raw.z);
-      Point point;
-      point.x = static_cast<float>(p.x());
-      point.y = static_cast<float>(p.y());
-      point.z = static_cast<float>(p.z());
-      point.intensity = raw.intensity;
-      cloud.push_back(point);
+      cloud.push_back(toPoint(p, raw.intensity));
     }
     return cloud;
   }
   cloud.reserve(open_.size());
-  for (const auto &acc : open_) {
-    const double inv = 1.0 / static_cast<double>(acc.count);
-    const Eigen::Vector3d p =
-        keyframe_from_odom *
-        Eigen::Vector3d(acc.x * inv, acc.y * inv, acc.z * inv);
-    Point point;
-    point.x = static_cast<float>(p.x());
-    point.y = static_cast<float>(p.y());
-    point.z = static_cast<float>(p.z());
-    point.intensity = static_cast<float>(acc.intensity * inv);
-    cloud.push_back(point);
+  for (const auto &centroid : open_) {
+    const Eigen::Vector3d p = keyframe_from_odom * centroid.position();
+    cloud.push_back(toPoint(p, centroid.meanIntensity()));
   }
   return cloud;
 }
@@ -264,10 +247,7 @@ KeyframeBuilder::onScan(std::int64_t stamp_ns,
   if (const auto trigger =
           selector_.startTrigger(stamp_ns, T_odom_scan, !seed_scan)) {
     if (selector_.hasKeyframe()) {
-      sealed = sealOpen(*trigger == StartTrigger::Angle ? CloseReason::Angle
-                        : *trigger == StartTrigger::Interval
-                            ? CloseReason::Interval
-                            : CloseReason::Distance);
+      sealed = sealOpen(closeReasonOf(*trigger));
     }
     selector_.start(stamp_ns, T_odom_scan);
     open_pose_odom_ = T_odom_scan;

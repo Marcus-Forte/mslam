@@ -172,6 +172,39 @@ TEST(Slam, PredictUsesConfiguredGravityScaleForUnitGravityImu) {
   EXPECT_NEAR(pose[4], 0.0, 1e-6);
 }
 
+// A sample that goes back in time, or comes more than a second after the last
+// one, integrates nothing: it drops the preintegration and the velocity and
+// restarts the IMU clock, so the next sample integrates from it.
+TEST(Slam, AnImuClockJumpRestartsTheIntegration) {
+  constexpr std::uint64_t k_second = 1'000'000'000ULL;
+  for (const std::uint64_t jump : {9 * k_second, 20 * k_second}) {
+    SCOPED_TRACE(jump);
+    auto map = std::make_shared<StaticMap>();
+    mslam::Slam slam(makeSilentLogger(), mslam::SlamConfiguration{}, map);
+
+    msensor::IMUData imu{};
+    imu.az = k_gravity_mps2;
+    imu.header.timestamp = 10 * k_second;
+    slam.Predict(imu);
+    imu.ax = 1.0F;
+    imu.header.timestamp = 10 * k_second + k_second / 2;
+    slam.Predict(imu);
+    ASSERT_GT(slam.state().velocity.x(), 0.0);
+    const double position = slam.state().position.x();
+
+    imu.header.timestamp = jump;
+    slam.Predict(imu);
+    EXPECT_EQ(slam.state().velocity.x(), 0.0);
+    EXPECT_EQ(slam.state().position.x(), position);
+    EXPECT_EQ(slam.preintegrator().deltaTime(), 0.0);
+
+    imu.header.timestamp = jump + k_second / 2;
+    slam.Predict(imu);
+    EXPECT_NEAR(slam.preintegrator().deltaTime(), 0.5, 1e-9);
+    EXPECT_NEAR(slam.state().velocity.x(), 0.5, 1e-6);
+  }
+}
+
 // LiDAR-only path (the default configuration, `with_imu = false`): the scan
 // re-anchors the state on the map and the velocity estimate is dropped on
 // purpose, so the IMU clock restarts too: the first sample after the scan only

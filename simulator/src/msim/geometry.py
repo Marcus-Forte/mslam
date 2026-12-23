@@ -17,7 +17,6 @@ from __future__ import annotations
 import numpy as np
 
 GRAVITY = 9.80665  # m/s^2, the constant mslam uses (ImuMath / imu_acceleration_scale)
-G_WORLD = np.array([0.0, 0.0, -GRAVITY])
 
 
 def rot_z(a):

@@ -8,7 +8,8 @@ namespace {
 
 // Minimum scan points per task; scans shorter than twice this run inline. A
 // live scan has about 1000 points after filtering. 64, 128 and 256 measured
-// the same on living_room_garden at 4 threads (sweep in improvement_tbb.md).
+// the same on living_room_garden at 4 threads (study:
+// docs/engineering_notes.md, "Threads (oneTBB)").
 constexpr std::size_t kSearchGrain = 128;
 
 } // namespace
@@ -30,35 +31,36 @@ void CorrespondenceFinder::find(const IMap &map, const PointCloud &scan,
   correspondences.clear();
   correspondences.reserve(scan.size());
 
-  if (executor_ == nullptr) {
-    for (std::size_t index = 0; index < scan.size(); ++index) {
-      const auto &scan_point = scan[index];
-      const Point query(scan_point.x, scan_point.y, scan_point.z);
-      const auto nearest = map.getClosestNeighbor(query);
-      if (nearest.second >= max_correspondence_distance_squared) {
-        continue;
-      }
+  // The nearest map point of a scan point; reads only the map.
+  const auto nearestTo = [&map](const Point &scan_point) {
+    return map.getClosestNeighbor(
+        Point(scan_point.x, scan_point.y, scan_point.z));
+  };
+  const auto keepWithinGate = [&](const Point &scan_point,
+                                  const IMap::Neighbor &nearest) {
+    if (nearest.second >= max_correspondence_distance_squared) {
+      return;
+    }
+    correspondences.emplace_back(scan_point, nearest.first);
+  };
 
-      correspondences.emplace_back(scan_point, nearest.first);
+  if (executor_ == nullptr) {
+    for (const Point &scan_point : scan) {
+      keepWithinGate(scan_point, nearestTo(scan_point));
     }
   } else {
-    // Same search per index as above, each writing only its own slot; the
-    // gate and the compaction then run in scan order, so the output does not
-    // depend on the thread count.
+    // The same search per index, each writing only its own slot; the gate and
+    // the compaction then run in scan order, so the output does not depend on
+    // the thread count.
     nearest_.resize(scan.size());
-    executor_->forRange(
-        scan.size(), kSearchGrain, [&](std::size_t begin, std::size_t end) {
-          for (std::size_t index = begin; index < end; ++index) {
-            const auto &scan_point = scan[index];
-            nearest_[index] = map.getClosestNeighbor(
-                Point(scan_point.x, scan_point.y, scan_point.z));
-          }
-        });
-    for (std::size_t index = 0; index < scan.size(); ++index) {
-      if (nearest_[index].second >= max_correspondence_distance_squared) {
-        continue;
-      }
-      correspondences.emplace_back(scan[index], nearest_[index].first);
+    executor_->forRange(scan.size(), kSearchGrain,
+                        [&](std::size_t begin, std::size_t end) {
+                          for (std::size_t i = begin; i < end; ++i) {
+                            nearest_[i] = nearestTo(scan[i]);
+                          }
+                        });
+    for (std::size_t i = 0; i < scan.size(); ++i) {
+      keepWithinGate(scan[i], nearest_[i]);
     }
   }
 

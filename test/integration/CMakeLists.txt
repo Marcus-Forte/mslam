@@ -1,5 +1,5 @@
 # End-to-end integration tests: replay a recorded .pbscan through the full SLAM
-# pipeline. They need the untracked recordings, so they are opt-in:
+# pipeline. They are slow and need the recordings (Git LFS), so they are opt-in:
 #
 #   cmake --preset gcc -DMSLAM_INTEGRATION_TESTS=ON
 #   cmake --build --preset build-gcc

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Options.hh"
 #include "mslam/slam/posegraph/PoseGraphBackend.hh"
 
 #include <Eigen/Geometry>

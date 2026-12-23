@@ -48,22 +48,24 @@ TEST(ImuMathTest, RejectsDegenerateAcceleration) {
 }
 
 TEST(ImuMathTest, GravityIsRemovedWhenLevel) {
-  const auto world = toGravityCompensatedWorldAcceleration(
-      Eigen::Vector3d::Zero(), makeAccel(0.0, 0.0, k_gravity_mps2), 1.0);
+  const auto world = gravityCompensatedWorldAcceleration(
+      eulerToRotation(Eigen::Vector3d::Zero()),
+      makeAccel(0.0, 0.0, k_gravity_mps2), 1.0);
   EXPECT_NEAR(world.norm(), 0.0, 1e-5);
 }
 
 TEST(ImuMathTest, AccelerationScaleIsApplied) {
   // A unit-g sensor scaled to m/s^2 should also cancel gravity.
-  const auto world = toGravityCompensatedWorldAcceleration(
-      Eigen::Vector3d::Zero(), makeAccel(0.0, 0.0, 1.0), k_gravity_mps2);
+  const auto world = gravityCompensatedWorldAcceleration(
+      eulerToRotation(Eigen::Vector3d::Zero()), makeAccel(0.0, 0.0, 1.0),
+      k_gravity_mps2);
   EXPECT_NEAR(world.norm(), 0.0, 1e-5);
 }
 
 TEST(ImuMathTest, AccelerationIsRotatedIntoWorldFrame) {
   // Yaw by 90 degrees maps body +x to world +y.
-  const auto world = toGravityCompensatedWorldAcceleration(
-      Eigen::Vector3d(0.0, 0.0, M_PI / 2.0),
+  const auto world = gravityCompensatedWorldAcceleration(
+      eulerToRotation(Eigen::Vector3d(0.0, 0.0, M_PI / 2.0)),
       makeAccel(1.0, 0.0, k_gravity_mps2), 1.0);
   EXPECT_NEAR(world.x(), 0.0, 1e-5);
   EXPECT_NEAR(world.y(), 1.0, 1e-5);

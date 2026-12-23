@@ -2,6 +2,7 @@
 
 #include "mslam/common/State.hh"
 #include "mslam/slam/ImuPreintegration.hh"
+#include "mslam/slam/registration/IcpRounds.hh"
 #include "mslam/slam/registration/IcpWorkspace.hh"
 
 #include "moptim/Manifold.hh"
@@ -15,13 +16,11 @@ namespace mslam {
 /// preintegration factor in a joint optimization of the new state (pose,
 /// velocity, biases) and the previous state's velocity and biases.
 ///
-/// It is deliberately not an IRegistration: it needs the previous state and
-/// the preintegrated IMU measurements, so it has no plain
-/// (state, map, scan) alignment.
+/// Unlike PointToPlaneRegistration it has no plain (state, map, scan)
+/// alignment: it needs the previous state and the preintegrated IMU
+/// measurements.
 class ImuRegistration {
 public:
-  using FirstRoundIncrement = mslam::FirstRoundIncrement;
-
   /// @param executor Runs the normal estimation (nullptr: sequential); give
   /// @p correspondence_finder the same one to parallelize the search too.
   /// @param context The moptim context of the costs (nullptr: a default one).
@@ -44,15 +43,20 @@ public:
                   const PointCloud &scan, const SlamState &prev_state,
                   const ImuPreintegrator &preintegrator);
 
-  const FirstRoundIncrement &lastFirstRound() const { return first_round_; }
+  /// What the last Align() reported; the three accessors below are its parts.
+  const RegistrationReport &lastReport() const { return report_; }
+
+  const FirstRoundIncrement &lastFirstRound() const {
+    return report_.first_round;
+  }
 
   /// The fit of the last Align()'s final pose to its last round's constraints.
-  const RegistrationFit &lastFit() const { return fit_; }
+  const RegistrationFit &lastFit() const { return report_.fit; }
 
-  /// The confidence of the last Align()'s final state (24 dimensions: the
-  /// point-to-plane constraints lastFit() evaluates, and a fresh copy of the
-  /// IMU factor at the final state); invalid when lastFit() is.
-  const RegistrationConfidence &lastConfidence() const { return confidence_; }
+  /// How tightly the scan alone (no IMU term) fixes the last Align()'s final
+  /// pose (ScanTrust). The default (infinite sigmas) when lastFit() is
+  /// invalid.
+  const ScanTrust &lastTrust() const { return report_.trust; }
 
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
@@ -73,9 +77,7 @@ private:
   std::unique_ptr<Solver> solver_;
   /// SE3Manifold x Euclidean(18), shared with the optimizer and its costs.
   std::shared_ptr<const moptim::IManifold<double>> manifold_;
-  FirstRoundIncrement first_round_;
-  RegistrationFit fit_;
-  RegistrationConfidence confidence_;
+  RegistrationReport report_;
 };
 
 } // namespace mslam

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <tsl/robin_map.h>
+#include <vector>
 
 namespace mslam {
 
@@ -37,7 +38,6 @@ public:
   /// that cannot contain a closer point than the best found so far are not
   /// looked up. Returns {0,0,0} at the maximum float distance when the
   /// neighbourhood is empty.
-  /// \todo If query is 3x beyond points, how to indicate to caller?
   Neighbor getClosestNeighbor(const Point &query) const override;
   std::size_t findClosestNeighbors(const Point &query,
                                    std::span<Neighbor> out) const override;
@@ -114,6 +114,13 @@ private:
   };
   AxisGaps computeAxisGaps(const Point &query, const Voxel3 &voxel) const;
 
+  /// The walk both neighbour searches take: the query's own voxel first, then
+  /// the others in shift order, leaving out a voxel whose lower bound is above
+  /// `limit()` (a squared distance, read before each voxel). `visit(shift
+  /// index, point)` is called for every point of the voxels looked up.
+  template <class Limit, class Visit>
+  void searchNeighborhood(const Point &query, Limit limit, Visit visit) const;
+
   std::uint32_t allocateChunk();
   /// \throws std::logic_error naming @p method while the map is frozen.
   void requireWritable(const char *method) const;
@@ -137,5 +144,18 @@ private:
   // Scratch buffer reused by prune() to avoid allocation while evicting.
   std::vector<float> prune_distances_;
 };
+
+/// The search radius, in voxels, that makes a voxel map of a given resolution
+/// answer a nearest-neighbour query out to a gate.
+struct SearchRadius {
+  int voxels = 1;
+  bool clamped = false; ///< The wanted radius was outside the range.
+  double wanted = 1.0;  ///< Before clamping.
+};
+
+/// `ceil(gate / resolution)` clamped to [1, VoxelHashMap::kMaxAdjacentVoxels].
+/// A tolerance of 1e-6 keeps a quotient such as 0.3 / 0.1 (3.0000000000000004,
+/// or 3.00000004 from floats) from costing an extra ring of voxels.
+SearchRadius searchRadiusForGate(double gate_m, double resolution_m);
 
 } // namespace mslam

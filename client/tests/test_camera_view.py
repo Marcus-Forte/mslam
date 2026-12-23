@@ -171,7 +171,6 @@ class ViewerWiringTest(unittest.TestCase):
         camera = next(index for index, name in enumerate(names) if name.startswith("camera"))
         self.assertEqual(names[camera - 1], "button Reset")
         self.assertLess(camera, names.index("folder Set pose"))
-        self.assertLess(camera, names.index("folder Confidence"))
 
     def test_command_line(self) -> None:
         with mock.patch.object(sys, "argv", ["slam_client.py"]):

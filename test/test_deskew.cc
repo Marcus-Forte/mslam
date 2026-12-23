@@ -1,3 +1,6 @@
+#include "DeskewScan.hh"
+#include "mslam/slam/ScanTiming.hh"
+
 #include "mslam/slam/Deskew.hh"
 #include "mslam/slam/ImuScanSync.hh"
 
@@ -56,7 +59,7 @@ TEST(DeskewWithImu, ReturnsEmptyResultForEmptyScan) {
   scan.header.timestamp = 0;
   const std::vector<msensor::IMUData> imu;
 
-  const auto result = mslam::deskew(scan, imu, kDeltaT);
+  const auto result = test::deskew(scan, imu, kDeltaT);
 
   EXPECT_TRUE(result->points.empty());
   EXPECT_EQ(result->header.timestamp, scan.header.timestamp);
@@ -66,10 +69,10 @@ TEST(DeskewWithImu, ThrowsForNonPositiveDeltaTime) {
   const auto scan = makeScan(0, 2);
   const std::vector<msensor::IMUData> imu{makeImu(0, 0.0F, 0.0F, 0.0F)};
 
-  EXPECT_THROW(mslam::deskew(scan, imu, 0.0), std::invalid_argument);
-  EXPECT_THROW(mslam::deskew(scan, imu, -0.1), std::invalid_argument);
+  EXPECT_THROW(test::deskew(scan, imu, 0.0), std::invalid_argument);
+  EXPECT_THROW(test::deskew(scan, imu, -0.1), std::invalid_argument);
   EXPECT_THROW(
-      mslam::deskew(scan, imu, std::numeric_limits<double>::quiet_NaN()),
+      test::deskew(scan, imu, std::numeric_limits<double>::quiet_NaN()),
       std::invalid_argument);
 }
 
@@ -81,7 +84,7 @@ TEST(DeskewWithImu, LeavesScanUnchangedWhenNoImuSamplesFit) {
 
   const std::vector<msensor::IMUData> imu;
 
-  const auto result = mslam::deskew(scan, imu, kDeltaT);
+  const auto result = test::deskew(scan, imu, kDeltaT);
 
   ASSERT_EQ(result->points.size(), scan.points.size());
   for (std::size_t i = 0; i < scan.points.size(); ++i) {
@@ -105,7 +108,7 @@ TEST(DeskewWithImu, IgnoresImuSamplesOutsideScanDuration) {
       // After the scan window: ignored.
       makeImu(3 * kNanoseconds, 0.0F, 0.0F, static_cast<float>(M_PI))};
 
-  const auto result = mslam::deskew(scan, imu, kDeltaT);
+  const auto result = test::deskew(scan, imu, kDeltaT);
 
   // Scan-end frame: point i is rotated by (theta_i - 90 deg); the samples
   // outside the window (pi rad/s) do not contribute.
@@ -130,7 +133,7 @@ TEST(DeskewWithImu, LogsTimingAndSampleCount) {
       std::make_shared<spdlog::sinks::ostream_sink_mt>(log_stream));
   logger->set_level(spdlog::level::debug);
 
-  const auto result = mslam::deskew(scan, imu, kDeltaT, logger);
+  const auto result = test::deskew(scan, imu, kDeltaT, logger);
   logger->flush();
 
   ASSERT_EQ(result->points.size(), 3U);
@@ -151,8 +154,8 @@ TEST(DeskewWithImu, LogsNothingAtInfoLevelEvenWithoutImuSamples) {
       std::make_shared<spdlog::sinks::ostream_sink_mt>(log_stream));
   logger->set_level(spdlog::level::info);
 
-  mslam::deskew(scan, {makeImu(0, 0.0F, 0.0F, 1.0F)}, kDeltaT, logger);
-  mslam::deskew(scan, {}, kDeltaT, logger); // no sample in the window
+  test::deskew(scan, {makeImu(0, 0.0F, 0.0F, 1.0F)}, kDeltaT, logger);
+  test::deskew(scan, {}, kDeltaT, logger); // no sample in the window
   logger->flush();
   EXPECT_TRUE(log_stream.str().empty()) << log_stream.str();
 }
@@ -168,7 +171,7 @@ TEST(DeskewWithImu, KeepsPointsAndMetadataWhenGyroIsZero) {
       makeImu(1234, 0.0F, 0.0F, 0.0F),
       makeImu(1234 + kNanoseconds, 0.0F, 0.0F, 0.0F)};
 
-  const auto result = mslam::deskew(scan, imu, kDeltaT);
+  const auto result = test::deskew(scan, imu, kDeltaT);
 
   ASSERT_EQ(result->points.size(), scan.points.size());
   EXPECT_EQ(result->header.timestamp, scan.header.timestamp);
@@ -186,7 +189,7 @@ TEST(DeskewWithImu, RotatesEarlierPointsWithConstantAngularVelocity) {
   const std::vector<msensor::IMUData> imu{
       makeImu(0, 0.0F, 0.0F, gz), makeImu(kNanoseconds, 0.0F, 0.0F, gz)};
 
-  const auto result = mslam::deskew(scan, imu, kDeltaT);
+  const auto result = test::deskew(scan, imu, kDeltaT);
 
   ASSERT_EQ(result->points.size(), 3U);
   // The last point is in the scan-end frame and is unchanged.
@@ -233,7 +236,7 @@ TEST(DeskewWithImu, ExpressesPointsInTheSensorFrameAtTheScanEnd) {
     imu.push_back(makeImu(t, 0.0F, 0.0F, static_cast<float>(kYawRate)));
   }
 
-  const auto result = mslam::deskew(scan, imu, 1.0 / kRate);
+  const auto result = test::deskew(scan, imu, 1.0 / kRate);
 
   const Eigen::Vector3d expected =
       sensor_to_start(duration).transpose() * landmark;
@@ -255,7 +258,7 @@ TEST(DeskewWithImu, HoldsAngularVelocityBeforeFirstSample) {
   const std::vector<msensor::IMUData> imu{
       makeImu(kNanoseconds / 2, 0.0F, 0.0F, gz)};
 
-  const auto result = mslam::deskew(scan, imu, kDeltaT);
+  const auto result = test::deskew(scan, imu, kDeltaT);
 
   ASSERT_EQ(result->points.size(), 2U);
   // The last point is the reference.
@@ -273,7 +276,7 @@ TEST(DeskewWithImu, UsesEachSampleOverItsOwnInterval) {
       makeImu(0, 0.0F, 0.0F, 0.0F),
       makeImu(kNanoseconds / 2, 0.0F, 0.0F, static_cast<float>(M_PI))};
 
-  const auto result = mslam::deskew(scan, imu, kDeltaT);
+  const auto result = test::deskew(scan, imu, kDeltaT);
 
   ASSERT_EQ(result->points.size(), 3U);
   // First interval uses the zero-rate sample: points 0 and 1 are in the same
@@ -296,7 +299,7 @@ TEST(DeskewWithImu, RotatesAboutYAxis) {
       makeImu(0, 0.0F, static_cast<float>(M_PI), 0.0F),
       makeImu(kNanoseconds / 2, 0.0F, static_cast<float>(M_PI), 0.0F)};
 
-  const auto result = mslam::deskew(scan, imu, kDeltaT);
+  const auto result = test::deskew(scan, imu, kDeltaT);
 
   ASSERT_EQ(result->points.size(), 2U);
   // The last point is the reference: unchanged.
@@ -313,7 +316,7 @@ TEST(DeskewWithImu, AcceptsUnsortedSamples) {
   const std::vector<msensor::IMUData> imu{makeImu(kNanoseconds, 0.0F, 0.0F, gz),
                                           makeImu(0, 0.0F, 0.0F, gz)};
 
-  const auto result = mslam::deskew(scan, imu, kDeltaT);
+  const auto result = test::deskew(scan, imu, kDeltaT);
 
   ASSERT_EQ(result->points.size(), 3U);
   EXPECT_NEAR(result->points[2].x, 1.0F, 1e-5F);
@@ -419,7 +422,7 @@ TEST(Deskew, MemoizedRotationIncrementsMatchTheReferenceBitForBit) {
   }
 
   // The scan-returning overload gives the same points.
-  const auto shared = mslam::deskew(scan, imu, kDelta);
+  const auto shared = test::deskew(scan, imu, kDelta);
   ASSERT_EQ(shared->points.size(), out.size());
   EXPECT_EQ(shared->points[100].x, out[100].x);
 }
@@ -454,6 +457,22 @@ std::vector<std::uint32_t> allIndices(std::size_t count) {
   return indices;
 }
 
+TEST(DeskewModes, TokensRoundTripAndAnUnknownOneHasNoMode) {
+  EXPECT_EQ(mslam::toString(mslam::DeskewMode::Off), "off");
+  EXPECT_EQ(mslam::toString(mslam::DeskewMode::RotationOnly), "rotation-only");
+  EXPECT_EQ(mslam::toString(mslam::DeskewMode::Translation), "translation");
+  for (const auto mode :
+       {mslam::DeskewMode::Off, mslam::DeskewMode::RotationOnly,
+        mslam::DeskewMode::Translation}) {
+    EXPECT_EQ(mslam::parseDeskewMode(mslam::toString(mode)), mode);
+  }
+  EXPECT_EQ(mslam::parseDeskewMode("spline"), std::nullopt);
+  EXPECT_EQ(mslam::parseDeskewMode(""), std::nullopt);
+  EXPECT_EQ(mslam::deskewModeFor(false, true), mslam::DeskewMode::Off);
+  EXPECT_EQ(mslam::deskewModeFor(true, false), mslam::DeskewMode::RotationOnly);
+  EXPECT_EQ(mslam::deskewModeFor(true, true), mslam::DeskewMode::Translation);
+}
+
 TEST(PointOffset, IsTheRoundedTimeOfThePointAndMatchesTheSynchronizersScanEnd) {
   EXPECT_EQ(mslam::pointOffsetNs(0, 200000), 0);
   EXPECT_EQ(mslam::pointOffsetNs(1, 200000), 5000);
@@ -471,7 +490,7 @@ TEST(PointOffset, IsTheRoundedTimeOfThePointAndMatchesTheSynchronizersScanEnd) {
       mslam::Scan scan;
       scan.header.timestamp = 1'700'000'000'123'456'789ULL;
       scan.points.resize(count);
-      const auto end = mslam::ImuScanSynchronizer::scanEndTimestamp(scan, rate);
+      const auto end = mslam::scanEndTimestamp(scan, rate);
       ASSERT_TRUE(end.has_value());
       EXPECT_EQ(static_cast<std::int64_t>(*end - scan.header.timestamp),
                 mslam::pointOffsetNs(count - 1, rate))

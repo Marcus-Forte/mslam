@@ -23,8 +23,6 @@
 // difference) and bounds measured against the mapping rows, see the comments.
 
 #include "ReplayHarness.hh"
-#include "msensor/conversions/lidar_imu_conversions.hh"
-#include "msensor/recorder/scan_player.hh"
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/map/LocalizationMap.hh"
 #include "mslam/map/VoxelHashMap.hh"
@@ -45,7 +43,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <filesystem>
 #include <functional>
 #include <initializer_list>
@@ -60,6 +57,7 @@
 namespace {
 
 using mslam::integration::runLiveLoop;
+using mslam::replay::makeMappingMap;
 
 const std::filesystem::path &sourceDir() {
   static const std::filesystem::path dir{MSLAM_SOURCE_DIR};
@@ -77,9 +75,7 @@ bool hasRecordings(std::initializer_list<const char *> names) {
 }
 
 mslam::SlamConfiguration loadConfig(const std::string &name) {
-  mslam::JsonConfig json(sourceDir() / "test/integration" / name);
-  json.load();
-  return json.getConfig();
+  return mslam::replay::loadSlamConfig(sourceDir() / "test/integration" / name);
 }
 
 std::shared_ptr<spdlog::logger> quietLogger() {
@@ -254,15 +250,6 @@ mslam::Pose3D publishedPose(const mslam::SlamPipeline &pipeline,
   return pose;
 }
 
-std::shared_ptr<mslam::VoxelHashMap>
-makeMap(const mslam::SlamConfiguration &config) {
-  auto map = std::make_shared<mslam::VoxelHashMap>(
-      config.map_parameters.resolution,
-      config.map_parameters.max_points_per_voxel);
-  map->setNumAdjacentVoxelSearch(config.map_parameters.search_radius);
-  return map;
-}
-
 /// The localization start of a map held in memory: what loadLocalizationMap()
 /// builds from a PLY, minus the file.
 mslam::LocalizationStart makeStart(const mslam::SlamConfiguration &config,
@@ -284,137 +271,96 @@ mslam::LocalizationStart makeStart(const mslam::SlamConfiguration &config,
   };
 }
 
-/// The synchronous replay: the recording in file order on this thread, each
-/// scan held until the IMU stream has reached its end (as bench_slam does).
-/// Switches are applied between scans, before the given 1-based scan.
-Outcome replay(mslam::SlamConfiguration config, const ReplayOptions &options,
-               const std::string &recording_name) {
-  const auto logger = quietLogger();
-  config.parameters.num_threads = options.threads;
-  if (options.hint) {
-    config.localization.initial_pose = *options.hint;
-  }
-  SuiteOutput output;
-  Outcome run;
-
-  std::optional<mslam::LocalizationStart> start;
+/// How a run starts: the registration map and, for a localization start, what
+/// the pipeline is given.
+struct Start {
+  std::optional<mslam::LocalizationStart> localization;
   std::shared_ptr<mslam::IMap> registration_map;
-  if (options.map) {
+  std::optional<std::uint64_t> version_at_start; ///< of the frozen map
+};
+
+/// A localization start in @p map when it is set, else a mapping start; sets
+/// config.mode accordingly.
+Start prepareStart(mslam::SlamConfiguration &config, const MapCloud &map,
+                   const std::shared_ptr<spdlog::logger> &logger) {
+  Start start;
+  if (map) {
     config.mode = mslam::SlamMode::Localization;
-    start = makeStart(config, options.map, logger);
-    run.version_at_start = start->map.map().contentVersion();
-    registration_map = start->map.registrationMap();
+    start.localization = makeStart(config, map, logger);
+    start.version_at_start = start.localization->map.map().contentVersion();
+    start.registration_map = start.localization->map.registrationMap();
   } else {
     config.mode = mslam::SlamMode::Mapping;
-    registration_map = makeMap(config);
+    start.registration_map = makeMappingMap(config);
   }
-  mslam::Slam slam(logger, config, registration_map);
-  mslam::SlamPipeline pipeline(slam, config, logger, output, std::move(start));
-  if (options.map) {
-    run.initial_chunks = output.increments_;
+  return start;
+}
+
+/// Switches the mode between two scans and records what that did.
+SwitchRecord applySwitch(mslam::SlamPipeline &pipeline, mslam::Slam &slam,
+                         const SwitchRequest &request,
+                         bool finish_before_localization) {
+  SwitchRecord record;
+  record.scan = request.scan;
+  record.mode = request.mode;
+  record.before = publishedPose(pipeline, slam);
+  record.drained = record.before;
+  mslam::PointCloud frozen;
+  if (request.mode == mslam::SlamMode::Mapping &&
+      pipeline.localizer() != nullptr) {
+    // The points the frozen map holds, to look them up after the switch.
+    frozen = pipeline.localizer()->map().map().getPointCloudRepresentation();
+    record.frozen_points = frozen.size();
   }
-
-  std::optional<std::uint64_t> frozen_version;
-  const auto observeLocalization = [&] {
-    if (pipeline.localizer() == nullptr) {
-      run.states.push_back(-1);
-      return;
-    }
-    const auto version = pipeline.localizer()->map().map().contentVersion();
-    if (!frozen_version) {
-      frozen_version = version;
-    }
-    run.version_constant = run.version_constant && version == frozen_version;
-    const auto state = pipeline.localizer()->state();
-    run.states.push_back(static_cast<int>(state));
-    if (state == mslam::LocalizationState::Lost && !run.first_lost_scan) {
-      run.first_lost_scan = run.scans;
-    }
-  };
-
-  const auto applySwitches = [&](std::size_t next_switch_index) {
-    while (next_switch_index < options.switches.size() &&
-           options.switches[next_switch_index].scan == run.scans + 1) {
-      const SwitchRequest &request = options.switches[next_switch_index++];
-      SwitchRecord record;
-      record.scan = request.scan;
-      record.mode = request.mode;
-      record.before = publishedPose(pipeline, slam);
-      record.drained = record.before;
-      mslam::PointCloud frozen;
-      if (request.mode == mslam::SlamMode::Mapping &&
-          pipeline.localizer() != nullptr) {
-        // The points the frozen map holds, to look them up after the switch.
-        frozen =
-            pipeline.localizer()->map().map().getPointCloudRepresentation();
-        record.frozen_points = frozen.size();
-      }
-      if (request.mode == mslam::SlamMode::Localization &&
-          options.finish_before_localization) {
-        pipeline.finish();
-        record.drained = publishedPose(pipeline, slam);
-      }
-      record.change = pipeline.setMode(request.mode);
-      record.after = publishedPose(pipeline, slam);
-      if (request.mode == mslam::SlamMode::Mapping &&
-          record.change.switched()) {
-        const auto &map = *slam.map();
-        for (const auto &point : frozen) {
-          record.frozen_missing +=
-              map.getClosestNeighbor(point).second > 0.0F ? 1U : 0U;
-        }
-        record.map_points_after = map.getPointCloudRepresentation().size();
-      }
-      run.switches.push_back(std::move(record));
-    }
-    return next_switch_index;
-  };
-
-  std::size_t next_switch = 0;
-  std::deque<mslam::Scan> pending;
-  bool stopped = false;
-  const auto drain = [&](bool flush) {
-    while (!stopped && !pending.empty() &&
-           (flush || pipeline.imuCovers(pending.front()))) {
-      next_switch = applySwitches(next_switch);
-      pipeline.processSyncedScan(pending.front());
-      pending.pop_front();
-      ++run.scans;
-      observeLocalization();
-      stopped = options.max_scans != 0 && run.scans >= options.max_scans;
-    }
-  };
-
-  msensor::ScanPlayer player{recordingPath(recording_name)};
-  while (!stopped && player.next()) {
-    const auto &entry = player.getLastEntry();
-    if (entry.entry_case() == sensors::RecordingEntry::kImu) {
-      pipeline.pushImu(msensor::fromProtobuf(entry.imu()));
-      drain(false);
-    } else if (entry.entry_case() == sensors::RecordingEntry::kScan) {
-      auto scan = msensor::fromProtobuf(entry.scan());
-      if (scan.points.empty()) {
-        continue;
-      }
-      pending.push_back(std::move(scan));
-      drain(false);
-    }
+  if (request.mode == mslam::SlamMode::Localization &&
+      finish_before_localization) {
+    pipeline.finish();
+    record.drained = publishedPose(pipeline, slam);
   }
-  drain(true);
-  pipeline.finish(); // pose graph: seal the last keyframe (no-op otherwise)
+  record.change = pipeline.setMode(request.mode);
+  record.after = publishedPose(pipeline, slam);
+  if (request.mode == mslam::SlamMode::Mapping && record.change.switched()) {
+    const auto &map = *slam.map();
+    for (const auto &point : frozen) {
+      record.frozen_missing +=
+          map.getClosestNeighbor(point).second > 0.0F ? 1U : 0U;
+    }
+    record.map_points_after = map.getPointCloudRepresentation().size();
+  }
+  return record;
+}
 
+/// Per scan: the Localizer's state and whether the frozen map changed.
+/// @p frozen_version is the first content version observed.
+void observeLocalization(const mslam::SlamPipeline &pipeline,
+                         std::optional<std::uint64_t> &frozen_version,
+                         Outcome &run) {
+  if (pipeline.localizer() == nullptr) {
+    run.states.push_back(-1);
+    return;
+  }
+  const auto version = pipeline.localizer()->map().map().contentVersion();
+  if (!frozen_version) {
+    frozen_version = version;
+  }
+  run.version_constant = run.version_constant && version == frozen_version;
+  const auto state = pipeline.localizer()->state();
+  run.states.push_back(static_cast<int>(state));
+  if (state == mslam::LocalizationState::Lost && !run.first_lost_scan) {
+    run.first_lost_scan = run.scans;
+  }
+}
+
+/// What every kind of replay reads once the pipeline is done.
+void collectOutcome(const mslam::SlamPipeline &pipeline,
+                    const mslam::Slam &slam, const SuiteOutput &output,
+                    Outcome &run) {
   const auto result = pipeline.backendResult();
   run.rows = mslam::resolveTrajectory(pipeline.scanRecords(), result.get());
   run.final_pose = publishedPose(pipeline, slam);
-  run.final_transform = pipeline.mapFromOdom() * slam.getTransform();
   run.transformed_scans = output.transformedScans();
   run.increments = output.increments_;
-  run.resets = output.resets_;
-  run.clears = output.clears_;
-  run.keyframe_resets = output.keyframe_resets_;
   run.modes = output.modes_;
-  run.published = concatenate(output);
-  run.map_points = slam.map()->getPointCloudRepresentation().size();
   for (const auto &segment : pipeline.modeSegments()) {
     run.segment_modes.push_back(segment.mode);
     run.segment_starts.push_back(segment.start_ns);
@@ -427,6 +373,52 @@ Outcome replay(mslam::SlamConfiguration config, const ReplayOptions &options,
     run.confirmed_scan = pipeline.localizationConfirmedScan();
     run.version_at_end = localizer->map().map().contentVersion();
   }
+}
+
+/// The synchronous replay (replayThroughPipeline(), as bench_slam runs it),
+/// with the switches applied between scans, before the given 1-based scan.
+Outcome replay(mslam::SlamConfiguration config, const ReplayOptions &options,
+               const std::string &recording_name) {
+  const auto logger = quietLogger();
+  config.parameters.num_threads = options.threads;
+  if (options.hint) {
+    config.localization.initial_pose = *options.hint;
+  }
+  SuiteOutput output;
+  Outcome run;
+
+  Start start = prepareStart(config, options.map, logger);
+  run.version_at_start = start.version_at_start;
+  mslam::Slam slam(logger, config, start.registration_map);
+  mslam::SlamPipeline pipeline(slam, config, logger, output,
+                               std::move(start.localization));
+  if (options.map) {
+    run.initial_chunks = output.increments_;
+  }
+
+  std::optional<std::uint64_t> frozen_version;
+  std::size_t next_switch = 0;
+  mslam::replay::replayThroughPipeline(
+      pipeline, recordingPath(recording_name), [&](const mslam::Scan &scan) {
+        while (next_switch < options.switches.size() &&
+               options.switches[next_switch].scan == run.scans + 1) {
+          run.switches.push_back(
+              applySwitch(pipeline, slam, options.switches[next_switch++],
+                          options.finish_before_localization));
+        }
+        pipeline.processSyncedScan(scan);
+        ++run.scans;
+        observeLocalization(pipeline, frozen_version, run);
+        return options.max_scans == 0 || run.scans < options.max_scans;
+      });
+
+  collectOutcome(pipeline, slam, output, run);
+  run.final_transform = pipeline.mapFromOdom() * slam.getTransform();
+  run.resets = output.resets_;
+  run.clears = output.clears_;
+  run.keyframe_resets = output.keyframe_resets_;
+  run.published = concatenate(output);
+  run.map_points = slam.map()->getPointCloudRepresentation().size();
   return run;
 }
 
@@ -443,31 +435,19 @@ LiveRun replayLive(mslam::SlamConfiguration config, int threads,
                    const MapCloud &map, const std::string &recording_name) {
   const auto logger = quietLogger();
   config.parameters.num_threads = threads;
-  config.mode = mslam::SlamMode::Localization;
   SuiteOutput output;
-  auto start = makeStart(config, map, logger);
+  Start start = prepareStart(config, map, logger);
   LiveRun live;
-  live.run.version_at_start = start.map.map().contentVersion();
-  mslam::Slam slam(logger, config, start.map.registrationMap());
-  mslam::SlamPipeline pipeline(slam, config, logger, output, std::move(start));
+  live.run.version_at_start = start.version_at_start;
+  mslam::Slam slam(logger, config, start.registration_map);
+  mslam::SlamPipeline pipeline(slam, config, logger, output,
+                               std::move(start.localization));
   live.run.initial_chunks = output.increments_;
   live.outcome =
       runLiveLoop(pipeline, config, logger, recordingPath(recording_name),
                   [&output] { return output.transformedScans(); });
-  const auto result = pipeline.backendResult();
   live.run.scans = pipeline.timings().scans;
-  live.run.rows =
-      mslam::resolveTrajectory(pipeline.scanRecords(), result.get());
-  live.run.final_pose = publishedPose(pipeline, slam);
-  live.run.transformed_scans = output.transformedScans();
-  live.run.increments = output.increments_;
-  live.run.localized = pipeline.localizer() != nullptr;
-  if (live.run.localized) {
-    live.run.state = pipeline.localizer()->state();
-    live.run.counters = pipeline.localizer()->counters();
-    live.run.version_at_end =
-        pipeline.localizer()->map().map().contentVersion();
-  }
+  collectOutcome(pipeline, slam, output, live.run);
   return live;
 }
 
@@ -485,18 +465,10 @@ LiveRun replayLiveWithRequests(mslam::SlamConfiguration config, int threads,
   const auto logger = quietLogger();
   config.parameters.num_threads = threads;
   SuiteOutput output;
-  std::optional<mslam::LocalizationStart> start;
-  std::shared_ptr<mslam::IMap> registration_map;
-  if (map) {
-    config.mode = mslam::SlamMode::Localization;
-    start = makeStart(config, map, logger);
-    registration_map = start->map.registrationMap();
-  } else {
-    config.mode = mslam::SlamMode::Mapping;
-    registration_map = makeMap(config);
-  }
-  mslam::Slam slam(logger, config, registration_map);
-  mslam::SlamPipeline pipeline(slam, config, logger, output, std::move(start));
+  Start start = prepareStart(config, map, logger);
+  mslam::Slam slam(logger, config, start.registration_map);
+  mslam::SlamPipeline pipeline(slam, config, logger, output,
+                               std::move(start.localization));
   LiveRun live;
   live.outcome = runLiveLoop(
       pipeline, config, logger, recordingPath(recording_name),
@@ -507,25 +479,8 @@ LiveRun replayLiveWithRequests(mslam::SlamConfiguration config, int threads,
         }
       });
   pipeline.finish(); // pose graph: seal the last keyframe, as the replay does
-  const auto result = pipeline.backendResult();
   live.run.scans = pipeline.timings().scans;
-  live.run.rows =
-      mslam::resolveTrajectory(pipeline.scanRecords(), result.get());
-  live.run.final_pose = publishedPose(pipeline, slam);
-  live.run.transformed_scans = output.transformedScans();
-  live.run.increments = output.increments_;
-  live.run.modes = output.modes_;
-  live.run.localized = pipeline.localizer() != nullptr;
-  if (const auto *localizer = pipeline.localizer()) {
-    live.run.state = localizer->state();
-    live.run.counters = localizer->counters();
-    live.run.accepted_scan = pipeline.localizationAcceptedScan();
-    live.run.confirmed_scan = pipeline.localizationConfirmedScan();
-  }
-  for (const auto &segment : pipeline.modeSegments()) {
-    live.run.segment_modes.push_back(segment.mode);
-    live.run.segment_starts.push_back(segment.start_ns);
-  }
+  collectOutcome(pipeline, slam, output, live.run);
   live.status = output.status_;
   return live;
 }

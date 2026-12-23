@@ -8,7 +8,7 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 
 ## Where to look
 - `docs/engineering_notes.md`: the detail behind every rule here (files, tests, measurements, history). Search it by topic before changing that area; do not read it whole.
-- `docs/arch.md`: architecture (time convention, deskew, IMU fusion modes, confidence, pose graph, localization, switching modes).
+- `docs/arch.md`: architecture (time convention, deskew, IMU fusion modes, trust, pose graph, localization, switching modes).
 - `readme.md`: user guide (config keys, tools and their options, localization, RPC streams, benchmarks).
 - `backlog.md`: open issues and plans. `requirements.md`: requirements. `docs/localization_history.md`: localization design and measurements. `docs/study_manual.md`: onboarding manual, not kept in step.
 
@@ -29,7 +29,6 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - `playback_publisher -f <file>.pbscan [-s speed] [-p port] [--autoplay]` (target `replay-server`) and `remote_recorder -a <host:port>` (target `remote-recorder`): msensor tools, wired in `cmake/msensor_tools.cmake`.
 - `mslam -c config/mslam.jsonc`: live run. `remote_scanner` is `"local"` for the on-board Mid360 or the `host:port` of a sensor server. The owner edits `config/mslam.jsonc` for live runs; do not gate on its contents.
 - `bench_align`, `bench_coverage`, `test/localization_{align,basin,truth}.py`: localization. Run `test/localization_truth.py --check` (host) after any change to localization or to the simulator's conventions.
-- `register_scans2d` is `EXCLUDE_FROM_ALL`.
 
 ## Rules to keep
 - **Same results:** a refactor must keep `bench_slam` poses equal to the last digit, against a baseline binary of the same toolchain (compiler, flags and CPU change the last digits). After a change near `IcpWorkspace`, `VoxelHashMap`, `SlamPipeline` or the output interface, check odometry, pose graph and `register_scans`. Compare timings as minima over interleaved runs; the host is noisy.
@@ -38,10 +37,10 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - **Clients never alter the algorithm:** connecting, disconnecting or a slow client may not change a result or hold up the SLAM thread; only the explicit commands Start, Stop, Reset, SetPose and SetMode act on it. The camera relay follows it: started by the config, its own thread and connection, no SLAM-thread lock.
 - **Pose graph:** the front end stays in the odom frame and `T_map_odom` is applied on the output side only. `ISlamOutput` is called from the SLAM thread only. `clearMap()` re-sends the map, `reset()` clears map and keyframes and bumps the keyframe epoch. The loop policy is left as it is by the owner's choice.
 - **Localization:** the frozen map is never written, and `contentVersion()` stays constant while localizing. The map frame must be z up. A map extended by a switch is fixed background (no loop closure against it). Reset in any mode is an empty mapping run without seed scans; `SetPose` is how to keep the map.
-- **Confidence is read-only:** it is computed after the solve and may change nothing in it. A new sensor supplies its own named residual group (`docs/arch.md`, "Adding a sensor").
+- **Trust is read-only:** the trust numbers are computed after the solve, from the scan match alone, and may change nothing in it. Keep them few and plain (owner, 2026-12-23): two sigmas and one flag, no per-sensor breakdown. Adding a sensor: `docs/arch.md`, "Trust in the pose".
 - **IMU extrinsic:** samples are converted where they enter (`pushImu`), and the state stays in the LiDAR frame. Without the `imu_extrinsic` key they stay untouched, bit-identical. It is not set in the `test/integration/` configs, on purpose.
 - **Translation deskew** (`preprocessor.deskew_translation`) is on by default in a config file when `deskew`, `imu` and `points_per_second` are on; the struct default stays false.
-- **`SlamServer`:** keep the SLAM-thread calls (`updateMapIncrement`, `reset`, ...) O(1), and never hold `map_increment_mutex_` while concatenating or writing. `StreamMap` offsets are absolute within an epoch.
+- **`SlamServer`:** keep the SLAM-thread calls (`updateMapIncrement`, `reset`, ...) O(1), and never hold a stream's mutex (`MapStream`, `KeyframeStream`, `LatestValue`) while concatenating or writing. `StreamMap` offsets are absolute within an epoch.
 - **TUM and CSV stamps:** a TUM row is keyed by the scan end, a `--trajectory` CSV row by the header stamp. Stamps are integer ns, never through a double. Record a changed convention in the TUM header (`tumHeaderLines()`).
 - Config parsing rejects removed keys (`slam.backend`, `sycl`) and unknown `pose_graph` keys.
 
@@ -86,7 +85,7 @@ Details and shares of the run time: engineering notes, "Known open issues"; more
 - `SlamState` stores Euler angles (singular at ±90° pitch).
 - A scan is inserted into the map even when registration found no correspondences. There is no robust loss and no planarity check on the normals.
 - LiDAR residuals have unit weight; `kImuWeight` is hard-coded and the IMU noise parameters are not in the config.
-- `SlamServer::map_history_` grows without bound.
+- The map history of `MapStream` grows without bound.
 - `main.cc` requests a remote scan queue of 5, but its comment says `SensorInput` keeps only the newest scan (owner to decide).
 - Untuned: the pose-graph loop settings and the localization Lost / recover thresholds.
 - Not verified: the `pi5` preset, the Docker image on a Pi 5, `GetTransformedScan` and `GetMapIncrements`.
@@ -94,7 +93,7 @@ Details and shares of the run time: engineering notes, "Known open issues"; more
 ## Repo layout gotchas
 - Use msensor's `msensor::` names, in C++ and for CMake targets; it has no others.
 - `third_party/` are submodules and show as modified in git status. `msensor` is maintained in-house; `moptim` and `robin-map` are external.
-- `slam_io` (gRPC/protobuf: `SlamServer.cc`, `Conversion.cc`, `PointCloudIO.cc`) does not link moptim; link it where those are used.
+- `slam_io` (gRPC/protobuf: `SlamServer.cc`, `src/slam/server/`, `Conversion.cc`, `PlyIO.cc`, `PbscanIO.cc`, `PointCloudIO.cc`) does not link moptim; link it where those are used.
 - `client/` is the live Python viewer (uv). After a `.proto` change regenerate only `slam_pb2*`, with the command in `client/README.md`.
 - `viewer/` is the TypeScript browser PLY viewer. Run `npm ci`, `npm run build` and `npm test` in the dev container: `node_modules/` is installed for Linux.
 - Docker: `deployment/Dockerfile` (SLAM; its runtime stage needs `libtbb12`) and `deployment/DockerfileViewer`.

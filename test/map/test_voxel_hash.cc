@@ -21,6 +21,16 @@ protected:
   std::unique_ptr<VoxelHashMap> map_;
 };
 
+/// Up to @p count neighbors of @p query, nearest first, as
+/// IMap::findClosestNeighbors() fills them.
+static std::vector<IMap::Neighbor>
+closestNeighbors(const IMap &map, const Point &query, int count) {
+  std::vector<IMap::Neighbor> neighbors(
+      count > 0 ? static_cast<std::size_t>(count) : 0);
+  neighbors.resize(map.findClosestNeighbors(query, neighbors));
+  return neighbors;
+}
+
 TEST_F(TestVoxelHashMap, test_max_points_per_bucket) {
 
   for (int i = 0; i < 10; ++i) {
@@ -138,7 +148,7 @@ TEST_F(TestVoxelHashMap, query_multiple_closest_neighbors) {
   map_->setNumAdjacentVoxelSearch(1);
   map_->addScan(scan);
 
-  const auto neighbors = map_->getClosestNNeighbors({0.0, 0.0, 0.0}, 3);
+  const auto neighbors = closestNeighbors(*map_, {0.0, 0.0, 0.0}, 3);
   ASSERT_EQ(neighbors.size(), 3);
 
   EXPECT_NEAR(neighbors[0].first.x, 0.1, 1e-5);
@@ -153,7 +163,7 @@ TEST_F(TestVoxelHashMap, query_multiple_closest_neighbors) {
 }
 
 TEST_F(TestVoxelHashMap, query_multiple_neighbors_invalid_count) {
-  const auto neighbors = map_->getClosestNNeighbors({0.0, 0.0, 0.0}, 0);
+  const auto neighbors = closestNeighbors(*map_, {0.0, 0.0, 0.0}, 0);
   EXPECT_TRUE(neighbors.empty());
 }
 
@@ -335,7 +345,7 @@ TEST(VoxelHashMapSearch, ClosestNNeighborsMatchExhaustiveSearch) {
     for (const int count : {1, 3, 5, 12}) {
       for (const auto &query : randomCloud(rng, 1500, 1.3F, false)) {
         const auto candidates = reference.sortedCandidates(query);
-        const auto result = map.getClosestNNeighbors(query, count);
+        const auto result = closestNeighbors(map, query, count);
         const auto expected_size =
             std::min<size_t>(candidates.size(), static_cast<size_t>(count));
         ASSERT_EQ(result.size(), expected_size);
@@ -497,7 +507,7 @@ TEST(VoxelHashMapFreeze, ReadsKeepWorkingWhileFrozen) {
   std::array<IMap::Neighbor, 2> out{};
   EXPECT_EQ(map.findClosestNeighbors({0.3F, 0.5F, 0.5F}, out), 2U);
   EXPECT_EQ(map.getPointCloudRepresentation().size(), 3U);
-  EXPECT_EQ(map.getClosestNNeighbors({0.3F, 0.5F, 0.5F}, 5).size(), 2U);
+  EXPECT_EQ(closestNeighbors(map, {0.3F, 0.5F, 0.5F}, 5).size(), 2U);
   EXPECT_EQ(map.size(), 3U);
 }
 
@@ -696,4 +706,18 @@ TEST(VoxelHashMapOccupancy, AgreesWithThePointsOfTheMapAfterPruning) {
   map.prune({0.0F, 0.0F, 0.0F}, 1.0F, 0);
   EXPECT_TRUE(map.isOccupied({0.2F, 0.2F, 0.2F}));
   EXPECT_FALSE(map.isOccupied({9.2F, 0.2F, 0.2F}));
+}
+
+TEST(SearchRadiusForGate, IsTheCeilingWithATolerance) {
+  EXPECT_EQ(searchRadiusForGate(0.3, 0.1).voxels, 3); // 3.0000000000000004
+  EXPECT_EQ(searchRadiusForGate(1.0, 0.25).voxels, 4);
+  EXPECT_EQ(searchRadiusForGate(0.3, 0.25).voxels, 2);
+  EXPECT_FALSE(searchRadiusForGate(1.0, 0.25).clamped);
+  // At least one voxel, at most the map's limit.
+  EXPECT_EQ(searchRadiusForGate(0.01, 0.25).voxels, 1);
+  EXPECT_FALSE(searchRadiusForGate(0.01, 0.25).clamped);
+  const SearchRadius clamped = searchRadiusForGate(1.0, 0.1);
+  EXPECT_EQ(clamped.voxels, VoxelHashMap::kMaxAdjacentVoxels);
+  EXPECT_TRUE(clamped.clamped);
+  EXPECT_EQ(clamped.wanted, 10.0);
 }

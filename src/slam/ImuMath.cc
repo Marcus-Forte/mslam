@@ -1,5 +1,4 @@
 #include "mslam/slam/ImuMath.hh"
-#include "mslam/slam/Transform.hh"
 #include <cmath>
 
 namespace mslam {
@@ -20,14 +19,6 @@ gravityCompensatedWorldAcceleration(const Eigen::Matrix3d &rotation,
                   Eigen::Vector3d(imu_data.ax, imu_data.ay, imu_data.az));
   world_acceleration.z() -= k_gravity_mps2;
   return world_acceleration;
-}
-
-Eigen::Vector3d
-toGravityCompensatedWorldAcceleration(const Eigen::Vector3d &euler_rotation,
-                                      const msensor::IMUData &imu_data,
-                                      double acceleration_scale) {
-  return gravityCompensatedWorldAcceleration(eulerToRotation(euler_rotation),
-                                             imu_data, acceleration_scale);
 }
 
 std::optional<Eigen::Vector2d>

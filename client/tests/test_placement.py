@@ -7,18 +7,19 @@ import numpy as np
 
 from tests import helpers  # noqa: F401  (puts the client directory on sys.path)
 
-from geometry import euler_xyz_to_wxyz  # noqa: E402
+from geometry import (  # noqa: E402
+    euler_xyz_to_wxyz,
+    matrix_heading,
+    matrix_to_wxyz,
+    rotation_about_z,
+    wxyz_to_matrix,
+)
 from placement import (  # noqa: E402
     candidate_transform,
     click_to_map_point,
-    degrees_to_radians,
-    heading_of,
-    matrix_to_wxyz,
     move_scan,
     ray_plane_point,
-    rotation_about_z,
     wrap_angle,
-    wxyz_to_matrix,
 )
 
 
@@ -27,21 +28,15 @@ def pose(x: float, y: float, z: float, roll: float = 0.0, pitch: float = 0.0, ya
 
 
 class HeadingTest(unittest.TestCase):
-    def test_degrees_go_on_the_wire_in_radians(self) -> None:
-        self.assertAlmostEqual(degrees_to_radians(90.0), math.pi / 2)
-        self.assertAlmostEqual(degrees_to_radians(-180.0), -math.pi)
-        self.assertEqual(degrees_to_radians(0.0), 0.0)
-        self.assertAlmostEqual(degrees_to_radians(14.9), 0.26, places=3)
-
     def test_heading_is_the_horizontal_direction_of_the_x_axis(self) -> None:
         for yaw in (0.0, 0.7, -2.0, 3.0):
-            self.assertAlmostEqual(heading_of(rotation_about_z(yaw)), yaw)
+            self.assertAlmostEqual(matrix_heading(rotation_about_z(yaw)), yaw)
         # A tilted sensor: the x axis pitched up 30 degrees keeps its horizontal direction.
         r = rotation_about_z(1.0) @ wxyz_to_matrix(euler_xyz_to_wxyz(0.0, -0.5, 0.0))
-        self.assertAlmostEqual(heading_of(r), 1.0, places=6)
+        self.assertAlmostEqual(matrix_heading(r), 1.0, places=6)
 
     def test_a_vertical_x_axis_has_no_heading(self) -> None:
-        self.assertIsNone(heading_of(wxyz_to_matrix(euler_xyz_to_wxyz(0.0, -math.pi / 2, 0.0))))
+        self.assertIsNone(matrix_heading(wxyz_to_matrix(euler_xyz_to_wxyz(0.0, -math.pi / 2, 0.0))))
 
     def test_wrap(self) -> None:
         self.assertAlmostEqual(wrap_angle(3 * math.pi / 2), -math.pi / 2)
@@ -63,7 +58,7 @@ class CandidateTest(unittest.TestCase):
         wxyz, position = candidate_transform(prior, x=-3.0, y=4.0, heading=2.0)
         np.testing.assert_allclose(position, [-3.0, 4.0, 0.4])
         r = wxyz_to_matrix(wxyz)
-        self.assertAlmostEqual(heading_of(r), 2.0, places=9)
+        self.assertAlmostEqual(matrix_heading(r), 2.0, places=9)
         # Tilt: the world z axis seen from the sensor is unchanged by a rotation about world z.
         np.testing.assert_allclose(r.T @ [0, 0, 1], wxyz_to_matrix(prior[0]).T @ [0, 0, 1], atol=1e-9)
 
@@ -81,7 +76,7 @@ class MoveScanTest(unittest.TestCase):
     def test_the_candidate_equal_to_the_prior_changes_nothing(self) -> None:
         prior = pose(1.0, 2.0, 0.3, roll=0.1, pitch=0.05, yaw=0.9)
         points = np.array([[1.0, 2.0, 0.3], [3.0, -1.0, 2.0], [-4.0, 5.0, 0.0]])
-        candidate = candidate_transform(prior, 1.0, 2.0, heading_of(wxyz_to_matrix(prior[0])))
+        candidate = candidate_transform(prior, 1.0, 2.0, matrix_heading(wxyz_to_matrix(prior[0])))
         np.testing.assert_allclose(move_scan(points, prior, candidate), points, atol=1e-9)
 
     def test_a_translation_moves_every_point_by_it(self) -> None:

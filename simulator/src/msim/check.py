@@ -6,6 +6,7 @@ import io
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Any, Callable
 
 import grpc
 import numpy as np
@@ -36,6 +37,15 @@ class StreamStats:
     def rate_hz(self) -> float:
         span = (self.last_ns - self.first_ns) * 1e-9
         return (self.count - 1) / span if self.count > 1 and span > 0 else 0.0
+
+    def dt_text(self) -> str:
+        dts = np.array(self.dts) * 1e-6 if self.dts else np.zeros(1)
+        return f"dt min/mean/max {dts.min():.3f}/{dts.mean():.3f}/{dts.max():.3f} ms"
+
+    def order_text(self) -> str:
+        """The end of a report line: what was lost or out of order, and how the stream ended."""
+        return (f"seq gaps {self.gaps} ({self.missing} lost), non-monotonic {self.non_monotonic}, "
+                f"{'clean end' if self.ended_cleanly else 'open'}{' ERROR ' + self.error if self.error else ''}")
 
 
 @dataclass
@@ -68,21 +78,15 @@ class CheckReport:
         if not self.camera_available:
             return "Camera: not available (the server answered UNAVAILABLE)"
         c = self.camera
-        dts = np.array(c.dts) * 1e-6 if c.dts else np.zeros(1)
         sizes = ", ".join(f"{w}x{h}" for w, h in sorted(self.camera_sizes)) or "-"
-        return (f"Camera: {c.count} frames, sim rate {c.rate_hz():.2f} Hz, dt min/mean/max "
-                f"{dts.min():.3f}/{dts.mean():.3f}/{dts.max():.3f} ms, size {sizes}, encoding "
+        return (f"Camera: {c.count} frames, sim rate {c.rate_hz():.2f} Hz, {c.dt_text()}, size {sizes}, encoding "
                 f"{', '.join(sorted(self.camera_encodings)) or '-'}, JPEG decode errors {self.camera_decode_errors}, "
-                f"seq gaps {c.gaps} ({c.missing} lost), non-monotonic {c.non_monotonic}, "
-                f"{'clean end' if c.ended_cleanly else 'open'}{' ERROR ' + c.error if c.error else ''}")
+                f"{c.order_text()}")
 
     def format(self) -> str:
         def line(name: str, s: StreamStats, spacing_ms: float) -> str:
-            dts = np.array(s.dts) * 1e-6 if s.dts else np.zeros(1)
-            return (f"{name}: {s.count} msgs, sim rate {s.rate_hz():.2f} Hz, dt min/mean/max "
-                    f"{dts.min():.3f}/{dts.mean():.3f}/{dts.max():.3f} ms (nominal {spacing_ms}), "
-                    f"seq gaps {s.gaps} ({s.missing} lost), non-monotonic {s.non_monotonic}, "
-                    f"{'clean end' if s.ended_cleanly else 'open'}{' ERROR ' + s.error if s.error else ''}")
+            return (f"{name}: {s.count} msgs, sim rate {s.rate_hz():.2f} Hz, {s.dt_text()} (nominal {spacing_ms}), "
+                    f"{s.order_text()}")
         pts = self.points or [0]
         out = [line("IMU ", self.imu, 5.0), line("Scan", self.scan, 48.0),
                self.camera_line(),
@@ -113,6 +117,30 @@ def _track(st: StreamStats, ts: int, seq: int, last_seq: list[int | None]) -> No
     st.count += 1
 
 
+def _consume(stats: StreamStats, subscribe: Callable[[], Any], on_message: Callable[[Any], None],
+             enough: Callable[[], bool], optional: bool = False) -> bool:
+    """Read one stream until it ends or `enough()` says so after a message, keeping `stats`.
+
+    False when an `optional` stream is one the server does not have (UNAVAILABLE); any other failure is in
+    `stats.error`."""
+    last_seq: list[int | None] = [None]
+    try:
+        call = subscribe()
+        for m in call:
+            _track(stats, m.header.timestamp, m.header.sequence_number, last_seq)
+            on_message(m)
+            if enough():
+                call.cancel()
+                return True
+        stats.ended_cleanly = True
+    except grpc.RpcError as e:
+        if optional and e.code() == grpc.StatusCode.UNAVAILABLE and "not available" in (e.details() or ""):
+            return False
+        if e.code() != grpc.StatusCode.CANCELLED:
+            stats.error = f"{e.code().name}: {e.details()}"
+    return True
+
+
 def run_check(target: str, seconds: float = 5.0, max_scans: int | None = None,
               imu_queue: int = 1000, scan_queue: int = 5, camera_queue: int = 5) -> CheckReport:
     """Subscribe to the streams for `seconds` of wall time (or until `max_scans` scans / end of stream)."""
@@ -121,80 +149,55 @@ def run_check(target: str, seconds: float = 5.0, max_scans: int | None = None,
     channel = grpc.insecure_channel(target, options=[("grpc.max_receive_message_length", 64 * 1024 * 1024)])
     miss = [0, 0]
     min_int = [10**9]
-    lock = threading.Lock()
+
+    def enough_scans() -> bool:
+        return max_scans is not None and rep.scan.count >= max_scans
+
+    def on_imu(m) -> None:
+        rep.last_imu_az_g = m.az
+        acc = (m.ax, m.ay, m.az)
+        for i in range(3):
+            rep.accel_min[i] = min(rep.accel_min[i], acc[i])
+            rep.accel_max[i] = max(rep.accel_max[i], acc[i])
+            rep.gyro_abs_max[i] = max(rep.gyro_abs_max[i], abs((m.gx, m.gy, m.gz)[i]))
+        n = (acc[0] ** 2 + acc[1] ** 2 + acc[2] ** 2) ** 0.5
+        rep.accel_norm = [min(rep.accel_norm[0], n), max(rep.accel_norm[1], n)]
+
+    def on_scan(m) -> None:
+        if rep.scan.count == 1:
+            rep.imu_before_scan_ns = rep.imu.first_ns
+        rep.points.append(len(m.x))
+        inten = np.asarray(m.intensity)
+        hit = inten > 0
+        miss[0] += int((~hit).sum())
+        miss[1] += len(inten)
+        if hit.any():
+            min_int[0] = min(min_int[0], int(inten[hit].min()))
+
+    def on_frame(m) -> None:
+        from PIL import Image
+        rep.camera_encodings.add(camera_pb2.CameraEncoding.Name(m.encoding))
+        rep.camera_sizes.add((m.width, m.height))
+        try:
+            with Image.open(io.BytesIO(m.image_data)) as im:
+                im.load()
+                if im.format != "JPEG" or im.size != (m.width, m.height):
+                    rep.camera_decode_errors += 1
+        except Exception:   # PIL raises several types for a broken file
+            rep.camera_decode_errors += 1
 
     def imu_worker() -> None:
-        last: list[int | None] = [None]
-        try:
-            call = imu_pb2_grpc.ImuServiceStub(channel).getImuData(imu_pb2.ImuStreamRequest(max_queued_samples=imu_queue))
-            for m in call:
-                _track(rep.imu, m.header.timestamp, m.header.sequence_number, last)
-                rep.last_imu_az_g = m.az
-                acc = (m.ax, m.ay, m.az)
-                for i in range(3):
-                    rep.accel_min[i] = min(rep.accel_min[i], acc[i])
-                    rep.accel_max[i] = max(rep.accel_max[i], acc[i])
-                    rep.gyro_abs_max[i] = max(rep.gyro_abs_max[i], abs((m.gx, m.gy, m.gz)[i]))
-                n = (acc[0] ** 2 + acc[1] ** 2 + acc[2] ** 2) ** 0.5
-                rep.accel_norm = [min(rep.accel_norm[0], n), max(rep.accel_norm[1], n)]
-                if stop.is_set():
-                    call.cancel()
-                    return
-            rep.imu.ended_cleanly = True
-        except grpc.RpcError as e:
-            if e.code() != grpc.StatusCode.CANCELLED:
-                rep.imu.error = f"{e.code().name}: {e.details()}"
+        _consume(rep.imu, lambda: imu_pb2_grpc.ImuServiceStub(channel).getImuData(
+            imu_pb2.ImuStreamRequest(max_queued_samples=imu_queue)), on_imu, stop.is_set)
 
     def scan_worker() -> None:
-        last: list[int | None] = [None]
-        try:
-            call = lidar_pb2_grpc.LidarServiceStub(channel).getLidarScan(lidar_pb2.LidarStreamRequest(max_queued_samples=scan_queue))
-            for m in call:
-                with lock:
-                    if rep.scan.count == 0:
-                        rep.imu_before_scan_ns = rep.imu.first_ns
-                    _track(rep.scan, m.header.timestamp, m.header.sequence_number, last)
-                    rep.points.append(len(m.x))
-                    inten = np.asarray(m.intensity)
-                    hit = inten > 0
-                    miss[0] += int((~hit).sum())
-                    miss[1] += len(inten)
-                    if hit.any():
-                        min_int[0] = min(min_int[0], int(inten[hit].min()))
-                if stop.is_set() or (max_scans is not None and rep.scan.count >= max_scans):
-                    call.cancel()
-                    return
-            rep.scan.ended_cleanly = True
-        except grpc.RpcError as e:
-            if e.code() != grpc.StatusCode.CANCELLED:
-                rep.scan.error = f"{e.code().name}: {e.details()}"
+        _consume(rep.scan, lambda: lidar_pb2_grpc.LidarServiceStub(channel).getLidarScan(
+            lidar_pb2.LidarStreamRequest(max_queued_samples=scan_queue)), on_scan,
+            lambda: stop.is_set() or enough_scans())
 
     def camera_worker() -> None:
-        from PIL import Image
-        last: list[int | None] = [None]
-        try:
-            call = camera_pb2_grpc.CameraServiceStub(channel).getCameraFrame(
-                camera_pb2.CameraStreamRequest(max_queued_samples=camera_queue))
-            for m in call:
-                _track(rep.camera, m.header.timestamp, m.header.sequence_number, last)
-                rep.camera_encodings.add(camera_pb2.CameraEncoding.Name(m.encoding))
-                rep.camera_sizes.add((m.width, m.height))
-                try:
-                    with Image.open(io.BytesIO(m.image_data)) as im:
-                        im.load()
-                        if im.format != "JPEG" or im.size != (m.width, m.height):
-                            rep.camera_decode_errors += 1
-                except Exception:   # PIL raises several types for a broken file
-                    rep.camera_decode_errors += 1
-                if stop.is_set():
-                    call.cancel()
-                    return
-            rep.camera.ended_cleanly = True
-        except grpc.RpcError as e:
-            if e.code() == grpc.StatusCode.UNAVAILABLE and "not available" in (e.details() or ""):
-                rep.camera_available = False
-            elif e.code() != grpc.StatusCode.CANCELLED:
-                rep.camera.error = f"{e.code().name}: {e.details()}"
+        rep.camera_available = _consume(rep.camera, lambda: camera_pb2_grpc.CameraServiceStub(channel).getCameraFrame(
+            camera_pb2.CameraStreamRequest(max_queued_samples=camera_queue)), on_frame, stop.is_set, optional=True)
 
     t0 = time.perf_counter()
     threads = [threading.Thread(target=f, daemon=True) for f in (imu_worker, scan_worker, camera_worker)]
@@ -202,7 +205,7 @@ def run_check(target: str, seconds: float = 5.0, max_scans: int | None = None,
         t.start()
     deadline = t0 + seconds
     while time.perf_counter() < deadline and any(t.is_alive() for t in threads):
-        if max_scans is not None and rep.scan.count >= max_scans:
+        if enough_scans():
             break
         time.sleep(0.02)
     stop.set()

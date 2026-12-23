@@ -3,6 +3,7 @@
 #include "mslam/slam/CorrespondenceFinderLogger.hh"
 #include "mslam/slam/ImuMath.hh"
 #include "mslam/slam/Transform.hh"
+#include "mslam/slam/localization/AlignmentDecision.hh"
 
 #include <algorithm>
 #include <chrono>
@@ -17,51 +18,30 @@ namespace mslam {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-using Matrix6d = Eigen::Matrix<double, 6, 6>;
 
 double elapsedMs(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start)
       .count();
 }
 
-// What the coarse stage and the fine stage leave of one distinct result.
-struct Refined {
-  std::size_t candidate = 0;
-  Eigen::Affine3d coarse_pose = Eigen::Affine3d::Identity();
-  Eigen::Affine3d fine_pose = Eigen::Affine3d::Identity();
-  RegistrationFit fit;
-  Matrix6d information = Matrix6d::Zero(); // H of the fresh fit's constraints
-  bool plausible = false;
-};
-
-// Whether two poses are distinct results: farther apart than the distance, or
-// rotated against each other by more than the angle.
-bool separated(const Eigen::Affine3d &a, const Eigen::Affine3d &b,
-               double distance, double angle) {
-  if ((a.translation() - b.translation()).norm() > distance) {
-    return true;
+// How many of the points, moved by the pose, fall into an occupied voxel.
+std::size_t occupancyScore(const VoxelHashMap &map, const Eigen::Affine3d &pose,
+                           const PointCloud &points) {
+  const Eigen::Matrix3d r = pose.linear();
+  const Eigen::Vector3d t = pose.translation();
+  std::size_t count = 0;
+  for (const Point &point : points) {
+    const double x = point.x;
+    const double y = point.y;
+    const double z = point.z;
+    const Point moved(
+        static_cast<float>(r(0, 0) * x + r(0, 1) * y + r(0, 2) * z + t.x()),
+        static_cast<float>(r(1, 0) * x + r(1, 1) * y + r(1, 2) * z + t.y()),
+        static_cast<float>(r(2, 0) * x + r(2, 1) * y + r(2, 2) * z + t.z()),
+        point.intensity);
+    count += map.isOccupied(moved) ? 1U : 0U;
   }
-  const Eigen::Matrix3d relative =
-      a.linear().transpose() * b.linear(); // not auto: no dangling block
-  return Eigen::AngleAxisd(relative).angle() > angle;
-}
-
-// H = sum [n; r x n][n; r x n]^T over the constraints [q, n] of a fresh fit,
-// with r = q - centre (sensor-centred, so the figures do not depend on where
-// the map's origin is). In constraint order.
-Matrix6d pointToPlaneInformation(
-    std::span<const Eigen::Matrix<double, 6, 1>> constraints,
-    const Eigen::Vector3d &centre) {
-  Matrix6d information = Matrix6d::Zero();
-  for (const auto &constraint : constraints) {
-    const Eigen::Vector3d r = constraint.head<3>() - centre;
-    const Eigen::Vector3d n = constraint.tail<3>();
-    Eigen::Matrix<double, 6, 1> row;
-    row.head<3>() = n;
-    row.tail<3>() = r.cross(n);
-    information += row * row.transpose();
-  }
-  return information;
+  return count;
 }
 
 void validateParameters(const InitialAlignerParameters &p) {
@@ -89,17 +69,6 @@ void validateParameters(const InitialAlignerParameters &p) {
 }
 
 } // namespace
-
-SearchRadius searchRadiusForGate(double gate_m, double resolution_m) {
-  SearchRadius radius;
-  radius.wanted = std::ceil(gate_m / resolution_m * (1.0 - 1e-6));
-  const double clamped =
-      std::clamp(radius.wanted, 1.0,
-                 static_cast<double>(VoxelHashMap::kMaxAdjacentVoxels));
-  radius.voxels = static_cast<int>(clamped);
-  radius.clamped = clamped != radius.wanted;
-  return radius;
-}
 
 InitialAlignerParameters InitialAlignerParameters::fromLocalization(
     const LocalizationParameters &localization) {
@@ -146,32 +115,6 @@ coarseMapParameters(const InitialAlignerParameters &parameters,
   coarse.max_points_per_voxel = parameters.coarse_max_points_per_voxel;
   coarse.search_radius = radius.voxels;
   return coarse;
-}
-
-std::string_view toString(AlignmentReason reason) {
-  switch (reason) {
-  case AlignmentReason::Accepted:
-    return "accepted";
-  case AlignmentReason::TooFewPoints:
-    return "too_few_points";
-  case AlignmentReason::NoGravity:
-    return "no_gravity";
-  case AlignmentReason::SearchTooLarge:
-    return "search_too_large";
-  case AlignmentReason::NoConvergence:
-    return "no_convergence";
-  case AlignmentReason::TooFewMatches:
-    return "too_few_matches";
-  case AlignmentReason::LowMatchedFraction:
-    return "low_matched_fraction";
-  case AlignmentReason::HighRms:
-    return "high_rms";
-  case AlignmentReason::Ambiguous:
-    return "ambiguous";
-  case AlignmentReason::Degenerate:
-    return "degenerate";
-  }
-  return "unknown";
 }
 
 std::optional<std::vector<double>> alignmentHeadings(double heading,
@@ -303,41 +246,59 @@ InitialAlignment InitialAligner::align(const IMap &fine,
                                        const Eigen::Vector3d &specific_force,
                                        const AlignmentHint &hint) {
   const auto start = Clock::now();
-  const InitialAlignerParameters &p = parameters_;
-
   if (!isValidHint(hint)) {
     throw std::invalid_argument(
         "InitialAligner::align: the hint must be finite with sigmas >= 0");
   }
-
   InitialAlignment out;
   out.window_points = window.size();
-  const auto finish = [&](AlignmentReason reason) {
-    out.reason = reason;
-    out.times.total_ms = elapsedMs(start);
-    return std::move(out);
-  };
+  out.reason = search(fine, coarse, window, specific_force, hint, out);
+  out.times.total_ms = elapsedMs(start);
+  return out;
+}
 
-  // a. Thin the window for both stages.
-  auto stage = Clock::now();
-  filter_.apply(window, -1.0F, static_cast<float>(p.coarse_voxel),
+AlignmentReason InitialAligner::search(const IMap &fine,
+                                       const VoxelHashMap &coarse,
+                                       const PointCloud &window,
+                                       const Eigen::Vector3d &specific_force,
+                                       const AlignmentHint &hint,
+                                       InitialAlignment &out) {
+  thinWindow(window, out);
+  if (fine_window_.size() < parameters_.min_matches) {
+    return AlignmentReason::TooFewPoints;
+  }
+  // The orientation every candidate shares (roll and pitch) is a function of
+  // the heading and the gravity direction.
+  if (!rotationFromHeadingAndGravity(hint.pose.heading, specific_force)) {
+    return AlignmentReason::NoGravity;
+  }
+  std::vector<Eigen::Affine3d> starts;
+  if (const auto failure =
+          generateCandidates(hint, specific_force, out, starts)) {
+    return *failure;
+  }
+  scoreCandidates(coarse, starts, out);
+  refineCoarse(coarse, starts, out);
+  refineFine(fine, out);
+  return decideAlignment(out, parameters_);
+}
+
+void InitialAligner::thinWindow(const PointCloud &window,
+                                InitialAlignment &out) {
+  const auto stage = Clock::now();
+  filter_.apply(window, -1.0F, static_cast<float>(parameters_.coarse_voxel),
                 DownsampleFilter::VoxelGrid, 0.0F, coarse_window_);
-  filter_.apply(window, -1.0F, static_cast<float>(p.fine_voxel),
+  filter_.apply(window, -1.0F, static_cast<float>(parameters_.fine_voxel),
                 DownsampleFilter::VoxelGrid, 0.0F, fine_window_);
   out.coarse_points = coarse_window_.size();
   out.fine_points = fine_window_.size();
   out.times.thinning_ms = elapsedMs(stage);
-  if (fine_window_.size() < p.min_matches) {
-    return finish(AlignmentReason::TooFewPoints);
-  }
+}
 
-  // b. The orientation every candidate shares (roll and pitch) is a function
-  // of the heading and the gravity direction.
-  if (!rotationFromHeadingAndGravity(hint.pose.heading, specific_force)) {
-    return finish(AlignmentReason::NoGravity);
-  }
-
-  // c. The candidates: position index x heading count + heading index.
+std::optional<AlignmentReason> InitialAligner::generateCandidates(
+    const AlignmentHint &hint, const Eigen::Vector3d &specific_force,
+    InitialAlignment &out, std::vector<Eigen::Affine3d> &starts) const {
+  const InitialAlignerParameters &p = parameters_;
   const auto headings = alignmentHeadings(hint.pose.heading, hint.heading_sigma,
                                           p.heading_step, p.max_candidates);
   const auto offsets =
@@ -351,19 +312,20 @@ InitialAlignment InitialAligner::align(const IMap &fine,
                   "candidates); narrow the hint's sigmas or raise "
                   "init_max_candidates",
                   p.max_candidates);
-    return finish(AlignmentReason::SearchTooLarge);
+    return AlignmentReason::SearchTooLarge;
   }
+  // Position index x heading count + heading index.
   const std::size_t candidate_count = headings->size() * offsets->size();
   out.candidate_count = candidate_count;
   out.candidates.resize(candidate_count);
-  std::vector<Eigen::Affine3d> starts(candidate_count);
+  starts.resize(candidate_count);
   for (std::size_t position = 0; position < offsets->size(); ++position) {
     for (std::size_t h = 0; h < headings->size(); ++h) {
       const std::size_t index = position * headings->size() + h;
       const auto rotation =
           rotationFromHeadingAndGravity((*headings)[h], specific_force);
-      if (!rotation) { // cannot happen once the check of b. passed
-        return finish(AlignmentReason::NoGravity);
+      if (!rotation) { // cannot happen once search() passed its check
+        return AlignmentReason::NoGravity;
       }
       Eigen::Affine3d pose = Eigen::Affine3d::Identity();
       pose.linear() = *rotation;
@@ -375,52 +337,42 @@ InitialAlignment InitialAligner::align(const IMap &fine,
       out.candidates[index].offset = (*offsets)[position];
     }
   }
+  return std::nullopt;
+}
 
-  // d. Score: the coarse-thinned window moved by each candidate, counted where
-  // the coarse map's voxel is occupied. One slot per candidate, so the result
-  // does not depend on the thread count.
-  stage = Clock::now();
-  std::vector<std::size_t> scores(candidate_count, 0);
+void InitialAligner::scoreCandidates(const VoxelHashMap &coarse,
+                                     std::span<const Eigen::Affine3d> starts,
+                                     InitialAlignment &out) const {
+  const auto stage = Clock::now();
+  // One slot per candidate, so the result does not depend on the thread count.
   const auto score_range = [&](std::size_t begin, std::size_t end) {
     for (std::size_t c = begin; c < end; ++c) {
-      const Eigen::Matrix3d r = starts[c].linear();
-      const Eigen::Vector3d t = starts[c].translation();
-      std::size_t count = 0;
-      for (const Point &point : coarse_window_) {
-        const double x = point.x;
-        const double y = point.y;
-        const double z = point.z;
-        const Point moved(
-            static_cast<float>(r(0, 0) * x + r(0, 1) * y + r(0, 2) * z + t.x()),
-            static_cast<float>(r(1, 0) * x + r(1, 1) * y + r(1, 2) * z + t.y()),
-            static_cast<float>(r(2, 0) * x + r(2, 1) * y + r(2, 2) * z + t.z()),
-            point.intensity);
-        count += coarse.isOccupied(moved) ? 1U : 0U;
-      }
-      scores[c] = count;
+      out.candidates[c].score =
+          occupancyScore(coarse, starts[c], coarse_window_);
     }
   };
   if (executor_) {
-    executor_->forRange(candidate_count, 1, score_range);
+    executor_->forRange(starts.size(), 1, score_range);
   } else {
-    score_range(0, candidate_count);
-  }
-  for (std::size_t c = 0; c < candidate_count; ++c) {
-    out.candidates[c].score = scores[c];
+    score_range(0, starts.size());
   }
   out.times.scoring_ms = elapsedMs(stage);
+}
 
-  // e. Coarse stage: the best scores first, ties to the lower index, until
-  // enough distinct results exist or the budget of ICPs is spent.
-  stage = Clock::now();
-  std::vector<std::size_t> order(candidate_count);
+void InitialAligner::refineCoarse(const VoxelHashMap &coarse,
+                                  std::span<const Eigen::Affine3d> starts,
+                                  InitialAlignment &out) {
+  const InitialAlignerParameters &p = parameters_;
+  const auto stage = Clock::now();
+  std::vector<std::size_t> order(starts.size());
   std::iota(order.begin(), order.end(), std::size_t{0});
   std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-    return scores[a] != scores[b] ? scores[a] > scores[b] : a < b;
+    const std::size_t score_a = out.candidates[a].score;
+    const std::size_t score_b = out.candidates[b].score;
+    return score_a != score_b ? score_a > score_b : a < b;
   });
-  std::vector<Refined> results;
   for (const std::size_t index : order) {
-    if (results.size() >= p.refine_candidates ||
+    if (out.results.size() >= p.refine_candidates ||
         out.coarse_refinements >= p.max_refinements) {
       break;
     }
@@ -429,138 +381,38 @@ InitialAlignment InitialAligner::align(const IMap &fine,
     const Eigen::Affine3d pose = toAffine(coarse_registration_.Align(
         toSlamState(starts[index]), coarse, coarse_window_));
     const bool duplicate = std::any_of(
-        results.begin(), results.end(), [&](const Refined &earlier) {
-          return !separated(earlier.coarse_pose, pose, p.separation_distance,
-                            p.separation_angle);
+        out.results.begin(), out.results.end(),
+        [&](const AlignmentResult &earlier) {
+          return !distinctPoses(earlier.coarse_pose, pose,
+                                p.separation_distance, p.separation_angle);
         });
     if (!duplicate) {
-      Refined refined;
-      refined.candidate = index;
-      refined.coarse_pose = pose;
-      results.push_back(refined);
+      AlignmentResult result;
+      result.candidate = index;
+      result.coarse_pose = pose;
+      out.results.push_back(result);
     }
   }
   out.times.coarse_ms = elapsedMs(stage);
-  out.distinct_results = results.size();
+  out.distinct_results = out.results.size();
+}
 
-  // f. Fine stage: ICP on the fine map from each coarse result, then a fresh
-  // fit, and the information of its constraints.
-  stage = Clock::now();
-  for (Refined &result : results) {
-    result.fine_pose = toAffine(fine_registration_.Align(
+void InitialAligner::refineFine(const IMap &fine, InitialAlignment &out) {
+  const auto stage = Clock::now();
+  for (AlignmentResult &result : out.results) {
+    result.fine.pose = toAffine(fine_registration_.Align(
         toSlamState(result.coarse_pose), fine, fine_window_));
-    result.fit = measureFit(fit_, fine, fine_window_, result.fine_pose);
-    result.information = pointToPlaneInformation(
-        fit_.planeInputs(), result.fine_pose.translation());
-    result.plausible = result.fit.matched >= p.min_matches &&
-                       result.fit.matchedFraction() >= p.min_matched_fraction;
+    result.fine.fit = measureFit(fit_, fine, fine_window_, result.fine.pose);
+    // measureFit() built fit_'s constraints at the pose, so no delta; centred
+    // on the sensor, the figures do not depend on the map's origin.
+    result.information = fit_.informationAfter(Eigen::Affine3d::Identity(),
+                                               result.fine.pose.translation())
+                             .information;
+    result.plausible =
+        result.fine.fit.matched >= parameters_.min_matches &&
+        result.fine.fit.matchedFraction() >= parameters_.min_matched_fraction;
   }
   out.times.fine_ms = elapsedMs(stage);
-
-  out.results.reserve(results.size());
-  for (const Refined &result : results) {
-    AlignmentResult entry;
-    entry.candidate = result.candidate;
-    entry.coarse_pose = result.coarse_pose;
-    entry.fine = {result.fine_pose, result.fit};
-    entry.plausible = result.plausible;
-    out.results.push_back(entry);
-  }
-
-  // g. Decision.
-  const bool any_plausible =
-      std::any_of(results.begin(), results.end(),
-                  [](const Refined &result) { return result.plausible; });
-  std::size_t best = 0;
-  if (any_plausible) {
-    bool found = false;
-    for (std::size_t i = 0; i < results.size(); ++i) {
-      if (results[i].plausible &&
-          (!found || results[i].fit.rms_m < results[best].fit.rms_m)) {
-        best = i;
-        found = true;
-      }
-    }
-  } else {
-    for (std::size_t i = 1; i < results.size(); ++i) {
-      if (results[i].fit.matched > results[best].fit.matched) {
-        best = i;
-      }
-    }
-  }
-  const Refined &chosen = results[best];
-  out.has_pose = true;
-  out.pose = chosen.fine_pose;
-  out.fit = chosen.fit;
-
-  // Degeneracy of the best, reported whatever the verdict.
-  if (chosen.fit.matched > 0) {
-    out.has_information = true;
-    const double matched = static_cast<double>(chosen.fit.matched);
-    const Eigen::SelfAdjointEigenSolver<Matrix6d> all(chosen.information);
-    for (int i = 0; i < 6; ++i) {
-      out.eigenvalues[static_cast<std::size_t>(i)] = all.eigenvalues()(i);
-    }
-    const Eigen::Matrix3d translation_block =
-        chosen.information.topLeftCorner<3, 3>();
-    const Eigen::Matrix3d rotation_block =
-        chosen.information.bottomRightCorner<3, 3>();
-    out.translation_information =
-        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(translation_block)
-            .eigenvalues()(0) /
-        matched;
-    out.rotation_information =
-        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(rotation_block)
-            .eigenvalues()(0) /
-        matched;
-  }
-
-  // The runner-up: a plausible result that is not the same place as the best.
-  if (any_plausible) {
-    std::optional<std::size_t> runner;
-    for (std::size_t i = 0; i < results.size(); ++i) {
-      if (i == best || !results[i].plausible ||
-          !separated(results[i].fine_pose, chosen.fine_pose,
-                     p.separation_distance, p.separation_angle)) {
-        continue;
-      }
-      if (!runner || results[i].fit.rms_m < results[*runner].fit.rms_m) {
-        runner = i;
-      }
-    }
-    if (runner) {
-      out.runner_up =
-          AlignedPose{results[*runner].fine_pose, results[*runner].fit};
-      const double best_rms = chosen.fit.rms_m;
-      const double runner_rms = results[*runner].fit.rms_m;
-      out.uniqueness = best_rms > 0.0
-                           ? runner_rms / best_rms
-                           : (runner_rms > 0.0 ? out.uniqueness : 1.0);
-    }
-  }
-
-  if (std::all_of(results.begin(), results.end(), [](const Refined &result) {
-        return result.fit.matched == 0;
-      })) {
-    return finish(AlignmentReason::NoConvergence);
-  }
-  if (!any_plausible) {
-    return finish(chosen.fit.matched < p.min_matches
-                      ? AlignmentReason::TooFewMatches
-                      : AlignmentReason::LowMatchedFraction);
-  }
-  if (chosen.fit.rms_m > p.max_rms) {
-    return finish(AlignmentReason::HighRms);
-  }
-  if (out.runner_up &&
-      out.runner_up->fit.rms_m <= p.uniqueness_ratio * chosen.fit.rms_m) {
-    return finish(AlignmentReason::Ambiguous);
-  }
-  if (out.translation_information < p.min_translation_information ||
-      out.rotation_information < p.min_rotation_information) {
-    return finish(AlignmentReason::Degenerate);
-  }
-  return finish(AlignmentReason::Accepted);
 }
 
 } // namespace mslam

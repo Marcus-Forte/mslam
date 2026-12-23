@@ -58,9 +58,7 @@ protected:
                                 const std::string &top_extra = "") {
     const auto path = dir_ / "config.jsonc";
     std::ofstream(path) << configText(slam_extra, map_extra, top_extra);
-    mslam::JsonConfig config(path);
-    config.load();
-    return config.getConfig();
+    return mslam::loadConfig(path);
   }
 
   std::filesystem::path dir_;
@@ -222,9 +220,7 @@ TEST_F(JsonConfigTest, PoseGraphRejectsAnUnknownKeyAndNamesIt) {
 TEST(ShippedConfigs, LoadThroughJsonConfig) {
   const std::filesystem::path root = MSLAM_SOURCE_DIR;
   const auto load_file = [](const std::filesystem::path &path) {
-    mslam::JsonConfig config(path);
-    config.load();
-    return config.getConfig();
+    return mslam::loadConfig(path);
   };
   // The owner edits config/mslam.jsonc for live runs (the strategy included),
   // so only require that it loads, whichever strategy it selects.
@@ -411,9 +407,7 @@ protected:
     text.replace(at, from.size(), to);
     const auto path = dir_ / "edited.jsonc";
     std::ofstream(path) << text;
-    mslam::JsonConfig config(path);
-    config.load();
-    return config.getConfig();
+    return mslam::loadConfig(path);
   }
 
   static constexpr const char *kDeskewOn = "\"deskew\": true,";
@@ -447,11 +441,11 @@ TEST_F(DeskewTranslationConfigTest, IsOffWithoutAnErrorWhenAbsentAndImuIsOff) {
   text.replace(text.find(from), from.size(), "\"imu\": false,");
   const auto path = dir_ / "no_imu_no_key.jsonc";
   std::ofstream(path) << text;
-  mslam::JsonConfig config(path);
-  ASSERT_NO_THROW(config.load());
-  EXPECT_FALSE(config.getConfig().with_imu);
-  EXPECT_TRUE(config.getConfig().preprocessor.deskew);
-  EXPECT_FALSE(config.getConfig().preprocessor.deskew_translation);
+  mslam::SlamConfiguration config;
+  ASSERT_NO_THROW(config = mslam::loadConfig(path));
+  EXPECT_FALSE(config.with_imu);
+  EXPECT_TRUE(config.preprocessor.deskew);
+  EXPECT_FALSE(config.preprocessor.deskew_translation);
 }
 
 TEST_F(DeskewTranslationConfigTest, IsOffWhenAbsentAndDeskewIsOff) {
@@ -524,9 +518,8 @@ TEST_F(DeskewTranslationConfigTest, NeedsTheImu) {
   text.replace(text.find(key), key.size(), kTranslationOn);
   const auto path = dir_ / "no_imu.jsonc";
   std::ofstream(path) << text;
-  mslam::JsonConfig config(path);
   try {
-    config.load();
+    mslam::loadConfig(path);
     FAIL() << "accepted deskew_translation without the IMU";
   } catch (const std::runtime_error &error) {
     const std::string message = error.what();
@@ -811,8 +804,7 @@ TEST_F(JsonConfigTest, ALocalizationStartNeedsTheImuAndTheLidar) {
     text.replace(at, from.size(), to);
     const auto path = dir_ / "variant.jsonc";
     std::ofstream(path) << text;
-    mslam::JsonConfig config(path);
-    config.load();
+    mslam::loadConfig(path);
   };
   EXPECT_NO_THROW(write(R"("imu": true)", R"("imu": true)"));
   try {

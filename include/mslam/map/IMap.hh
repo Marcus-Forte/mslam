@@ -5,18 +5,17 @@
 #include <cstdint>
 #include <optional>
 #include <span>
-#include <vector>
 
 namespace mslam {
 
 /**
  * @brief A map of points that scans are registered against.
  *
- * Threading contract: getClosestNeighbor() and findClosestNeighbors() (and so
- * getClosestNNeighbors()) must be safe to call from several threads at once
- * while no non-const method runs; the registrations rely on it to search in
- * parallel during an alignment. getPointCloudRepresentation() is excluded: it
- * may rebuild a cached copy, so it must not run concurrently with anything.
+ * Threading contract: getClosestNeighbor() and findClosestNeighbors() must be
+ * safe to call from several threads at once while no non-const method runs;
+ * the registrations rely on it to search in parallel during an alignment.
+ * getPointCloudRepresentation() is excluded: it may rebuild a cached copy, so
+ * it must not run concurrently with anything.
  */
 class IMap {
 public:
@@ -63,26 +62,8 @@ public:
                                            std::span<Neighbor> out) const = 0;
 
   /**
-   * @brief Return up to the closest N neighbors to the query point.
-   *
-   * Convenience wrapper around findClosestNeighbors() that allocates the
-   * result. Returns an empty vector when N <= 0 or when no candidates are
-   * available.
-   *
-   * @param query Query point in map coordinates.
-   * @param N Maximum number of neighbors to return.
-   * @return Up to N nearest neighbors ordered by distance.
-   */
-  std::vector<Neighbor> getClosestNNeighbors(const Point &query, int N) const {
-    std::vector<Neighbor> neighbors(N > 0 ? static_cast<std::size_t>(N) : 0);
-    neighbors.resize(findClosestNeighbors(query, neighbors));
-    return neighbors;
-  }
-
-  /**
-   * @brief Get a Point Cloud Representation. Copy might be made.
-   *
-   * @return PointCloud
+   * @brief The points of the map. An implementation may build the copy on
+   * request, so this must not run concurrently with anything (see above).
    */
   virtual const PointCloud &getPointCloudRepresentation() const = 0;
 
@@ -125,8 +106,8 @@ public:
    * compare for equality only.
    *
    * The default, std::nullopt, means "unknown": the content may change
-   * without notice, so nothing derived from the map may be reused. That is
-   * today's behaviour, and what the maps of the tests return.
+   * without notice, so nothing derived from the map may be reused. A map
+   * that does not override this returns it.
    *
    * @return The version, or std::nullopt if the map does not keep one.
    */

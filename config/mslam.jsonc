@@ -59,7 +59,7 @@
         "num_threads": 4,
         // Estimator (optional, default "odometry" = LiDAR-inertial odometry only):
         //   "odometry": the odometry alone
-        //   "N": the same odometry plus keyframes, loop closure and a
+        //   "pose_graph": the same odometry plus keyframes, loop closure and a
         //                 pose-graph back end (see "pose_graph" below)
         // Start mode (optional, default "mapping"): "localization" needs a map
         // ("localization" block below, or --map). Switchable at runtime (SetMode).

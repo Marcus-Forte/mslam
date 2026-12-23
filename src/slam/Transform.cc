@@ -4,13 +4,6 @@
 
 namespace mslam {
 
-Eigen::Affine2d toAffine(double x, double y, double theta) {
-  Eigen::Affine2d transform = Eigen::Affine2d::Identity();
-  transform.translate(Eigen::Vector2d{x, y});
-  transform.rotate(theta);
-  return transform;
-}
-
 /// \todo optimize SO3 operations
 Eigen::Affine3d toAffine(double x, double y, double z, double rx, double ry,
                          double rz) {
@@ -49,6 +42,23 @@ SlamState toSlamState(const Eigen::Affine3d &pose) {
   return state;
 }
 
+SlamState toSlamState(const Pose3D &pose) {
+  SlamState state;
+  state.position = pose.head<3>().transpose();
+  state.rotation = pose.tail<3>().transpose();
+  return state;
+}
+
+Pose3D toPose3D(const Eigen::Affine3d &pose) {
+  const Eigen::Matrix3d rotation = pose.linear();
+  const Eigen::Vector3d translation = pose.translation();
+  const Eigen::Vector3d euler = rotationToEuler(rotation);
+  Pose3D out;
+  out << translation.x(), translation.y(), translation.z(), euler.x(),
+      euler.y(), euler.z();
+  return out;
+}
+
 /// \todo how to prevent conversions to double?
 void transformCloud(const Eigen::Affine3d &transform, PointCloud &cloud_out) {
 
@@ -58,17 +68,6 @@ void transformCloud(const Eigen::Affine3d &transform, PointCloud &cloud_out) {
     pt.x = transformed_scan_pt.x();
     pt.y = transformed_scan_pt.y();
     pt.z = transformed_scan_pt.z();
-  });
-}
-
-/// \todo how to prevent conversions to double?
-void transformCloud(const Eigen::Affine2d &transform, PointCloud &cloud_out) {
-
-  std::for_each(cloud_out.begin(), cloud_out.end(), [&](auto &pt) {
-    const Eigen::Vector2d point_eigen{pt.x, pt.y};
-    const Eigen::Vector2d transformed_scan_pt = transform * point_eigen;
-    pt.x = transformed_scan_pt.x();
-    pt.y = transformed_scan_pt.y();
   });
 }
 

@@ -1,9 +1,9 @@
 add_library(slam 
-registration/PointToPointRegistration.cc
 registration/PointToPlaneRegistration.cc
 registration/ImuRegistration.cc
 registration/IcpWorkspace.cc
-registration/RegistrationConfidence.cc
+registration/ScanTrust.cc
+localization/AlignmentDecision.cc
 localization/InitialAligner.cc
 localization/Localizer.cc
 CorrespondenceFinder.cc
@@ -21,8 +21,11 @@ ImuScanSync.cc
 ../utils/Timing.cc
 ../utils/Parallel.cc
 SlamPipeline.cc
-ConfidenceMonitor.cc
+SlamPipelineModes.cc
+StatusReport.cc
+TrustMonitor.cc
 DenseCloud.cc
+Trajectory.cc
 ScanTrajectory.cc
 TumTrajectory.cc
 SlamRunner.cc
@@ -31,7 +34,9 @@ MapProvenance.cc
 posegraph/PoseGraphOptimizer.cc
 posegraph/KeyframeBuilder.cc
 posegraph/LoopCloser.cc
-posegraph/PoseGraphBackend.cc)
+posegraph/PoseGraphLog.cc
+posegraph/PoseGraphBackend.cc
+posegraph/PoseGraphPublisher.cc)
 target_link_libraries(slam
   PUBLIC spdlog::spdlog maps moptim
   PRIVATE msensor::msensor)
@@ -46,7 +51,13 @@ add_library(slam_io
 SlamServer.cc
 CameraRelay.cc
 Conversion.cc
-PointCloudIO.cc)
+PointCloudIO.cc
+PlyIO.cc
+PbscanIO.cc
+server/KeyframeStream.cc
+server/MapStream.cc
+server/StatusConversion.cc
+server/StreamCursor.cc)
 target_link_libraries(slam_io
   PUBLIC spdlog::spdlog slam_grpc
   PRIVATE msensor::msensor msensor::scan_recorder msensor::sensors_proto

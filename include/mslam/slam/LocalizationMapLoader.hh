@@ -1,7 +1,7 @@
 #pragma once
 
 #include "mslam/common/Points.hh"
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/slam/SlamPipeline.hh"
 
 #include <cstddef>

@@ -137,11 +137,8 @@ def write_hint(path: Path, recording: Path, x: float, y: float, yaw: float) -> N
 # sweep
 
 
-def sweep(args: argparse.Namespace) -> int:
-    work = Path(args.workdir)
-    (work / "runs").mkdir(parents=True, exist_ok=True)
-    min_distance = (args.min_distance if args.min_distance is not None
-                    else min_distance_of(Path(args.mapping_config)))
+def sweep_cases(args: argparse.Namespace) -> list[tuple[float, float, float, float, float]]:
+    """(gate, resolution, position error, its direction, heading error) of every run of the grid."""
     cases = []
     for gate in args.gates:
         for resolution in args.resolutions:
@@ -153,15 +150,25 @@ def sweep(args: argparse.Namespace) -> int:
                 for angle in angles:
                     for heading in args.headings:
                         cases.append((gate, resolution, position, angle, heading))
-    done: set = set()
+    return cases
+
+
+def cases_in(path: Path) -> set:
+    """The cases a sweep CSV already holds."""
+    with path.open() as handle:
+        return {(float(row["gate_m"]), float(row["resolution_m"]),
+                 float(row["hint_position_m"]), float(row["hint_direction_deg"]),
+                 float(row["hint_heading_deg"])) for row in csv.DictReader(handle)}
+
+
+def sweep(args: argparse.Namespace) -> int:
+    work = Path(args.workdir)
+    (work / "runs").mkdir(parents=True, exist_ok=True)
+    min_distance = (args.min_distance if args.min_distance is not None
+                    else min_distance_of(Path(args.mapping_config)))
     out = Path(args.out)
-    if args.resume and out.exists():
-        with out.open() as handle:
-            for row in csv.DictReader(handle):
-                done.add((float(row["gate_m"]), float(row["resolution_m"]),
-                          float(row["hint_position_m"]), float(row["hint_direction_deg"]),
-                          float(row["hint_heading_deg"])))
-    cases = [c for c in cases if c not in done]
+    done = cases_in(out) if args.resume and out.exists() else set()
+    cases = [c for c in sweep_cases(args) if c not in done]
     print(f"{len(cases)} runs, {args.jobs} jobs, min_distance {min_distance}", flush=True)
 
     configs: dict = {}

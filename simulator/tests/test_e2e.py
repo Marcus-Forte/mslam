@@ -170,3 +170,11 @@ def test_serve_arguments_are_listed_with_defaults_marked():
     assert "rosette" in lines["pattern"] and "(default)" not in lines["pattern"]
     assert lines["host"].endswith("0.0.0.0 (default)")
     assert lines["gt-log"].endswith("- (default)")
+
+
+def test_check_reports_a_stream_that_fails_instead_of_raising():
+    """Nobody listens: every stream ends in an error, and the camera's does not read as "the server has none"."""
+    rep = run_check("127.0.0.1:1", seconds=10)
+    for stats in (rep.imu, rep.scan, rep.camera):
+        assert stats.count == 0 and not stats.ended_cleanly and stats.error.startswith("UNAVAILABLE: ")
+    assert rep.camera_available and not rep.camera_ok()

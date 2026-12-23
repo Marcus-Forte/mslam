@@ -45,6 +45,23 @@ def start_server(servicer: slam_pb2_grpc.SlamServiceServicer, port: int = 0) -> 
     return server, port
 
 
+class Unavailable(grpc.RpcError):
+    def code(self) -> grpc.StatusCode:
+        return grpc.StatusCode.UNAVAILABLE
+
+
+class FlakyStub:
+    """Answers the given statuses, then UNAVAILABLE."""
+
+    def __init__(self, statuses: list) -> None:
+        self.statuses = list(statuses)
+
+    def GetStatus(self, request, timeout=None):  # noqa: N802
+        if not self.statuses:
+            raise Unavailable()
+        return self.statuses.pop(0)
+
+
 class StateMappingTest(unittest.TestCase):
     def test_every_link_maps_to_its_state(self) -> None:
         expected = {
@@ -155,6 +172,46 @@ class MonitorTest(unittest.TestCase):
         self.assertTrue(done.wait(6.0), graphs)
         self.assertEqual(graphs[-1], GraphInfo(True, 9, 2))
         self.assertEqual(len(graphs), 2)  # no repeat while it stays the same
+
+    def test_an_unreachable_server_resets_every_part_but_the_pose_graph(self) -> None:
+        status = slam_pb2.SlamStatus(
+            strategy=slam_pb2.SLAM_STRATEGY_POSE_GRAPH, keyframes=3, loop_closures=1, sensor_address="a:1"
+        )
+        status.localization.state = slam_pb2.LOCALIZATION_STATE_TRACKING
+        status.camera.feed = slam_pb2.CAMERA_FEED_RECEIVING
+        status.trust.position_sigma_m = 0.001
+        stub = FlakyStub([status])
+        reports: list[tuple[str, object]] = []
+        monitor = SensorStatusMonitor(
+            stub,
+            lambda state, address: reports.append(("sensor", state)),
+            on_graph=lambda info: reports.append(("graph", info.keyframes)),
+            on_localization=lambda view: reports.append(("localization", view.present)),
+            on_camera=lambda info: reports.append(("camera", info.relayed)),
+            on_trust=lambda view: reports.append(("trust", view.present)),
+        )
+        monitor.start(lambda: True, self.stop.wait)  # the callbacks of the start only, no polling thread
+        self.assertEqual(
+            reports,
+            [("sensor", S.UNKNOWN), ("graph", 0), ("localization", False), ("camera", False), ("trust", False)],
+        )
+        reports.clear()
+        polls = iter([False, False, True])
+        monitor._loop(lambda: next(polls), lambda _: False)  # one answer, then UNAVAILABLE
+        self.assertEqual(
+            reports,
+            [
+                ("sensor", S.UNKNOWN),
+                ("graph", 3),
+                ("localization", True),
+                ("camera", True),
+                ("trust", True),
+                ("sensor", S.SERVER_UNREACHABLE),
+                ("localization", False),
+                ("camera", False),
+                ("trust", False),
+            ],
+        )
 
     def test_follows_the_servers_sensor_link(self) -> None:
         slam = FakeSlam()

@@ -1,10 +1,11 @@
 #pragma once
 
 #include "mslam/common/Points.hh"
-#include "mslam/config/IConfig.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/map/Voxel.hh"
 
 #include <Eigen/Geometry>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -52,15 +53,10 @@ public:
   KeyframeSelector(double distance, double angle, double max_interval_s);
 
   bool hasKeyframe() const { return has_keyframe_; }
-  /// True when the scan at (@p stamp_ns, @p pose) must open a new keyframe.
+  /// The reason the scan at (@p stamp_ns, @p pose) must open a keyframe, or
+  /// nothing. Distance is checked before angle before interval, so that is the
+  /// one reported when several hold.
   /// @param use_interval False ignores `max_interval_s` (the seed scans).
-  bool shouldStartKeyframe(std::int64_t stamp_ns, const Eigen::Affine3d &pose,
-                           bool use_interval = true) const {
-    return startTrigger(stamp_ns, pose, use_interval).has_value();
-  }
-  /// The reason the scan must open a keyframe, or nothing. Distance is checked
-  /// before angle before interval, so that is the one reported when several
-  /// hold.
   std::optional<StartTrigger> startTrigger(std::int64_t stamp_ns,
                                            const Eigen::Affine3d &pose,
                                            bool use_interval = true) const;
@@ -74,6 +70,38 @@ private:
   bool has_keyframe_ = false;
   std::int64_t stamp_ns_ = 0;
   Eigen::Affine3d pose_ = Eigen::Affine3d::Identity();
+};
+
+/// The voxel of side `1 / inverse_voxel_size` that holds (x, y, z).
+inline Voxel3 voxelAt(double x, double y, double z, double inverse_voxel_size) {
+  return Voxel3(static_cast<int>(std::floor(x * inverse_voxel_size)),
+                static_cast<int>(std::floor(y * inverse_voxel_size)),
+                static_cast<int>(std::floor(z * inverse_voxel_size)));
+}
+
+/// The running sum of the points that fell into one voxel. The centroid is the
+/// sum times `1 / count` (not divided by the count, as VoxelFilter does: the
+/// two differ in the last bit). position() and point() need at least one point.
+struct VoxelCentroid {
+  double x = 0.0, y = 0.0, z = 0.0, intensity = 0.0;
+  std::size_t count = 0;
+
+  void add(double px, double py, double pz, double point_intensity) {
+    x += px;
+    y += py;
+    z += pz;
+    intensity += point_intensity;
+    ++count;
+  }
+  /// The centroid in double, for a transform before the rounding to float.
+  Eigen::Vector3d position() const {
+    const double inv = 1.0 / static_cast<double>(count);
+    return Eigen::Vector3d(x * inv, y * inv, z * inv);
+  }
+  float meanIntensity() const {
+    const double inv = 1.0 / static_cast<double>(count);
+    return static_cast<float>(intensity * inv);
+  }
 };
 
 /// Accumulates the scans of one keyframe into its frame, thinned.
@@ -99,18 +127,12 @@ public:
   std::shared_ptr<const PointCloud> seal();
 
   std::size_t scanCount() const { return scan_count_; }
-  std::size_t voxelCount() const { return accumulators_.size(); }
 
 private:
-  struct Accumulator {
-    double x = 0.0, y = 0.0, z = 0.0, intensity = 0.0;
-    std::size_t count = 0;
-  };
-
   double inverse_voxel_size_;
   Eigen::Affine3d odom_from_keyframe_ = Eigen::Affine3d::Identity();
   tsl::robin_map<Voxel3, std::uint32_t> slots_;
-  std::vector<Accumulator> accumulators_;
+  std::vector<VoxelCentroid> centroids_;
   std::size_t scan_count_ = 0;
 };
 
@@ -161,17 +183,9 @@ public:
   /// Forgets everything, the sealed voxels included.
   void reset();
 
-  std::size_t openVoxels() const {
-    return max_points_per_voxel_ > 1 ? open_slots_.size() : open_.size();
-  }
   std::size_t sealedVoxels() const { return sealed_.size(); }
 
 private:
-  struct Accumulator {
-    double x = 0.0, y = 0.0, z = 0.0, intensity = 0.0;
-    std::size_t count = 0;
-  };
-
   PointCloud addCentroids(const PointCloud &points_in_odom);
   PointCloud addPoints(const PointCloud &points_in_odom);
   Voxel3 voxelOf(const Point &point) const;
@@ -182,9 +196,9 @@ private:
   tsl::robin_set<Voxel3> sealed_;
   // N == 1: voxel -> index into open_. N > 1: voxel -> points kept so far.
   tsl::robin_map<Voxel3, std::uint32_t> open_slots_;
-  std::vector<Accumulator> open_;  // N == 1: odom frame, first-seen order
-  std::vector<Accumulator> fresh_; // N == 1: this scan's points in new voxels
-  PointCloud open_points_;         // N > 1: odom frame, arrival order
+  std::vector<VoxelCentroid> open_;  // N == 1: odom frame, first-seen order
+  std::vector<VoxelCentroid> fresh_; // N == 1: this scan's points in new voxels
+  PointCloud open_points_;           // N > 1: odom frame, arrival order
 };
 
 /// A keyframe whose clouds are final.

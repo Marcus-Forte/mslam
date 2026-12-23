@@ -66,11 +66,6 @@ class SlamServiceStub(object):
                 request_serializer=slam__pb2.Empty.SerializeToString,
                 response_deserializer=lidar__pb2.PointCloud3.FromString,
                 _registered_method=True)
-        self.GetCorrespondences = channel.unary_stream(
-                '/sensors.SlamService/GetCorrespondences',
-                request_serializer=slam__pb2.Empty.SerializeToString,
-                response_deserializer=lidar__pb2.PointCloud3.FromString,
-                _registered_method=True)
         self.GetPose = channel.unary_stream(
                 '/sensors.SlamService/GetPose',
                 request_serializer=slam__pb2.Empty.SerializeToString,
@@ -150,12 +145,6 @@ class SlamServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def GetTransformedScan(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def GetCorrespondences(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -253,11 +242,6 @@ def add_SlamServiceServicer_to_server(servicer, server):
             ),
             'GetTransformedScan': grpc.unary_stream_rpc_method_handler(
                     servicer.GetTransformedScan,
-                    request_deserializer=slam__pb2.Empty.FromString,
-                    response_serializer=lidar__pb2.PointCloud3.SerializeToString,
-            ),
-            'GetCorrespondences': grpc.unary_stream_rpc_method_handler(
-                    servicer.GetCorrespondences,
                     request_deserializer=slam__pb2.Empty.FromString,
                     response_serializer=lidar__pb2.PointCloud3.SerializeToString,
             ),
@@ -436,33 +420,6 @@ class SlamService(object):
             request,
             target,
             '/sensors.SlamService/GetTransformedScan',
-            slam__pb2.Empty.SerializeToString,
-            lidar__pb2.PointCloud3.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def GetCorrespondences(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_stream(
-            request,
-            target,
-            '/sensors.SlamService/GetCorrespondences',
             slam__pb2.Empty.SerializeToString,
             lidar__pb2.PointCloud3.FromString,
             options,

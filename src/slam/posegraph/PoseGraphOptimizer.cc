@@ -5,6 +5,7 @@
 #include <Eigen/Sparse>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace mslam {
@@ -84,6 +85,143 @@ Eigen::Matrix3d couplingQ(const Eigen::Vector3d &rho,
          c2 * (W * W * P + P * W * W - 3.0 * WPW) + c3 * (WPW * W + W * WPW);
 }
 
+using Triplets = std::vector<Eigen::Triplet<double>>;
+
+void addBlock(Triplets &triplets, std::size_t row, std::size_t col,
+              const Matrix6d &block) {
+  for (int r = 0; r < kBlock; ++r) {
+    for (int c = 0; c < kBlock; ++c) {
+      triplets.emplace_back(static_cast<int>(row) * kBlock + r,
+                            static_cast<int>(col) * kBlock + c, block(r, c));
+    }
+  }
+}
+
+/// The Levenberg-Marquardt state of one optimization: the normal equations of
+/// the variable keyframes (all but the first), the damping and the cost. The
+/// poses are those of the graph, updated in place.
+class LevenbergMarquardt {
+public:
+  /// @p graph has at least two keyframes and one edge; @p cost is its cost.
+  LevenbergMarquardt(PoseGraph &graph, double huber_threshold,
+                     double initial_lambda, double cost)
+      : graph_(graph), huber_threshold_(huber_threshold),
+        dim_(static_cast<Eigen::Index>((graph.keyframes.size() - 1) * kBlock)),
+        lambda_(initial_lambda), cost_(cost), H_(dim_, dim_), b_(dim_),
+        backup_(graph.keyframes.size()) {}
+
+  /// Builds H and b at the current poses.
+  void linearize() {
+    triplets_.clear();
+    b_.setZero();
+    for (const auto &edge : graph_.edges) {
+      addEdge(edge);
+    }
+    H_.setFromTriplets(triplets_.begin(), triplets_.end());
+    diagonal_ = H_.diagonal();
+  }
+
+  /// One solve at the current damping. A step that lowers the cost is applied
+  /// and the damping lowered; otherwise the poses stay and the damping rises.
+  /// @return The largest component of the applied step, 0 when the cost no
+  ///         longer drops measurably; nothing when no step was applied.
+  std::optional<double> tryDampedStep() {
+    Eigen::SparseMatrix<double> damped = H_;
+    for (Eigen::Index k = 0; k < dim_; ++k) {
+      damped.coeffRef(k, k) += lambda_ * std::max(diagonal_(k), 1e-9);
+    }
+    solver_.compute(damped);
+    if (solver_.info() != Eigen::Success) {
+      lambda_ *= 10.0;
+      return std::nullopt;
+    }
+    const Eigen::VectorXd delta = solver_.solve(-b_);
+    if (solver_.info() != Eigen::Success || !delta.allFinite()) {
+      lambda_ *= 10.0;
+      return std::nullopt;
+    }
+
+    applyStep(delta);
+    const double new_cost = graphCost(graph_, huber_threshold_);
+    if (!(new_cost < cost_)) {
+      restorePoses();
+      lambda_ *= 10.0;
+      return std::nullopt;
+    }
+    double step_norm = delta.lpNorm<Eigen::Infinity>();
+    const double decrease = cost_ - new_cost;
+    cost_ = new_cost;
+    lambda_ = std::max(lambda_ / 10.0, 1e-12);
+    if (decrease <= 1e-14 * std::max(1.0, cost_)) {
+      step_norm = 0.0; // no measurable progress left
+    }
+    return step_norm;
+  }
+
+  double cost() const { return cost_; }
+
+private:
+  void addEdge(const PoseEdge &edge) {
+    const auto lin =
+        linearizeEdge(graph_.keyframes[edge.from].pose,
+                      graph_.keyframes[edge.to].pose, edge.measured);
+    const double e = std::sqrt(
+        std::max(0.0, lin.residual.dot(edge.information * lin.residual)));
+    const Matrix6d W =
+        huberWeight(e, edge.robust, huber_threshold_) * edge.information;
+    // Keyframe 0 has no variables.
+    if (edge.from > 0) {
+      const std::size_t i = edge.from - 1;
+      addBlock(triplets_, i, i,
+               lin.jacobian_from.transpose() * W * lin.jacobian_from);
+      b_.segment<kBlock>(static_cast<Eigen::Index>(i) * kBlock) +=
+          lin.jacobian_from.transpose() * W * lin.residual;
+    }
+    if (edge.to > 0) {
+      const std::size_t j = edge.to - 1;
+      addBlock(triplets_, j, j,
+               lin.jacobian_to.transpose() * W * lin.jacobian_to);
+      b_.segment<kBlock>(static_cast<Eigen::Index>(j) * kBlock) +=
+          lin.jacobian_to.transpose() * W * lin.residual;
+    }
+    if (edge.from > 0 && edge.to > 0) {
+      const std::size_t i = edge.from - 1;
+      const std::size_t j = edge.to - 1;
+      const Matrix6d Hij = lin.jacobian_from.transpose() * W * lin.jacobian_to;
+      addBlock(triplets_, i, j, Hij);
+      addBlock(triplets_, j, i, Hij.transpose());
+    }
+  }
+
+  /// Left increments on every variable pose, keeping the old ones.
+  void applyStep(const Eigen::VectorXd &delta) {
+    for (std::size_t k = 1; k < graph_.keyframes.size(); ++k) {
+      backup_[k] = graph_.keyframes[k].pose;
+      const Vector6d d =
+          delta.segment<kBlock>(static_cast<Eigen::Index>(k - 1) * kBlock);
+      graph_.keyframes[k].pose = se3Exp(d) * graph_.keyframes[k].pose;
+    }
+  }
+
+  void restorePoses() {
+    for (std::size_t k = 1; k < graph_.keyframes.size(); ++k) {
+      graph_.keyframes[k].pose = backup_[k];
+    }
+  }
+
+  PoseGraph &graph_;
+  double huber_threshold_;
+  Eigen::Index dim_;
+  double lambda_;
+  double cost_;
+  Triplets triplets_;
+  Eigen::SparseMatrix<double> H_;
+  Eigen::VectorXd b_;
+  Eigen::VectorXd diagonal_;
+  Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> solver_;
+  std::vector<Eigen::Affine3d> backup_;
+};
+
 } // namespace
 
 Matrix6d adjoint(const Eigen::Affine3d &pose) {
@@ -130,117 +268,27 @@ double poseGraphCost(const PoseGraph &graph, double huber_threshold) {
 OptimizerResult optimizePoseGraph(PoseGraph &graph,
                                   const OptimizerOptions &options) {
   OptimizerResult result;
-  const std::size_t n = graph.keyframes.size();
-  double cost = graphCost(graph, options.huber_threshold);
+  const double cost = graphCost(graph, options.huber_threshold);
   result.initial_cost = cost;
   result.final_cost = cost;
-  if (n < 2 || graph.edges.empty()) {
+  if (graph.keyframes.size() < 2 || graph.edges.empty()) {
     result.converged = true;
     return result;
   }
 
-  const auto dim = static_cast<Eigen::Index>((n - 1) * kBlock);
-  double lambda = options.initial_lambda;
-  std::vector<Eigen::Triplet<double>> triplets;
-  Eigen::SparseMatrix<double> H(dim, dim);
-  Eigen::VectorXd b(dim);
-  Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> solver;
-  std::vector<Eigen::Affine3d> backup(n);
-
-  const auto addBlock = [&triplets](std::size_t row, std::size_t col,
-                                    const Matrix6d &block) {
-    for (int r = 0; r < kBlock; ++r) {
-      for (int c = 0; c < kBlock; ++c) {
-        triplets.emplace_back(static_cast<int>(row) * kBlock + r,
-                              static_cast<int>(col) * kBlock + c, block(r, c));
-      }
-    }
-  };
-
+  LevenbergMarquardt solver(graph, options.huber_threshold,
+                            options.initial_lambda, cost);
   for (unsigned iteration = 0; iteration < options.max_iterations;
        ++iteration) {
-    // Linearize at the current poses.
-    triplets.clear();
-    b.setZero();
-    for (const auto &edge : graph.edges) {
-      const auto lin =
-          linearizeEdge(graph.keyframes[edge.from].pose,
-                        graph.keyframes[edge.to].pose, edge.measured);
-      const double e = std::sqrt(
-          std::max(0.0, lin.residual.dot(edge.information * lin.residual)));
-      const Matrix6d W = huberWeight(e, edge.robust, options.huber_threshold) *
-                         edge.information;
-      // Keyframe 0 has no variables.
-      if (edge.from > 0) {
-        const std::size_t i = edge.from - 1;
-        addBlock(i, i, lin.jacobian_from.transpose() * W * lin.jacobian_from);
-        b.segment<kBlock>(static_cast<Eigen::Index>(i) * kBlock) +=
-            lin.jacobian_from.transpose() * W * lin.residual;
-      }
-      if (edge.to > 0) {
-        const std::size_t j = edge.to - 1;
-        addBlock(j, j, lin.jacobian_to.transpose() * W * lin.jacobian_to);
-        b.segment<kBlock>(static_cast<Eigen::Index>(j) * kBlock) +=
-            lin.jacobian_to.transpose() * W * lin.residual;
-      }
-      if (edge.from > 0 && edge.to > 0) {
-        const std::size_t i = edge.from - 1;
-        const std::size_t j = edge.to - 1;
-        const Matrix6d Hij =
-            lin.jacobian_from.transpose() * W * lin.jacobian_to;
-        addBlock(i, j, Hij);
-        addBlock(j, i, Hij.transpose());
-      }
+    solver.linearize();
+    // Raise the damping until the cost goes down.
+    std::optional<double> step_norm;
+    for (int attempt = 0; attempt < 12 && !step_norm; ++attempt) {
+      step_norm = solver.tryDampedStep();
     }
-    H.setFromTriplets(triplets.begin(), triplets.end());
-    const Eigen::VectorXd diagonal = H.diagonal();
-
-    // Levenberg-Marquardt: raise the damping until the cost goes down.
-    bool accepted = false;
-    double step_norm = 0.0;
-    for (int attempt = 0; attempt < 12 && !accepted; ++attempt) {
-      Eigen::SparseMatrix<double> damped = H;
-      for (Eigen::Index k = 0; k < dim; ++k) {
-        damped.coeffRef(k, k) += lambda * std::max(diagonal(k), 1e-9);
-      }
-      solver.compute(damped);
-      if (solver.info() != Eigen::Success) {
-        lambda *= 10.0;
-        continue;
-      }
-      const Eigen::VectorXd delta = solver.solve(-b);
-      if (solver.info() != Eigen::Success || !delta.allFinite()) {
-        lambda *= 10.0;
-        continue;
-      }
-
-      for (std::size_t k = 1; k < n; ++k) {
-        backup[k] = graph.keyframes[k].pose;
-        const Vector6d d =
-            delta.segment<kBlock>(static_cast<Eigen::Index>(k - 1) * kBlock);
-        graph.keyframes[k].pose = se3Exp(d) * graph.keyframes[k].pose;
-      }
-      const double new_cost = graphCost(graph, options.huber_threshold);
-      if (new_cost < cost) {
-        step_norm = delta.lpNorm<Eigen::Infinity>();
-        result.final_cost = new_cost;
-        const double decrease = cost - new_cost;
-        cost = new_cost;
-        lambda = std::max(lambda / 10.0, 1e-12);
-        accepted = true;
-        if (decrease <= 1e-14 * std::max(1.0, cost)) {
-          step_norm = 0.0; // no measurable progress left
-        }
-      } else {
-        for (std::size_t k = 1; k < n; ++k) {
-          graph.keyframes[k].pose = backup[k];
-        }
-        lambda *= 10.0;
-      }
-    }
-
     result.iterations = iteration + 1;
-    if (!accepted || step_norm < 1e-10) {
+    result.final_cost = solver.cost();
+    if (!step_norm || *step_norm < 1e-10) {
       // No step lowers the cost any more: at a minimum to working precision.
       result.converged = true;
       break;
@@ -248,10 +296,6 @@ OptimizerResult optimizePoseGraph(PoseGraph &graph,
   }
   return result;
 }
-
-} // namespace mslam
-
-namespace mslam {
 
 EdgeResidual edgeResidualNorms(const PoseGraph &graph, const PoseEdge &edge) {
   const Vector6d r = edgeResidual(graph, edge);

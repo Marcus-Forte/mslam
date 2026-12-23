@@ -3,7 +3,7 @@ import pytest
 
 from msim.engine import kin_to_history_row
 from msim.geometry import (GRAVITY, angular_velocity_body, quat_from_rot, rot_from_quat, rot_from_yaw_pitch, so3_log)
-from msim.history import TICK_NS, PoseHistory
+from msim.history import PoseHistory
 from msim.motion import ScriptedTrajectory, Waypoint, kin_from_euler
 from msim.raycast import BoxCaster
 from msim.sensors import ImuModel, LidarModel

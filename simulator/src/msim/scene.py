@@ -205,18 +205,8 @@ def _faces(v: Any, base: Path, where: str) -> dict[str, str]:
     return {f: _image(p, base, f"{where}.faces.{f}") for f, p in v.items()}
 
 
-def _wall_boxes(p0, p1, thickness: float, height: float, openings: list[dict], prefix: str,
-                reflectivity: float = DEFAULT_REFLECTIVITY["wall"], retro: bool = False,
-                color: tuple[float, float, float] | None = None) -> list[Box]:
-    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
-    seg = p1 - p0
-    length = float(np.hypot(*seg))
-    if length <= 0.0:
-        raise ValueError(f"zero-length wall {p0} -> {p1}")
-    if thickness <= 0.0 or height <= 0.0:
-        raise ValueError("wall thickness and height must be positive")
-    u = seg / length
-    yaw = math.atan2(seg[1], seg[0])
+def _opening_spans(openings: list[dict], length: float, height: float) -> list[tuple[float, float, float, float]]:
+    """(start, end) along the wall and (sill, top) of each opening, sorted; they must fit and not overlap."""
     ops = []
     for o in openings:
         at, w = _num(o, "at"), _num(o, "width")
@@ -229,6 +219,22 @@ def _wall_boxes(p0, p1, thickness: float, height: float, openings: list[dict], p
     for (_, b0, _, _), (a1, _, _, _) in zip(ops, ops[1:]):
         if a1 < b0:
             raise ValueError("overlapping openings")
+    return ops
+
+
+def _wall_boxes(p0, p1, thickness: float, height: float, openings: list[dict], prefix: str,
+                reflectivity: float = DEFAULT_REFLECTIVITY["wall"], retro: bool = False,
+                color: tuple[float, float, float] | None = None) -> list[Box]:
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    seg = p1 - p0
+    length = float(np.hypot(*seg))
+    if length <= 0.0:
+        raise ValueError(f"zero-length wall {p0} -> {p1}")
+    if thickness <= 0.0 or height <= 0.0:
+        raise ValueError("wall thickness and height must be positive")
+    u = seg / length
+    yaw = math.atan2(seg[1], seg[0])
+    ops = _opening_spans(openings, length, height)
 
     # pieces: (s0, s1, z0, z1); the wall's two outer ends grow by t/2 so corners close
     pieces: list[tuple[float, float, float, float]] = []
@@ -254,32 +260,40 @@ def _wall_boxes(p0, p1, thickness: float, height: float, openings: list[dict], p
     return boxes
 
 
-def scene_from_dict(d: dict[str, Any], base: str | Path = ".") -> Scene:
-    """`base` is the folder that image paths are relative to."""
-    base = Path(base)
-    name = str(d.get("name", "scene"))
-    height = float(d.get("wall_height", 2.8))
-    thick = float(d.get("wall_thickness", 0.2))
-    boxes: list[Box] = []
-    refl_cfg = d.get("reflectivity", {}) or {}
-    if not isinstance(refl_cfg, dict) or set(refl_cfg) - set(KINDS):
-        raise ValueError(f"'reflectivity' must map some of {KINDS} to a value in [0, 1], got {refl_cfg}")
-    refl = {k: _reflectivity(refl_cfg.get(k, v), f"reflectivity.{k}") for k, v in DEFAULT_REFLECTIVITY.items()}
+class _Surfaces:
+    """The per-kind `reflectivity` and `colors` tables of a scene, and what a wall, room or box makes of them."""
 
-    col_cfg = d.get("colors", {}) or {}
-    if not isinstance(col_cfg, dict) or set(col_cfg) - set(KINDS):
-        raise ValueError(f"'colors' must map some of {KINDS} to [red, green, blue], got {col_cfg}")
-    cols = {k: _color(v, f"colors.{k}") for k, v in col_cfg.items()}
+    def __init__(self, d: dict[str, Any]) -> None:
+        refl = _kind_table(d, "reflectivity", "a value in [0, 1]")
+        self.reflectivity = {k: _reflectivity(refl.get(k, v), f"reflectivity.{k}")
+                             for k, v in DEFAULT_REFLECTIVITY.items()}
+        self.colors = {k: _color(v, f"colors.{k}") for k, v in _kind_table(d, "colors", "[red, green, blue]").items()}
 
-    def surface(item: dict, kind: str, where: str) -> tuple[float, bool, tuple[float, float, float] | None]:
-        return (_reflectivity(item.get("reflectivity", refl[kind]), where),
+    def of(self, item: dict, kind: str, where: str) -> tuple[float, bool, tuple[float, float, float] | None]:
+        """(reflectivity, retroreflective, color) of `item`, which may override its kind's."""
+        return (_reflectivity(item.get("reflectivity", self.reflectivity[kind]), where),
                 bool(item.get("retroreflective", False)),
-                _color(item["color"], where) if "color" in item else cols.get(kind))
+                _color(item["color"], where) if "color" in item else self.colors.get(kind))
 
+
+def _kind_table(d: dict[str, Any], key: str, values: str) -> dict:
+    table = d.get(key, {}) or {}
+    if not isinstance(table, dict) or set(table) - set(KINDS):
+        raise ValueError(f"'{key}' must map some of {KINDS} to {values}, got {table}")
+    return table
+
+
+def _free_walls(d: dict[str, Any], height: float, thick: float, surfaces: _Surfaces) -> list[Box]:
+    boxes: list[Box] = []
     for i, w in enumerate(d.get("walls", []) or []):
         boxes += _wall_boxes(w["from"], w["to"], float(w.get("thickness", thick)),
                              float(w.get("height", height)), w.get("openings", []) or [], f"wall{i}",
-                             *surface(w, "wall", f"walls[{i}]"))
+                             *surfaces.of(w, "wall", f"walls[{i}]"))
+    return boxes
+
+
+def _room_walls(d: dict[str, Any], height: float, thick: float, surfaces: _Surfaces) -> list[Box]:
+    boxes: list[Box] = []
     for r_i, r in enumerate(d.get("rooms", []) or []):
         poly = r["polygon"]
         if len(poly) < 3:
@@ -292,11 +306,16 @@ def scene_from_dict(d: dict[str, Any], base: str | Path = ".") -> Scene:
                 raise ValueError(f"opening edge {e} out of range for room {r.get('name', r_i)}")
             per_edge.setdefault(e, []).append(o)
         rname = r.get("name", f"room{r_i}")
-        r_surface = surface(r, "wall", f"rooms[{r_i}]")
+        r_surface = surfaces.of(r, "wall", f"rooms[{r_i}]")
         for e in range(n):
             boxes += _wall_boxes(poly[e], poly[(e + 1) % n], float(r.get("thickness", thick)),
                                  float(r.get("height", height)), per_edge.get(e, []), f"{rname}_e{e}",
                                  *r_surface)
+    return boxes
+
+
+def _obstacles(d: dict[str, Any], base: Path, surfaces: _Surfaces) -> list[Box]:
+    boxes: list[Box] = []
     for i, b in enumerate(d.get("boxes", []) or []):
         sx, sy, sz = (float(v) for v in b["size"])
         if min(sx, sy, sz) <= 0:
@@ -305,7 +324,33 @@ def scene_from_dict(d: dict[str, Any], base: str | Path = ".") -> Scene:
         boxes.append(Box(str(b.get("name", f"box{i}")),
                          (float(b["center"][0]), float(b["center"][1]), z0 + sz / 2.0),
                          (sx / 2.0, sy / 2.0, sz / 2.0), math.radians(float(b.get("yaw_deg", 0.0))), "obstacle",
-                         *surface(b, "obstacle", f"boxes[{i}]"), _faces(b.get("faces", {}), base, f"boxes[{i}]")))
+                         *surfaces.of(b, "obstacle", f"boxes[{i}]"), _faces(b.get("faces", {}), base, f"boxes[{i}]")))
+    return boxes
+
+
+def _add_floor_and_ceiling(scene: Scene, d: dict[str, Any], base: Path, surfaces: _Surfaces,
+                           center: np.ndarray, half: np.ndarray) -> None:
+    """The two slabs (unless switched off), over the walls' bounds plus the margin."""
+    refl, cols = surfaces.reflectivity, surfaces.colors
+    if d.get("floor", True):
+        scene.boxes.append(Box("floor", (center[0], center[1], -SLAB / 2.0), (half[0], half[1], SLAB / 2.0), 0.0,
+                               "floor", refl["floor"], False, cols.get("floor"),
+                               {"+z": _image(d["floor_image"], base, "floor_image")} if "floor_image" in d else {}))
+    if d.get("ceiling", True):
+        scene.boxes.append(Box("ceiling", (center[0], center[1], scene.wall_height + SLAB / 2.0),
+                               (half[0], half[1], SLAB / 2.0), 0.0, "ceiling", refl["ceiling"], False,
+                               cols.get("ceiling")))
+
+
+def scene_from_dict(d: dict[str, Any], base: str | Path = ".") -> Scene:
+    """`base` is the folder that image paths are relative to."""
+    base = Path(base)
+    name = str(d.get("name", "scene"))
+    height = float(d.get("wall_height", 2.8))
+    thick = float(d.get("wall_thickness", 0.2))
+    surfaces = _Surfaces(d)
+    boxes = (_free_walls(d, height, thick, surfaces) + _room_walls(d, height, thick, surfaces)
+             + _obstacles(d, base, surfaces))
     if not boxes:
         raise ValueError("scene has no walls, rooms or boxes")
 
@@ -313,14 +358,7 @@ def scene_from_dict(d: dict[str, Any], base: str | Path = ".") -> Scene:
     lo, hi = scene.bounds_xy()
     margin = float(d.get("margin", 1.0))
     c = (lo + hi) / 2.0
-    half = (hi - lo) / 2.0 + margin
-    if d.get("floor", True):
-        scene.boxes.append(Box("floor", (c[0], c[1], -SLAB / 2.0), (half[0], half[1], SLAB / 2.0), 0.0, "floor",
-                               refl["floor"], False, cols.get("floor"),
-                               {"+z": _image(d["floor_image"], base, "floor_image")} if "floor_image" in d else {}))
-    if d.get("ceiling", True):
-        scene.boxes.append(Box("ceiling", (c[0], c[1], height + SLAB / 2.0), (half[0], half[1], SLAB / 2.0), 0.0,
-                               "ceiling", refl["ceiling"], False, cols.get("ceiling")))
+    _add_floor_and_ceiling(scene, d, base, surfaces, c, (hi - lo) / 2.0 + margin)
     st = d.get("start", {}) or {}
     pos = st.get("position", [float(c[0]), float(c[1]), 1.0])
     scene.start_position = (float(pos[0]), float(pos[1]), float(pos[2]))

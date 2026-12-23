@@ -202,18 +202,23 @@ class GameController:
 
     def step(self, t: float, dt: float) -> Kin:
         cmd = self.command if isinstance(self.command, Command) else Command(*self.command)
+        w = self._step_attitude(cmd, dt)
+        v_new, p_new = self._step_translation(cmd, dt)
+        a = (v_new - self.v) / dt
+        self.v, self.p = v_new, p_new
+        return Kin(self.p.copy(), self.v.copy(), a, self.R.copy(), w)
+
+    def _step_attitude(self, cmd: Command, dt: float) -> np.ndarray:
+        """Step the rate channels, then R <- R Exp(w dt) with the updated w, which is returned."""
         L = self.limits
-        # ---- attitude: channels first, then R <- R Exp(w dt) with the updated w
         if cmd.level:
             rates = self._level_rates()
             self._wx.step(rates[0] / L.max_roll_rate, dt)
             self._wy.step(rates[1] / L.max_pitch_rate, dt)
+            self._wz.step(rates[2] / L.max_yaw_rate, dt)
         else:
             self._wx.step(cmd.roll_rate, dt)
             self._wy.step(-cmd.pitch_rate, dt)        # nose up = negative rotation about y
-        if cmd.level:
-            self._wz.step(rates[2] / L.max_yaw_rate, dt)
-        else:
             self._wz.step(cmd.yaw_rate, dt)
         w = np.array([self._wx.v, self._wy.v, self._wz.v])
         self.R = self.R @ exp_so3(w * dt)
@@ -221,8 +226,10 @@ class GameController:
         if self._steps % 64 == 0:
             self.R = orthonormalize(self.R)
         self._update_heading(dt)
+        return w
 
-        # ---- translation
+    def _step_translation(self, cmd: Command, dt: float) -> tuple[np.ndarray, np.ndarray]:
+        """Step the velocity channels; returns the new world velocity and position (velocity first)."""
         self._fwd.step(cmd.forward, dt)
         self._left.step(cmd.left, dt)
         self._up.step(cmd.up, dt)
@@ -230,28 +237,31 @@ class GameController:
         chan = np.array([self._fwd.v, self._left.v, self._up.v])
         v_new = M @ chan
         p_new = self.p + v_new * dt
-        if self.scene is not None:
-            # Slide: resolve axis by axis in the world frame and drop the velocity component that hit something.
-            p_try = self.p.copy()
-            blocked = False
-            for ax in range(3):
-                cand = p_try.copy()
-                cand[ax] = p_new[ax]
-                if self.scene.collides(cand, L.radius):
-                    v_new[ax] = 0.0
-                    blocked = True
-                else:
-                    p_try = cand
-            p_new = p_try
-            if blocked:
-                # Project the blocked world velocity back onto the channels (M is orthonormal) and clear their
-                # accelerations, so nothing winds up against the obstacle.
-                c = M.T @ v_new
-                self._fwd.v, self._left.v, self._up.v = float(c[0]), float(c[1]), float(c[2])
-                self._fwd.a = self._left.a = self._up.a = 0.0
-        a = (v_new - self.v) / dt
-        self.v, self.p = v_new, p_new
-        return Kin(self.p.copy(), self.v.copy(), a, self.R.copy(), w)
+        if self.scene is None:
+            return v_new, p_new
+        p_new, blocked = self._slide(v_new, p_new)
+        if blocked:
+            # Project the blocked world velocity back onto the channels (M is orthonormal) and clear their
+            # accelerations, so nothing winds up against the obstacle.
+            c = M.T @ v_new
+            self._fwd.v, self._left.v, self._up.v = float(c[0]), float(c[1]), float(c[2])
+            self._fwd.a = self._left.a = self._up.a = 0.0
+        return v_new, p_new
+
+    def _slide(self, v: np.ndarray, p_new: np.ndarray) -> tuple[np.ndarray, bool]:
+        """Move towards `p_new` axis by axis in the world frame; an axis that would hit something stays where it
+        was and its component of `v` is zeroed (in place). Returns the position reached and whether any did."""
+        p = self.p.copy()
+        blocked = False
+        for ax in range(3):
+            cand = p.copy()
+            cand[ax] = p_new[ax]
+            if self.scene.collides(cand, self.limits.radius):
+                v[ax] = 0.0
+                blocked = True
+            else:
+                p = cand
+        return p, blocked
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +331,36 @@ class Waypoint:
     stop: bool = False
 
 
+def _waypoint_times(waypoints: list[Waypoint], P: np.ndarray, speed: float) -> np.ndarray:
+    """The given times; where there is none, the previous one plus the leg's length at `speed`."""
+    t = np.zeros(len(P))
+    for k in range(1, len(P)):
+        if waypoints[k].t is not None:
+            t[k] = waypoints[k].t
+        else:
+            d = float(np.linalg.norm(P[k] - P[k - 1]))
+            # quintic rest-to-rest segments are slower than the nominal speed; leave margin
+            t[k] = t[k - 1] + max(1.5 * d / speed, 0.5)
+    if any(t[k] <= t[k - 1] for k in range(1, len(P))):
+        raise ValueError("waypoint times must be strictly increasing")
+    return t
+
+
+def _waypoint_yaws(waypoints: list[Waypoint], P: np.ndarray) -> np.ndarray:
+    """Unwrapped headings: the given yaw, else the direction of travel (Catmull-Rom tangent), else the last one."""
+    n = len(P)
+    yaw = np.zeros(n)
+    last = 0.0
+    for k in range(n):
+        tan = P[min(k + 1, n - 1), :2] - P[max(k - 1, 0), :2]
+        if waypoints[k].yaw is not None:
+            last = waypoints[k].yaw
+        elif np.hypot(*tan) > 1e-9:
+            last = math.atan2(tan[1], tan[0])
+        yaw[k] = last
+    return np.unwrap(yaw)
+
+
 class ScriptedTrajectory:
     """Spline through waypoints; stationary for `lead_in` s before and `lead_out` s after."""
 
@@ -330,33 +370,9 @@ class ScriptedTrajectory:
             raise ValueError("a trajectory needs at least 2 waypoints")
         self.lead_in, self.lead_out = lead_in, lead_out
         P = np.array([w.p for w in waypoints], float)
-        n = len(P)
-        # times from the speed where not given
-        t = np.zeros(n)
-        for k in range(1, n):
-            if waypoints[k].t is not None:
-                t[k] = waypoints[k].t
-            else:
-                d = float(np.linalg.norm(P[k] - P[k - 1]))
-                # quintic rest-to-rest segments are slower than the nominal speed; leave margin
-                t[k] = t[k - 1] + max(1.5 * d / speed, 0.5)
-        if any(t[k] <= t[k - 1] for k in range(1, n)):
-            raise ValueError("waypoint times must be strictly increasing")
+        t = _waypoint_times(waypoints, P, speed)
         stops = np.array([w.stop for w in waypoints])
-        # headings from the direction of travel (Catmull-Rom tangent), for waypoints without a yaw
-        tan = np.zeros((n, 2))
-        for k in range(n):
-            a, b = max(k - 1, 0), min(k + 1, n - 1)
-            tan[k] = (P[b, :2] - P[a, :2])
-        yaw = np.zeros(n)
-        last = 0.0
-        for k in range(n):
-            if waypoints[k].yaw is not None:
-                last = waypoints[k].yaw
-            elif np.hypot(*tan[k]) > 1e-9:
-                last = math.atan2(tan[k][1], tan[k][0])
-            yaw[k] = last
-        yaw = np.unwrap(yaw)
+        yaw = _waypoint_yaws(waypoints, P)
         self.t = t
         self.duration = float(t[-1])
         self.total_duration = lead_in + self.duration + lead_out

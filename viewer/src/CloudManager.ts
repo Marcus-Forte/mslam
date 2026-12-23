@@ -11,11 +11,11 @@ import {
   Vector3,
 } from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { createCloudListEntry, type CloudListActions, type ColorMode } from "./CloudListEntry";
 import { NameTooltip } from "./nameTooltip";
 import { PlyLoaderClient } from "./PlyLoaderClient";
 import { PointPicker } from "./pick";
-
-export type ColorMode = "rgb" | "intensity" | "flat";
+import { discardOutsideDisc } from "./roundPoints";
 
 /** The per-point colours of a cloud by the mode that shows them; null when the file has none. */
 type ColorSources = Record<Exclude<ColorMode, "flat">, Uint8Array | null>;
@@ -37,6 +37,9 @@ export type CloudEntry = {
   element: HTMLElement;
 };
 
+/** A cloud before its list entry exists. */
+type Cloud = Omit<CloudEntry, "element">;
+
 const PRESET_COLORS = [
   "#e57b45", "#2470a8", "#4caf50", "#9c27b0",
   "#ff9800", "#00bcd4", "#f44336", "#795548",
@@ -45,7 +48,7 @@ const DEFAULT_POINT_SIZE = 0.04;
 /** Set in `material.defines` to write vertex colours without output encoding. */
 const RAW_COLOR_DEFINE = "RAW_VERTEX_COLOR";
 
-function applyCloudColor(entry: CloudEntry): void {
+function applyCloudColor(entry: Cloud): void {
   const material = entry.mesh.material;
   const colors = entry.colorMode === "flat" ? null : entry.colorSources[entry.colorMode];
   if (colors) {
@@ -71,6 +74,21 @@ function applyCloudColor(entry: CloudEntry): void {
     material.defines = rawColors ? { [RAW_COLOR_DEFINE]: "" } : {};
     material.needsUpdate = true;
   }
+}
+
+/** Round points; vertex colours that are already sRGB can skip the output encoding. */
+function createCloudMaterial(size: number): CloudMaterial {
+  const material: CloudMaterial = new PointsMaterial({ size, sizeAttenuation: true });
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = discardOutsideDisc(shader.fragmentShader)
+      // File colours are already sRGB. The EDL path never encodes them (linear
+      // target, copied as is); drawing straight to the canvas must not either.
+      .replace(
+        "#include <colorspace_fragment>",
+        `#ifndef ${RAW_COLOR_DEFINE}\n#include <colorspace_fragment>\n#endif`,
+      );
+  };
+  return material;
 }
 
 function boundingSphereOf(geometry: BufferGeometry): Sphere | null {
@@ -123,29 +141,11 @@ export class CloudManager {
       }
 
       const id = this.nextId++;
-      const pointSize = DEFAULT_POINT_SIZE;
-      const material: CloudMaterial = new PointsMaterial({
-        size: pointSize,
-        sizeAttenuation: true,
-      });
-      material.onBeforeCompile = (shader) => {
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            "void main() {",
-            "void main() {\n  vec2 c = 2.0 * gl_PointCoord - 1.0;\n  if (dot(c, c) > 1.0) discard;",
-          )
-          // File colours are already sRGB. The EDL path never encodes them (linear
-          // target, copied as is); drawing straight to the canvas must not either.
-          .replace(
-            "#include <colorspace_fragment>",
-            `#ifndef ${RAW_COLOR_DEFINE}\n#include <colorspace_fragment>\n#endif`,
-          );
-      };
-
+      const material = createCloudMaterial(DEFAULT_POINT_SIZE);
       const mesh = new Points(geometry, material);
       this.group.add(mesh);
 
-      const entry: CloudEntry = {
+      const cloud: Cloud = {
         id,
         name: file.name,
         mesh,
@@ -153,14 +153,16 @@ export class CloudManager {
         colorMode: rgb ? "rgb" : intensityColors ? "intensity" : "flat",
         colorSources: { rgb, intensity: intensityColors },
         flatColor: PRESET_COLORS[id % PRESET_COLORS.length],
-        pointSize,
+        pointSize: DEFAULT_POINT_SIZE,
         visible: true,
         pointCount: positions.length / 3,
-        element: document.createElement("div"),
       };
-      applyCloudColor(entry);
+      applyCloudColor(cloud);
 
-      entry.element = this.createCloudElement(entry);
+      // The same object with its element, so that the entry's actions act on it.
+      const entry: CloudEntry = Object.assign(cloud, {
+        element: createCloudListEntry(cloud, this.nameTooltip, this.listActions(cloud)),
+      });
       this.listEl.appendChild(entry.element);
       this.clouds.push(entry);
       this.updateStats();
@@ -215,8 +217,8 @@ export class CloudManager {
     this.raycaster.params.Points.threshold = Math.max(max * 1.5, 0.02);
   }
 
-  private focusOnCloud(entry: CloudEntry): void {
-    const sphere = boundingSphereOf(entry.geometry);
+  private focusOnCloud(cloud: Cloud): void {
+    const sphere = boundingSphereOf(cloud.geometry);
     if (!sphere) {
       return;
     }
@@ -236,93 +238,35 @@ export class CloudManager {
     this.requestRender();
   }
 
-  private createCloudElement(entry: CloudEntry): HTMLElement {
-    const el = document.createElement("div");
-    el.className = "cloud-entry";
-    const colorOption = (mode: ColorMode, label: string): string => {
-      const selected = entry.colorMode === mode ? " selected" : "";
-      const disabled = mode !== "flat" && !entry.colorSources[mode] ? " disabled" : "";
-      return `<option value="${mode}"${selected}${disabled}>${label}</option>`;
-    };
-    el.innerHTML = `
-      <div class="cloud-header">
-        <label class="cloud-visibility">
-          <input type="checkbox" ${entry.visible ? "checked" : ""} />
-        </label>
-        <span class="cloud-name"></span>
-        <span class="cloud-points">${new Intl.NumberFormat().format(entry.pointCount)} pts</span>
-        <button class="cloud-btn cloud-focus" type="button" title="Focus camera">\u2295</button>
-        <button class="cloud-btn cloud-remove" type="button" title="Remove">\u00d7</button>
-      </div>
-      <div class="cloud-options">
-        <div class="cloud-option-row">
-          <span class="cloud-option-label">Color</span>
-          <select class="cloud-color-mode">
-            ${colorOption("rgb", "RGB")}
-            ${colorOption("intensity", "Intensity")}
-            ${colorOption("flat", "Flat color")}
-          </select>
-          <input type="color" class="cloud-color-picker" value="${entry.flatColor}" />
-        </div>
-        <div class="cloud-option-row">
-          <span class="cloud-option-label">Size</span>
-          <input type="range" class="cloud-size-slider" min="0.005" max="0.2" step="0.005" value="${entry.pointSize}" />
-          <output class="cloud-size-value">${entry.pointSize.toFixed(3)}</output>
-        </div>
-      </div>
-    `;
-
-    // File names are untrusted: set them as text, never as markup.
-    const nameEl = el.querySelector<HTMLElement>(".cloud-name")!;
-    nameEl.textContent = entry.name;
-    this.nameTooltip.attach(nameEl);
-
-    const checkbox = el.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    checkbox.addEventListener("change", () => {
-      entry.visible = checkbox.checked;
-      entry.mesh.visible = checkbox.checked;
-      this.updateRaycasterThreshold();
-      this.requestRender();
-    });
-
-    const colorModeSelect = el.querySelector<HTMLSelectElement>(".cloud-color-mode")!;
-    const colorPicker = el.querySelector<HTMLInputElement>(".cloud-color-picker")!;
-    colorPicker.style.display = entry.colorMode === "flat" ? "" : "none";
-
-    colorModeSelect.addEventListener("change", () => {
-      entry.colorMode = colorModeSelect.value as ColorMode;
-      colorPicker.style.display = entry.colorMode === "flat" ? "" : "none";
-      applyCloudColor(entry);
-      this.requestRender();
-    });
-
-    colorPicker.addEventListener("input", () => {
-      entry.flatColor = colorPicker.value;
-      if (entry.colorMode === "flat") {
-        applyCloudColor(entry);
+  /** What the list entry's controls do to `cloud` and the scene. */
+  private listActions(cloud: Cloud): CloudListActions {
+    return {
+      setVisible: (visible) => {
+        cloud.visible = visible;
+        cloud.mesh.visible = visible;
+        this.updateRaycasterThreshold();
         this.requestRender();
-      }
-    });
-
-    const sizeSlider = el.querySelector<HTMLInputElement>(".cloud-size-slider")!;
-    const sizeOutput = el.querySelector<HTMLOutputElement>(".cloud-size-value")!;
-    sizeSlider.addEventListener("input", () => {
-      const size = Number.parseFloat(sizeSlider.value);
-      entry.pointSize = size;
-      entry.mesh.material.size = size;
-      sizeOutput.textContent = size.toFixed(3);
-      this.updateRaycasterThreshold();
-      this.requestRender();
-    });
-
-    el.querySelector(".cloud-focus")!.addEventListener("click", () => {
-      this.focusOnCloud(entry);
-    });
-
-    el.querySelector(".cloud-remove")!.addEventListener("click", () => {
-      this.remove(entry.id);
-    });
-
-    return el;
+      },
+      setColorMode: (mode) => {
+        cloud.colorMode = mode;
+        applyCloudColor(cloud);
+        this.requestRender();
+      },
+      setFlatColor: (color) => {
+        cloud.flatColor = color;
+        if (cloud.colorMode === "flat") {
+          applyCloudColor(cloud);
+          this.requestRender();
+        }
+      },
+      setPointSize: (size) => {
+        cloud.pointSize = size;
+        cloud.mesh.material.size = size;
+        this.updateRaycasterThreshold();
+        this.requestRender();
+      },
+      focus: () => this.focusOnCloud(cloud),
+      remove: () => this.remove(cloud.id),
+    };
   }
 }

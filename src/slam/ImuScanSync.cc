@@ -1,4 +1,5 @@
 #include "mslam/slam/ImuScanSync.hh"
+#include "mslam/slam/ScanTiming.hh"
 
 #include <algorithm>
 #include <cmath>
@@ -23,21 +24,6 @@ ImuScanSynchronizer::ImuScanSynchronizer(bool with_imu,
                                          std::shared_ptr<spdlog::logger> logger)
     : with_imu_(with_imu), points_per_second_(points_per_second),
       logger_(std::move(logger)) {}
-
-std::optional<std::uint64_t>
-ImuScanSynchronizer::scanEndTimestamp(const Scan &scan,
-                                      unsigned int points_per_second) {
-  if (points_per_second == 0) {
-    return std::nullopt;
-  }
-  const double span_ns = scan.points.empty()
-                             ? 0.0
-                             : static_cast<double>(scan.points.size() - 1) *
-                                   kNanosecondsPerSecond /
-                                   static_cast<double>(points_per_second);
-  return scan.header.timestamp +
-         static_cast<std::uint64_t>(std::llround(span_ns));
-}
 
 void ImuScanSynchronizer::push(const msensor::IMUData &imu) {
   if (!with_imu_) {

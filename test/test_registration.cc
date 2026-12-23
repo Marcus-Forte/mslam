@@ -3,10 +3,8 @@
 #include "mslam/map/VoxelHashMap.hh"
 #include "mslam/slam/CorrespondenceFinder.hh"
 #include "mslam/slam/Transform.hh"
-#include "mslam/slam/registration/IRegistration.hh"
 #include "mslam/slam/registration/IcpWorkspace.hh"
 #include "mslam/slam/registration/PointToPlaneRegistration.hh"
-#include "mslam/slam/registration/PointToPointRegistration.hh"
 
 #include "mslam/utils/Parallel.hh"
 
@@ -63,42 +61,6 @@ TEST_P(PointToPlaneRecovery, RecoversKnownPose) {
 
 INSTANTIATE_TEST_SUITE_P(
     SmallMotions, PointToPlaneRecovery,
-    ::testing::Values(std::make_tuple(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-                      std::make_tuple(0.05, -0.03, 0.02, 0.0, 0.0, 0.0),
-                      std::make_tuple(0.0, 0.0, 0.0, 0.01, -0.02, 0.03),
-                      std::make_tuple(0.04, 0.03, -0.02, 0.01, 0.008, -0.02)));
-
-// Point-to-point converges slowly on planar surfaces (it cannot slide along
-// them), so it gets more rounds and a looser tolerance than point-to-plane.
-class PointToPointRecovery
-    : public ::testing::TestWithParam<
-          std::tuple<double, double, double, double, double, double>> {};
-
-TEST_P(PointToPointRecovery, RecoversKnownPose) {
-  const auto [x, y, z, roll, pitch, yaw] = GetParam();
-  const Eigen::Affine3d truth = mslam::toAffine(x, y, z, roll, pitch, yaw);
-
-  mslam::VoxelHashMap map(0.1F, 5);
-  map.addScan(test::sampleRoom(400.0F, 1));
-
-  mslam::PointCloud scan = test::sampleRoom(150.0F, 2, 2.5F);
-  mslam::transformCloud(truth.inverse(), scan);
-
-  mslam::PointToPointRegistration registration(
-      30, 5, 0.5F, silentLogger(),
-      std::make_shared<mslam::CorrespondenceFinder>());
-  const auto state = registration.Align(mslam::SlamState{}, map, scan);
-
-  EXPECT_NEAR(state.position.x(), x, 2e-2);
-  EXPECT_NEAR(state.position.y(), y, 2e-2);
-  EXPECT_NEAR(state.position.z(), z, 2e-2);
-  EXPECT_NEAR(state.rotation.x(), roll, 1e-2);
-  EXPECT_NEAR(state.rotation.y(), pitch, 1e-2);
-  EXPECT_NEAR(state.rotation.z(), yaw, 1e-2);
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    SmallMotions, PointToPointRecovery,
     ::testing::Values(std::make_tuple(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
                       std::make_tuple(0.05, -0.03, 0.02, 0.0, 0.0, 0.0),
                       std::make_tuple(0.0, 0.0, 0.0, 0.01, -0.02, 0.03),
@@ -275,6 +237,42 @@ TEST(IcpWorkspace, FitAfterEvaluatesTheCurrentConstraintsAtAMovedSource) {
   EXPECT_LT(moved.rms_m, fit.rms_m);
   // Evaluating does not move the source cloud.
   EXPECT_NEAR(workspace.source()[0].z, 0.52F, 1e-6F);
+}
+
+// measureFit() evaluates the constraints it builds with fitAfter(identity): the
+// RMS of `offset - normal . source_point` over them. Not compared bit for bit:
+// the compiler may fuse the two loops' multiply-adds differently.
+TEST(IcpWorkspace, MeasureFitIsTheRmsOfTheFreshConstraints) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  map.addScan(test::sampleRoom(400.0F, 1));
+  mslam::IcpWorkspace workspace(
+      mslam::IcpParameters{3, 3, 0.3F}, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+
+  std::mt19937 rng(9);
+  std::uniform_real_distribution<double> small(-0.05, 0.05);
+  for (unsigned trial = 0; trial < 20; ++trial) {
+    const mslam::PointCloud scan = test::sampleRoom(100.0F, 2 + trial, 2.5F);
+    const Eigen::Affine3d pose = mslam::toAffine(
+        small(rng), small(rng), small(rng), small(rng), small(rng), small(rng));
+    const auto fit = mslam::measureFit(workspace, map, scan, pose);
+
+    double sum_squares = 0.0;
+    const auto inputs = workspace.planeInputs();
+    const auto offsets = workspace.planeOffsets();
+    for (std::size_t i = 0; i < offsets.size(); ++i) {
+      const double residual =
+          offsets[i] - inputs[i].tail<3>().dot(inputs[i].head<3>());
+      sum_squares += residual * residual;
+    }
+    ASSERT_GT(offsets.size(), 500U);
+    EXPECT_TRUE(fit.valid);
+    EXPECT_EQ(fit.points, scan.size());
+    EXPECT_EQ(fit.matched, offsets.size());
+    const double rms =
+        std::sqrt(sum_squares / static_cast<double>(offsets.size()));
+    EXPECT_NEAR(fit.rms_m, rms, 1e-12 * rms);
+  }
 }
 
 // The fit of the final pose, found by the registration itself.

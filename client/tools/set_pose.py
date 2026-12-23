@@ -34,7 +34,6 @@ from localization_control import (  # noqa: E402
     await_outcome,
     send_set_pose,
 )
-from placement import degrees_to_radians  # noqa: E402
 from proto_gen import slam_pb2_grpc  # noqa: E402
 
 DEFAULT_SERVER = "127.0.0.1:50052"
@@ -86,9 +85,9 @@ def main(argv: list[str] | None = None) -> int:
         x=args.x,
         y=args.y,
         z=args.z,
-        heading_rad=degrees_to_radians(args.heading),
+        heading_rad=math.radians(args.heading),
         position_sigma_m=args.position_sigma,
-        heading_sigma_rad=degrees_to_radians(args.heading_sigma),
+        heading_sigma_rad=math.radians(args.heading_sigma),
     )
     with grpc.insecure_channel(args.server) as channel:
         stub = slam_pb2_grpc.SlamServiceStub(channel)

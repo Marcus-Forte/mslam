@@ -9,20 +9,6 @@
 
 namespace mslam {
 
-std::string_view toString(LocalizationState state) {
-  switch (state) {
-  case LocalizationState::Initializing:
-    return "initializing";
-  case LocalizationState::Tracking:
-    return "tracking";
-  case LocalizationState::Lost:
-    return "lost";
-  case LocalizationState::WaitingForPose:
-    return "waiting_for_pose";
-  }
-  return "unknown";
-}
-
 std::string_view toString(LocalizerOutcome outcome) {
   switch (outcome) {
   case LocalizerOutcome::Collecting:
@@ -187,6 +173,12 @@ void Localizer::clearWindow() {
   force_count_ = 0;
 }
 
+void Localizer::forgetSamples() {
+  clearWindow();
+  last_sample_ns_.reset();
+  moving_run_ = 0;
+}
+
 void Localizer::updatePrior() {
   const AlignmentHint &hint = hints_.front();
   Eigen::Matrix3d rotation =
@@ -215,11 +207,8 @@ void Localizer::beginEpisode(std::vector<AlignmentHint> hints) {
   hints_ = std::move(hints);
   state_ = LocalizationState::Initializing;
   attempts_ = 0;
-  clearWindow();
-  last_sample_ns_.reset();
-  moving_run_ = 0;
-  bad_streak_ = 0;
-  good_streak_ = 0;
+  forgetSamples();
+  streaks_ = {};
   lost_run_scans_ = 0;
   last_scan_tracked_ = false;
   updatePrior();
@@ -253,9 +242,7 @@ void Localizer::reset() {
 }
 
 void Localizer::restart(LocalizerDecision &decision, Verdict verdict) {
-  clearWindow();
-  last_sample_ns_.reset();
-  moving_run_ = 0;
+  forgetSamples();
   decision.outcome = LocalizerOutcome::WindowRestarted;
   switch (verdict) {
   case Verdict::Motion:
@@ -281,45 +268,9 @@ LocalizerDecision Localizer::onScan(std::span<const msensor::IMUData> imu,
     decision.outcome = LocalizerOutcome::Ignored;
     return decision;
   }
-
   if (first_scan_pending_) {
-    const Verdict verdict = checkSamples(imu);
-    if (verdict == Verdict::Still) {
-      first_scan_pending_ = false;
-      decision.outcome = LocalizerOutcome::Confirmed;
-      decision.pose = estimate_; // the accepted pose, until onTracked()
-      decision.window_stamps = std::move(pending_stamps_);
-      pending_stamps_.clear();
-      // The scan's own row is counted by onTracked(), as for any tracked scan.
-      return decision;
-    }
-    // The sensor moved (or the IMU stalled) while the alignment ran: the
-    // accepted pose is stale. Not a failed attempt.
-    logger_->warn("Localizer: the first scan after the acceptance is not "
-                  "still ({}); the acceptance is discarded",
-                  verdict == Verdict::Motion ? "motion"
-                  : verdict == Verdict::Gap  ? "imu gap"
-                                             : "no imu samples");
-    // Nothing was written for the acceptance (its rows wait for the
-    // confirmation), so there is nothing to retract. Before an acceptance there
-    // is no last good pose, so none is back.
-    first_scan_pending_ = false;
-    pending_stamps_.clear();
-    last_good_.reset();
-    accepted_at_ns_.reset();
-    state_ = LocalizationState::Initializing;
-    if (attempts_ > 0) {
-      --attempts_;
-    }
-    bad_streak_ = 0;
-    good_streak_ = 0;
-    restart(decision, verdict);
-    decision.acceptance_discarded = true;
-    ++counters_.discarded_acceptances;
-    updatePrior();
-    return decision;
+    return onFirstScanAfterAcceptance(imu);
   }
-
   if (state_ != LocalizationState::Initializing) {
     throw std::logic_error(
         "Localizer::onScan: a scan of a tracking state goes to onTracked()");
@@ -346,6 +297,50 @@ LocalizerDecision Localizer::onScan(std::span<const msensor::IMUData> imu,
   return alignWindow(end_ns);
 }
 
+LocalizerDecision
+Localizer::onFirstScanAfterAcceptance(std::span<const msensor::IMUData> imu) {
+  LocalizerDecision decision;
+  const Verdict verdict = checkSamples(imu);
+  if (verdict != Verdict::Still) {
+    discardAcceptance(verdict, decision);
+    return decision;
+  }
+  first_scan_pending_ = false;
+  decision.outcome = LocalizerOutcome::Confirmed;
+  decision.pose = estimate_; // the accepted pose, until onTracked()
+  decision.window_stamps = std::move(pending_stamps_);
+  pending_stamps_.clear();
+  // The scan's own row is counted by onTracked(), as for any tracked scan.
+  return decision;
+}
+
+void Localizer::discardAcceptance(Verdict verdict,
+                                  LocalizerDecision &decision) {
+  // The sensor moved (or the IMU stalled) while the alignment ran: the
+  // accepted pose is stale. Not a failed attempt.
+  logger_->warn("Localizer: the first scan after the acceptance is not "
+                "still ({}); the acceptance is discarded",
+                verdict == Verdict::Motion ? "motion"
+                : verdict == Verdict::Gap  ? "imu gap"
+                                           : "no imu samples");
+  // Nothing was written for the acceptance (its rows wait for the
+  // confirmation), so there is nothing to retract. Before an acceptance there
+  // is no last good pose, so none is back.
+  first_scan_pending_ = false;
+  pending_stamps_.clear();
+  last_good_.reset();
+  accepted_at_ns_.reset();
+  state_ = LocalizationState::Initializing;
+  if (attempts_ > 0) {
+    --attempts_;
+  }
+  streaks_ = {};
+  restart(decision, verdict);
+  decision.acceptance_discarded = true;
+  ++counters_.discarded_acceptances;
+  updatePrior();
+}
+
 LocalizerDecision Localizer::alignWindow(std::uint64_t end_ns) {
   LocalizerDecision decision;
   ++attempts_;
@@ -353,10 +348,24 @@ LocalizerDecision Localizer::alignWindow(std::uint64_t end_ns) {
   decision.attempt = attempts_;
   decision.attempts = parameters_.init_attempts;
 
+  bool every_search_too_large = true;
+  const std::optional<std::size_t> accepted =
+      alignHints(every_search_too_large);
+  decision.reason = last_alignment_->reason;
+  updatePrior(); // from this window, before it is dropped
+
+  if (accepted) {
+    acceptWindow(*accepted, end_ns, decision);
+  } else {
+    rejectWindow(every_search_too_large, decision);
+  }
+  return decision;
+}
+
+std::optional<std::size_t> Localizer::alignHints(bool &every_search_too_large) {
   // Every scan of the window brought samples, so the count is above zero.
   const Eigen::Vector3d mean = force_sum_ / static_cast<double>(force_count_);
-  bool every_search_too_large = true;
-  std::optional<std::size_t> accepted;
+  every_search_too_large = true;
   for (std::size_t i = 0; i < hints_.size(); ++i) {
     InitialAlignment alignment =
         aligner_->align(map_.map(), map_.coarseMap(), window_, mean, hints_[i]);
@@ -366,39 +375,39 @@ LocalizerDecision Localizer::alignWindow(std::uint64_t end_ns) {
     const bool ok = alignment.accepted();
     last_alignment_ = std::move(alignment);
     if (ok) {
-      accepted = i;
-      break;
+      return i;
     }
   }
-  decision.reason = last_alignment_->reason;
-  updatePrior(); // from this window, before it is dropped
+  return std::nullopt;
+}
 
-  if (accepted) {
-    decision.outcome = LocalizerOutcome::Accepted;
-    decision.hint_index = *accepted;
-    decision.pose = last_alignment_->pose;
-    decision.reset_stamp_ns = end_ns;
-    // The window's rows wait for the confirmation (onScan() of the next scan):
-    // the acceptance can still be discarded.
-    pending_stamps_ = std::move(window_stamps_);
-    window_stamps_.clear();
-    state_ = LocalizationState::Tracking;
-    first_scan_pending_ = true;
-    estimate_ = decision.pose;
-    last_good_ = decision.pose;
-    accepted_at_ns_ = end_ns;
-    bad_streak_ = 0;
-    good_streak_ = 0;
-    ++counters_.accepted;
-    clearWindow();
-    logger_->info("Localizer: window {} of {} accepted at hint {} "
-                  "(matched {:.1f} %, rms {:.4f} m); tracking",
-                  attempts_, parameters_.init_attempts, *accepted,
-                  100.0 * last_alignment_->fit.matchedFraction(),
-                  last_alignment_->fit.rms_m);
-    return decision;
-  }
+void Localizer::acceptWindow(std::size_t hint_index, std::uint64_t end_ns,
+                             LocalizerDecision &decision) {
+  decision.outcome = LocalizerOutcome::Accepted;
+  decision.hint_index = hint_index;
+  decision.pose = last_alignment_->pose;
+  decision.reset_stamp_ns = end_ns;
+  // The window's rows wait for the confirmation (onScan() of the next scan):
+  // the acceptance can still be discarded.
+  pending_stamps_ = std::move(window_stamps_);
+  window_stamps_.clear();
+  state_ = LocalizationState::Tracking;
+  first_scan_pending_ = true;
+  estimate_ = decision.pose;
+  last_good_ = decision.pose;
+  accepted_at_ns_ = end_ns;
+  streaks_ = {};
+  ++counters_.accepted;
+  clearWindow();
+  logger_->info("Localizer: window {} of {} accepted at hint {} "
+                "(matched {:.1f} %, rms {:.4f} m); tracking",
+                attempts_, parameters_.init_attempts, hint_index,
+                100.0 * last_alignment_->fit.matchedFraction(),
+                last_alignment_->fit.rms_m);
+}
 
+void Localizer::rejectWindow(bool every_search_too_large,
+                             LocalizerDecision &decision) {
   clearWindow();
   if (every_search_too_large || attempts_ >= parameters_.init_attempts) {
     decision.outcome = LocalizerOutcome::GaveUp;
@@ -409,12 +418,11 @@ LocalizerDecision Localizer::alignWindow(std::uint64_t end_ns) {
         "pose",
         attempts_, parameters_.init_attempts, toString(decision.reason),
         every_search_too_large ? ", a new window cannot change it" : "");
-    return decision;
+    return;
   }
   decision.outcome = LocalizerOutcome::Rejected;
   logger_->info("Localizer: window {} of {} rejected ({})", attempts_,
                 parameters_.init_attempts, toString(decision.reason));
-  return decision;
 }
 
 TrackTransition Localizer::onTracked(const RegistrationFit &fit,
@@ -441,45 +449,9 @@ TrackTransition Localizer::onTracked(const RegistrationFit &fit,
     last_good_ = estimate;
   }
 
-  TrackTransition transition = TrackTransition::None;
-  if (state_ == LocalizationState::Tracking) {
-    bad_streak_ = bad ? bad_streak_ + 1 : 0;
-    if (bad_streak_ >= parameters_.lost_scans) {
-      state_ = LocalizationState::Lost;
-      lost_since_ns_ = end_ns;
-      lost_run_scans_ = 0;
-      good_streak_ = 0;
-      ++counters_.lost_runs;
-      transition = TrackTransition::EnteredLost;
-      logger_->warn("Localizer: lost after {} bad scans (matched {:.1f} %, "
-                    "rms {:.4f} m)",
-                    bad_streak_, 100.0 * fit.matchedFraction(), fit.rms_m);
-    }
-  } else {
-    const bool good =
-        fit.valid &&
-        fit.matchedFraction() >= parameters_.recover_min_matched_fraction &&
-        fit.rms_m <= parameters_.recover_max_rms;
-    good_streak_ = good ? good_streak_ + 1 : 0;
-    // Stamps are unsigned: a scan stamped before the one that entered Lost
-    // cannot time out.
-    const bool timed_out = end_ns > lost_since_ns_ &&
-                           static_cast<double>(end_ns - lost_since_ns_) >
-                               parameters_.lost_timeout_s * 1e9;
-    if (good_streak_ >= parameters_.recover_scans) {
-      state_ = LocalizationState::Tracking;
-      bad_streak_ = 0;
-      good_streak_ = 0;
-      transition = TrackTransition::Recovered;
-      logger_->info("Localizer: recovered after {} Lost scans",
-                    lost_run_scans_);
-    } else if (timed_out) {
-      state_ = LocalizationState::WaitingForPose;
-      transition = TrackTransition::TimedOut;
-      logger_->warn("Localizer: lost for more than {} s; waiting for a pose",
-                    parameters_.lost_timeout_s);
-    }
-  }
+  const TrackTransition transition = state_ == LocalizationState::Tracking
+                                         ? followTracking(bad, fit, end_ns)
+                                         : followLost(fit, end_ns);
 
   if (state_ == LocalizationState::Lost) {
     ++lost_run_scans_;
@@ -490,6 +462,49 @@ TrackTransition Localizer::onTracked(const RegistrationFit &fit,
   last_scan_tracked_ = state_ == LocalizationState::Tracking ||
                        state_ == LocalizationState::Lost;
   return transition;
+}
+
+TrackTransition Localizer::followTracking(bool bad, const RegistrationFit &fit,
+                                          std::uint64_t end_ns) {
+  streaks_.bad = bad ? streaks_.bad + 1 : 0;
+  if (streaks_.bad < parameters_.lost_scans) {
+    return TrackTransition::None;
+  }
+  state_ = LocalizationState::Lost;
+  lost_since_ns_ = end_ns;
+  lost_run_scans_ = 0;
+  streaks_.good = 0;
+  ++counters_.lost_runs;
+  logger_->warn("Localizer: lost after {} bad scans (matched {:.1f} %, "
+                "rms {:.4f} m)",
+                streaks_.bad, 100.0 * fit.matchedFraction(), fit.rms_m);
+  return TrackTransition::EnteredLost;
+}
+
+TrackTransition Localizer::followLost(const RegistrationFit &fit,
+                                      std::uint64_t end_ns) {
+  const bool good =
+      fit.valid &&
+      fit.matchedFraction() >= parameters_.recover_min_matched_fraction &&
+      fit.rms_m <= parameters_.recover_max_rms;
+  streaks_.good = good ? streaks_.good + 1 : 0;
+  // A recovering scan wins over the timeout.
+  if (streaks_.good >= parameters_.recover_scans) {
+    state_ = LocalizationState::Tracking;
+    streaks_ = {};
+    logger_->info("Localizer: recovered after {} Lost scans", lost_run_scans_);
+    return TrackTransition::Recovered;
+  }
+  // Stamps are unsigned: a scan stamped before the one that entered Lost
+  // cannot time out.
+  if (end_ns > lost_since_ns_ && static_cast<double>(end_ns - lost_since_ns_) >
+                                     parameters_.lost_timeout_s * 1e9) {
+    state_ = LocalizationState::WaitingForPose;
+    logger_->warn("Localizer: lost for more than {} s; waiting for a pose",
+                  parameters_.lost_timeout_s);
+    return TrackTransition::TimedOut;
+  }
+  return TrackTransition::None;
 }
 
 LocalizerOutput Localizer::output() const {

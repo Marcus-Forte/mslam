@@ -39,6 +39,75 @@ void validate(const LocalizationMapParameters &parameters) {
   }
 }
 
+std::shared_ptr<VoxelHashMap> makeVoxelMap(float voxel_size,
+                                           std::size_t max_points_per_voxel,
+                                           int search_radius) {
+  auto map = std::make_shared<VoxelHashMap>(voxel_size, max_points_per_voxel);
+  map->setNumAdjacentVoxelSearch(search_radius);
+  return map;
+}
+
+/// The axis-aligned box of the points added; zeros before the first.
+struct Bounds {
+  std::array<float, 3> min{};
+  std::array<float, 3> max{};
+  bool empty = true;
+
+  void add(const Point &point) {
+    if (empty) {
+      min = max = {point.x, point.y, point.z};
+      empty = false;
+      return;
+    }
+    min = {std::min(min[0], point.x), std::min(min[1], point.y),
+           std::min(min[2], point.z)};
+    max = {std::max(max[0], point.x), std::max(max[1], point.y),
+           std::max(max[2], point.z)};
+  }
+};
+
+/// Cuts the points added, in order, into clouds of at most
+/// LocalizationMap::kMaxChunkPoints.
+class Chunker {
+public:
+  void add(const Point &point) {
+    if (open_.empty()) {
+      open_.reserve(LocalizationMap::kMaxChunkPoints);
+    }
+    open_.push_back(point);
+    if (open_.size() == LocalizationMap::kMaxChunkPoints) {
+      close();
+    }
+  }
+
+  /// Closes the last chunk, trimmed: only a full one keeps its reserve.
+  void finish() {
+    if (!open_.empty()) {
+      open_.shrink_to_fit();
+    }
+    close();
+  }
+
+  std::vector<std::shared_ptr<const PointCloud>> takeChunks() {
+    return std::move(chunks_);
+  }
+  /// Memory of the closed chunks.
+  std::size_t bytes() const { return bytes_; }
+
+private:
+  void close() {
+    if (!open_.empty()) {
+      bytes_ += open_.capacity() * sizeof(Point);
+      chunks_.push_back(std::make_shared<const PointCloud>(std::move(open_)));
+      open_ = PointCloud();
+    }
+  }
+
+  PointCloud open_;
+  std::vector<std::shared_ptr<const PointCloud>> chunks_;
+  std::size_t bytes_ = 0;
+};
+
 } // namespace
 
 LocalizationMap
@@ -48,29 +117,19 @@ LocalizationMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
   validate(parameters);
 
   LocalizationMap frozen;
-  auto map = std::make_shared<VoxelHashMap>(parameters.voxel_size,
-                                            parameters.max_points_per_voxel);
-  map->setNumAdjacentVoxelSearch(parameters.search_radius);
+  auto map =
+      makeVoxelMap(parameters.voxel_size, parameters.max_points_per_voxel,
+                   parameters.search_radius);
   std::shared_ptr<VoxelHashMap> coarse;
   if (parameters.coarse) {
-    coarse = std::make_shared<VoxelHashMap>(
-        parameters.coarse->voxel_size, parameters.coarse->max_points_per_voxel);
-    coarse->setNumAdjacentVoxelSearch(parameters.coarse->search_radius);
+    coarse = makeVoxelMap(parameters.coarse->voxel_size,
+                          parameters.coarse->max_points_per_voxel,
+                          parameters.coarse->search_radius);
   }
 
   Statistics &statistics = frozen.statistics_;
-  std::array<float, 3> low{};
-  std::array<float, 3> high{};
-  PointCloud open_chunk; // what addScan kept, not yet a full chunk
-
-  const auto close_chunk = [&] {
-    if (!open_chunk.empty()) {
-      frozen.statistics_.chunk_bytes += open_chunk.capacity() * sizeof(Point);
-      frozen.chunks_.push_back(
-          std::make_shared<const PointCloud>(std::move(open_chunk)));
-      open_chunk = PointCloud();
-    }
-  };
+  Bounds bounds;
+  Chunker chunker; // of what addScan() kept, when it is published
 
   for (auto &cloud : clouds) {
     if (!cloud) {
@@ -82,33 +141,18 @@ LocalizationMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
       statistics.coarse_points += coarse->addScan(*cloud).size();
     }
     cloud.reset(); // the input is released as soon as it is in the map
+    statistics.points_kept += kept.size();
     for (const Point &point : kept) {
-      if (statistics.points_kept == 0) {
-        low = high = {point.x, point.y, point.z};
-      } else {
-        low = {std::min(low[0], point.x), std::min(low[1], point.y),
-               std::min(low[2], point.z)};
-        high = {std::max(high[0], point.x), std::max(high[1], point.y),
-                std::max(high[2], point.z)};
-      }
-      ++statistics.points_kept;
+      bounds.add(point);
       if (publish) {
-        if (open_chunk.empty()) {
-          open_chunk.reserve(kMaxChunkPoints);
-        }
-        open_chunk.push_back(point);
-        if (open_chunk.size() == kMaxChunkPoints) {
-          close_chunk();
-        }
+        chunker.add(point);
       }
     }
   }
   if (publish) {
-    // The last chunk is trimmed: only a full one keeps its reserve.
-    if (!open_chunk.empty()) {
-      open_chunk.shrink_to_fit();
-    }
-    close_chunk();
+    chunker.finish();
+    statistics.chunk_bytes = chunker.bytes();
+    frozen.chunks_ = chunker.takeChunks();
   }
   clouds.clear();
 
@@ -118,8 +162,8 @@ LocalizationMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
         "was kept)");
   }
 
-  statistics.bounds_min = low;
-  statistics.bounds_max = high;
+  statistics.bounds_min = bounds.min;
+  statistics.bounds_max = bounds.max;
   const auto memory = map->memoryStatistics();
   statistics.voxels = memory.voxels;
   statistics.pool_bytes = memory.pool_bytes;
@@ -151,13 +195,16 @@ LocalizationMap LocalizationMap::forSwitch(
   return build(std::move(clouds), parameters, false);
 }
 
-const IMap &LocalizationMap::map() const {
+const std::shared_ptr<VoxelHashMap> &
+LocalizationMap::heldMap(const char *method) const {
   if (!map_) {
-    throw std::logic_error(
-        "LocalizationMap::map: the map was released for mapping");
+    throw std::logic_error(std::string("LocalizationMap::") + method +
+                           ": the map was released for mapping");
   }
-  return *map_;
+  return map_;
 }
+
+const IMap &LocalizationMap::map() const { return *heldMap("map"); }
 
 const VoxelHashMap &LocalizationMap::coarseMap() const {
   if (!coarse_map_) {
@@ -169,19 +216,11 @@ const VoxelHashMap &LocalizationMap::coarseMap() const {
 }
 
 std::shared_ptr<const VoxelHashMap> LocalizationMap::sharedMap() const {
-  if (!map_) {
-    throw std::logic_error(
-        "LocalizationMap::sharedMap: the map was released for mapping");
-  }
-  return map_;
+  return heldMap("sharedMap");
 }
 
 std::shared_ptr<IMap> LocalizationMap::registrationMap() const {
-  if (!map_) {
-    throw std::logic_error(
-        "LocalizationMap::registrationMap: the map was released for mapping");
-  }
-  return map_;
+  return heldMap("registrationMap");
 }
 
 std::shared_ptr<VoxelHashMap> LocalizationMap::releaseForMapping() {

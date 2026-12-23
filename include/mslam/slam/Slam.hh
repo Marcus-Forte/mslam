@@ -1,8 +1,9 @@
 #pragma once
 
-#include "mslam/config/IConfig.hh"
+#include "msensor/interface/IImu.hh"
+#include "mslam/common/Points.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/map/IMap.hh"
-#include "mslam/slam/ISlam.hh"
 #include "mslam/slam/ImuPreintegration.hh"
 #include "mslam/slam/registration/ImuRegistration.hh"
 #include "mslam/slam/registration/PointToPlaneRegistration.hh"
@@ -72,13 +73,15 @@ struct RegistrationStats {
 /// scan and SlamRunner feeds the pipeline from live sensors.
 ///
 /// Not thread-safe: use it from the SLAM thread only.
-class Slam : public ISlam {
+class Slam {
 public:
   Slam(const std::shared_ptr<spdlog::logger> &logger,
        const SlamConfiguration &config, const std::shared_ptr<IMap> &map);
-  void ResetPose() override;
-  void Predict(const msensor::IMUData &imuData) override;
-  void Update(const Scan &lidarData) override;
+  void ResetPose();
+  /// Predicts the next pose from an IMU sample.
+  void Predict(const msensor::IMUData &imuData);
+  /// Corrects the pose estimate with a LiDAR scan.
+  void Update(const Scan &lidarData);
   Pose3D getPose() const;
   Eigen::Affine3d getTransform() const;
 
@@ -117,23 +120,20 @@ public:
   /// sums only cover the IMU-path scans). Invalid before the first Update and
   /// when that round found no correspondences.
   const FirstRoundIncrement &lastFirstRound() const {
-    return last_first_round_;
+    return last_report_.first_round;
   }
 
   /// The fit of the last Update()'s final pose to its last round's
   /// point-to-plane constraints (RMS and matched fraction), for every kind of
   /// registered scan. Invalid before the first Update and when no round found
   /// constraints.
-  const RegistrationFit &lastFit() const { return last_fit_; }
+  const RegistrationFit &lastFit() const { return last_report_.fit; }
 
-  /// The confidence of the last Update()'s registration
-  /// (RegistrationConfidence: 24 dimensions on the IMU path, 6 for
-  /// dead_reckoning and LiDAR-only scans), from the constraints lastFit()
-  /// evaluates. Invalid before the first Update and whenever lastFit() is.
-  /// Computing it changes nothing in the estimate.
-  const RegistrationConfidence &lastConfidence() const {
-    return last_confidence_;
-  }
+  /// How tightly the scan of the last Update() fixes its pose (ScanTrust), on
+  /// every registration path, from the constraints lastFit() evaluates. The
+  /// default (infinite sigmas) before the first Update and whenever lastFit()
+  /// is invalid. Computing it changes nothing in the estimate.
+  const ScanTrust &lastTrust() const { return last_report_.trust; }
 
   /// Drops the IMU measurements accumulated since the last scan and the
   /// velocity estimate; the next prediction starts from the current pose.
@@ -198,10 +198,11 @@ public:
    * @brief Registers against another map from the next Update() on (the
    * mapping-to-localization switch hands it the frozen map).
    *
-   * Drops what depends on the old map: nothing today (the surface normals are
-   * recomputed every scan; the day a cache of them exists, keyed on the map's
-   * pointer and contentVersion(), it is cleared here) and leaves the rest of
-   * the state alone: pose, velocity, biases, preintegration, the IMU clock.
+   * Nothing is dropped here: what depends on the old map is the surface normal
+   * cache of each registration, keyed on the map object and its
+   * contentVersion(), which the next Update() resets (IcpWorkspace::begin()).
+   * The rest of the state is left alone: pose, velocity, biases,
+   * preintegration, the IMU clock.
    * @p map must be in the frame the state is in (see changeFrame()).
    * \throws std::invalid_argument for a null map.
    */
@@ -209,6 +210,24 @@ public:
 
 private:
   bool TryInitializeGravityAlignment(const msensor::IMUData &imuData);
+  /// Moves the IMU clock to @p timestamp_ns and returns the seconds since the
+  /// previous sample: the interval to integrate. None for the sample that
+  /// starts the clock, and for one that goes back or comes more than 1 s after
+  /// the last, which also resets the preintegration.
+  std::optional<double> advanceImuClock(std::uint64_t timestamp_ns);
+  /// Integrates a sample of the gravity-aligned estimator over @p dt seconds:
+  /// into the preintegrator, and forward into state_ (dead reckoning).
+  void integrateImu(const msensor::IMUData &imuData, double dt);
+
+  // The three ways Update() registers a scan. The first two need integrated IMU
+  // time.
+  void updateWithPreintegration(const Scan &lidarData);
+  void updateWithDeadReckoning(const Scan &lidarData);
+  void updateWithLidarOnly(const Scan &lidarData);
+  /// Keeps what the registration of a scan reported and counts its fit.
+  void record(const RegistrationReport &report);
+  /// Adds the first round of an IMU-path scan to the statistics.
+  void countFirstRound(const FirstRoundIncrement &first_round);
 
   // Members are listed in initialization order.
   std::shared_ptr<spdlog::logger> logger_;
@@ -231,9 +250,6 @@ private:
   SlamState previous_state_;
   bool has_previous_state_ = false;
   RegistrationStats stats_;
-  FirstRoundIncrement last_first_round_;
-  RegistrationFit last_fit_;
-  RegistrationConfidence last_confidence_;
-  void recordFit(const RegistrationFit &fit);
+  RegistrationReport last_report_; ///< of the last registered scan
 };
 } // namespace mslam

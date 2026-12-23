@@ -26,6 +26,12 @@ At a high level:
 - `SlamServer` implements `ISlamOutput` (the pipeline publishes pose, scan and
   map increment to it) and forwards the `Start` / `Stop` / `Reset` RPCs to an
   `ISlamControl`. Neither the pipeline nor the runner depend on the server.
+- `CameraRelay` (config `camera`, remote sensor server only) is an
+  `msensor::ICamera` over msensor's `RemoteCameraClient`, outside the SLAM
+  layers: `SlamServer` serves it with msensor's `CameraServiceImpl` on the same
+  port and reads its `ICameraStatus` for `GetStatus`. It has its own reader
+  thread and connection, one subscription whatever the number of viewers, and
+  shares no queue or lock with the SLAM thread.
 - In localization (`slam.mode`, readme "Localization") the pipeline also owns a
   `Localizer`: a state machine with no I/O that holds a `LocalizationMap` (the
   loaded map, frozen) and an `IInitialAligner`, and decides when the estimator may

@@ -71,6 +71,27 @@ TEST_F(JsonConfigTest, ImuFusionDefaultsToPreintegrationFactorWhenAbsent) {
             mslam::ImuFusion::PreintegrationFactor);
 }
 
+TEST_F(JsonConfigTest, CameraIsOffWhenAbsentAndParsesBothValues) {
+  EXPECT_FALSE(load("").with_camera);
+  EXPECT_TRUE(load("", "", R"(, "camera": true)").with_camera);
+  EXPECT_FALSE(load("", "", R"(, "camera": false)").with_camera);
+  std::ostringstream printed;
+  printed << load("", "", R"(, "camera": true)");
+  EXPECT_NE(printed.str().find("Camera: 1\n"), std::string::npos);
+}
+
+TEST_F(JsonConfigTest, CameraThatIsNotABooleanIsRejected) {
+  for (const char *bad : {R"("on")", "1", "{}", "[true]"}) {
+    try {
+      load("", "", std::string(R"(, "camera": )") + bad);
+      ADD_FAILURE() << "accepted " << bad;
+    } catch (const std::runtime_error &error) {
+      EXPECT_NE(std::string(error.what()).find("camera"), std::string::npos)
+          << error.what();
+    }
+  }
+}
+
 TEST_F(JsonConfigTest, ImuFusionParsesBothValues) {
   EXPECT_EQ(
       load(R"(, "imu_fusion": "preintegration_factor")").parameters.imu_fusion,

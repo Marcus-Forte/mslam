@@ -26,6 +26,7 @@ from typing import Any
 
 import grpc
 
+from camera_status import CameraFeedInfo, camera_info_from_status
 from confidence_status import ConfidenceView
 from confidence_status import view_from_status as confidence_view_from_status
 from connection import led_row_html
@@ -120,13 +121,15 @@ class SensorStatusMonitor:
         on_graph: Callable[[GraphInfo], None] | None = None,
         on_localization: Callable[[LocalizationView], None] | None = None,
         on_confidence: Callable[[ConfidenceView], None] | None = None,
+        on_camera: Callable[[CameraFeedInfo], None] | None = None,
     ) -> None:
         """`on_graph(info)` (optional) is called from the polling thread when the pose-graph part of the status
         changes, and once at start with the default (odometry) info. `on_localization(view)` (optional) likewise
         for the localization part: the default (absent) view at start, and again whenever it changes, also back to
         the default when the SLAM server cannot be reached. `on_confidence(view)` (optional) likewise for the
         confidence part (`confidence_status.py`), which changes with every registered scan, so about once per
-        poll while the server runs."""
+        poll while the server runs. `on_camera(info)` (optional) likewise for the camera feed (`camera_status.py`): the
+        default (absent) info at start, on changes, and again when the SLAM server cannot be reached."""
         self._stub = stub
         self._on_change = on_change
         self._on_graph = on_graph
@@ -138,6 +141,9 @@ class SensorStatusMonitor:
         self._on_confidence = on_confidence
         self._confidence = ConfidenceView()
         self._latest_confidence = ConfidenceView()
+        self._on_camera = on_camera
+        self._camera = CameraFeedInfo()
+        self._latest_camera = CameraFeedInfo()
         self._poll_interval = poll_interval
         self._rpc_timeout = rpc_timeout
         self._state = SensorState.UNKNOWN
@@ -154,12 +160,14 @@ class SensorStatusMonitor:
         except grpc.RpcError as exc:
             self._latest_localization = LocalizationView()
             self._latest_confidence = ConfidenceView()
+            self._latest_camera = CameraFeedInfo()
             if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
                 return SensorState.SERVER_TOO_OLD, ""
             return SensorState.SERVER_UNREACHABLE, ""
         self._latest_graph = graph_info_from_status(status)
         self._latest_localization = view_from_status(status)
         self._latest_confidence = confidence_view_from_status(status)
+        self._latest_camera = camera_info_from_status(status)
         return state_from_status(status), status.sensor_address
 
     def start(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:
@@ -171,6 +179,8 @@ class SensorStatusMonitor:
             self._on_localization(self._localization)
         if self._on_confidence is not None:
             self._on_confidence(self._confidence)
+        if self._on_camera is not None:
+            self._on_camera(self._camera)
         self._thread = threading.Thread(target=self._loop, args=(should_stop, wait), daemon=True)
         self._thread.start()
 
@@ -190,6 +200,9 @@ class SensorStatusMonitor:
             if self._on_confidence is not None and self._latest_confidence != self._confidence:
                 self._confidence = self._latest_confidence
                 self._on_confidence(self._confidence)
+            if self._on_camera is not None and self._latest_camera != self._camera:
+                self._camera = self._latest_camera
+                self._on_camera(self._camera)
             if wait(self._poll_interval):
                 return
 

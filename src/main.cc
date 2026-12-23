@@ -5,6 +5,7 @@
 #include "msensor/config/config.hh"
 #include "msensor/lidar/mid360.hh"
 #include "mslam/map/VoxelHashMap.hh"
+#include "mslam/slam/CameraRelay.hh"
 #include "mslam/slam/LocalizationMapLoader.hh"
 #include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PointCloudIO.hh"
@@ -274,7 +275,21 @@ static int runMslam(int argc, char **argv) {
     map = voxel_map;
   }
 
-  mslam::SlamServer slam_server(logger);
+  // The camera relay has its own connection and thread and nothing to do with
+  // the SLAM: the server forwards its frames to whoever watches.
+  std::shared_ptr<mslam::CameraRelay> camera_relay;
+  if (config.with_camera) {
+    if (config.remote_scanner == "local") {
+      logger->warn("\"camera\" is on, but the camera is only forwarded from a "
+                   "remote sensor server; running without it");
+    } else {
+      camera_relay =
+          std::make_shared<mslam::CameraRelay>(config.remote_scanner, logger);
+      camera_relay->startSampling();
+    }
+  }
+
+  mslam::SlamServer slam_server(logger, {}, std::move(camera_relay));
   slam_server.start();
 
   // Create sensor readers.

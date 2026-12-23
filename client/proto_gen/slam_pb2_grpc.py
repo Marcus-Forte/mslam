@@ -27,7 +27,13 @@ if _version_not_supported:
 
 
 class SlamServiceStub(object):
-    """Missing associated documentation comment in .proto file."""
+    """The server's port also serves sensors.CameraService/getCameraFrame (msensor's
+    camera.proto): the sensor server's frames, forwarded with their stamps,
+    sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
+    Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
+    available". No client of this port changes what the SLAM computes: only
+    Start, Stop, Reset, SetPose and SetMode act on it.
+    """
 
     def __init__(self, channel):
         """Constructor.
@@ -103,7 +109,13 @@ class SlamServiceStub(object):
 
 
 class SlamServiceServicer(object):
-    """Missing associated documentation comment in .proto file."""
+    """The server's port also serves sensors.CameraService/getCameraFrame (msensor's
+    camera.proto): the sensor server's frames, forwarded with their stamps,
+    sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
+    Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
+    available". No client of this port changes what the SLAM computes: only
+    Start, Stop, Reset, SetPose and SetMode act on it.
+    """
 
     def GetMap(self, request, context):
         """Deprecated: use StreamMap. Joins the whole map into one message.
@@ -293,7 +305,13 @@ def add_SlamServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class SlamService(object):
-    """Missing associated documentation comment in .proto file."""
+    """The server's port also serves sensors.CameraService/getCameraFrame (msensor's
+    camera.proto): the sensor server's frames, forwarded with their stamps,
+    sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
+    Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
+    available". No client of this port changes what the SLAM computes: only
+    Start, Stop, Reset, SetPose and SetMode act on it.
+    """
 
     @staticmethod
     def GetMap(request,

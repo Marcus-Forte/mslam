@@ -1,4 +1,7 @@
-"""viser glue of the camera (`--camera`): a "Camera" folder with the LED, the image and its rate, size and age."""
+"""viser glue of the camera: a "Camera" folder with the LED, the image and its rate, size and age.
+
+The image comes from the sensor server given with `--camera`, else from the SLAM server, which relays it. In the second
+case the folder stays hidden, and no stream is opened, until `GetStatus` reports a camera feed (`show_feed`)."""
 
 import logging
 import threading
@@ -6,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from camera_status import CameraFeedInfo
 from camera_stream import CameraStream
 from camera_view import DISPLAY_RATE_HZ, CameraView, camera_led_html, info_html
 
@@ -17,9 +21,10 @@ sensor server uses by default."""
 
 
 class CameraPanel:
-    def __init__(self, server: Any, address: str) -> None:
+    def __init__(self, server: Any, address: str, wait_for_feed: bool = False) -> None:
         self._stream = CameraStream(address)
-        with server.gui.add_folder("Camera"):
+        self._folder = server.gui.add_folder("Camera", visible=not wait_for_feed)
+        with self._folder:
             led = server.gui.add_html(camera_led_html(self._stream.snapshot().state, address))
             self._image = server.gui.add_image(
                 np.zeros((1, 1, 3), dtype=np.uint8), format="jpeg", jpeg_quality=JPEG_QUALITY, visible=False
@@ -33,13 +38,35 @@ class CameraPanel:
         )
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="camera-display", daemon=True)
+        self._lock = threading.Lock()  # guards the three flags: `show_feed` runs on the status polling thread
+        self._started = False
+        self._wanted = not wait_for_feed
+        self._opened = False
 
     def start(self) -> None:
+        with self._lock:
+            self._started = True
+            self._open_if_wanted()
+
+    def show_feed(self, info: CameraFeedInfo) -> None:
+        """Open the stream once the SLAM server relays a camera. It stays open: the stream reports what happens to it."""
+        if not info.relayed:
+            return
+        with self._lock:
+            self._wanted = True
+            self._open_if_wanted()
+
+    def _open_if_wanted(self) -> None:
+        if not (self._started and self._wanted) or self._opened or self._stop.is_set():
+            return
+        self._opened = True
+        self._folder.visible = True
         self._stream.start()
         self._thread.start()
 
     def close(self) -> None:
-        self._stop.set()
+        with self._lock:  # no stream is opened after this
+            self._stop.set()
         self._stream.stop()
         if self._thread.is_alive():
             self._thread.join(5.0)

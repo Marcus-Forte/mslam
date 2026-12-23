@@ -3,7 +3,10 @@
 ## Configuration
 
 Check `config/mslam.jsonc` for the current SLAM configuration. The main SLAM binary loads this JSON file at startup. The configuration includes: 
-- which sensors to use (IMU, LiDAR, camera)
+- which sensors to use (IMU, LiDAR) and whether to forward the camera
+  (`camera`, optional, default off: the SLAM server relays the images of a
+  remote sensor server to viewers and does not use them; with `"remote_scanner":
+  "local"` it logs a warning and runs without)
 - sensor source (local or remote)
 - logging level
 - map type (voxel or kdtree)
@@ -265,9 +268,11 @@ docker build -f deployment/DockerfileViewer -t mslam-viewer .
 docker run --rm -it mslam-viewer --server-addr <address>
 ```
 
-With `--camera <host:port>`, the address of the sensor server, the viewer also
-shows its camera image (`client/README.md`, "Camera"). With `"remote_scanner":
-"local"` there is no sensor server to read it from.
+With `"camera": true` in mslam's config the viewer also shows the camera image,
+relayed by the SLAM server, so it needs no access to the sensor server.
+`--camera <host:port>` reads it from a sensor server directly instead
+(`client/README.md`, "Camera"). With `"remote_scanner": "local"` mslam has no
+camera to relay.
 
 ## Running playback
 
@@ -1562,6 +1567,19 @@ with every result of the back end), `keyframes` and `loop_closures` (accepted
 loop edges); all 0 for odometry. The viewer picks `StreamKeyframes` instead of
 `StreamMap` when the strategy is `POSE_GRAPH`, and shows the two counts below
 the LEDs.
+
+With `"camera": true` and a remote sensor server, the server takes one camera
+stream from it, whether or not anybody watches, and serves the frames on its own
+port as `sensors.CameraService/getCameraFrame` (msensor's `camera.proto`): the
+stamp, sequence number and JPEG bytes unchanged, up to 8 clients; a slow client
+skips frames. Frames that are not MJPEG or are empty are dropped.
+Otherwise the call answers `UNAVAILABLE` "Camera not available". `GetStatus`
+reports the feed as it arrives at the SLAM server in `camera`:
+`CAMERA_FEED_OFF` (no relay), `CAMERA_FEED_NO_FRAMES` (none in the last 2 s) or
+`CAMERA_FEED_RECEIVING`, with the age of the last frame (-1 if none), the frames
+received and lost (sequence number gaps), the rate over about 3 s and the image
+size. The relay has its own thread and connection and takes no lock of the SLAM
+thread. Stopping the server cancels camera streams still open after 1 s.
 
 ## Control requests (`SetPose`, `SetMode`) and the localization status
 

@@ -2,7 +2,7 @@
 
 C++20 LiDAR/IMU SLAM (Eigen, jsoncpp, gRPC). Entrypoint `src/main.cc`; libs in `src/{slam,map,config}`, headers in `include/mslam/`; proto in `grpc/slam.proto`.
 
-Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publishes to an `ISlamOutput`) <- `SlamRunner` (live loop over `SensorInput`, `ISlamControl`). `SlamServer` is the gRPC `ISlamOutput`; `src/main.cc` wires them and owns the signal handlers.
+Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publishes to an `ISlamOutput`) <- `SlamRunner` (live loop over `SensorInput`, `ISlamControl`). `SlamServer` is the gRPC `ISlamOutput` and also serves the camera of `CameraRelay` (config `camera`), which is outside the SLAM layers; `src/main.cc` wires them and owns the signal handlers.
 
 **Keep this file short.** It holds rules, commands and current references only. Dated measurements, design history and rationale go to `docs/engineering_notes.md`.
 
@@ -35,6 +35,7 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - **Same results:** a refactor must keep `bench_slam` poses equal to the last digit, against a baseline binary of the same toolchain (compiler, flags and CPU change the last digits). After a change near `IcpWorkspace`, `VoxelHashMap`, `SlamPipeline` or the output interface, check odometry, pose graph and `register_scans`. Compare timings as minima over interleaved runs; the host is noisy.
 - **Threads:** results are bit-identical at any thread count (`slam.num_threads`, `--threads` 1, 4, 0). A parallel body writes only its own index's slot; compaction, cache insertion and assembly stay sequential in the original order. A pose that differs is a bug, not noise. `IMap` lookups must stay safe for concurrent readers. TBB headers only in `src/utils/Parallel.cc`.
 - **Live = replay:** the live loop must equal the synchronous replay bit for bit; nothing may depend on the wall clock. Pose-graph replays use `synchronous: true`.
+- **Clients never alter the algorithm:** connecting, disconnecting or a slow client may not change a result or hold up the SLAM thread; only the explicit commands Start, Stop, Reset, SetPose and SetMode act on it. The camera relay follows it: started by the config, its own thread and connection, no SLAM-thread lock.
 - **Pose graph:** the front end stays in the odom frame and `T_map_odom` is applied on the output side only. `ISlamOutput` is called from the SLAM thread only. `clearMap()` re-sends the map, `reset()` clears map and keyframes and bumps the keyframe epoch. The loop policy is left as it is by the owner's choice.
 - **Localization:** the frozen map is never written, and `contentVersion()` stays constant while localizing. The map frame must be z up. A map extended by a switch is fixed background (no loop closure against it). Reset in any mode is an empty mapping run without seed scans; `SetPose` is how to keep the map.
 - **Confidence is read-only:** it is computed after the solve and may change nothing in it. A new sensor supplies its own named residual group (`docs/arch.md`, "Adding a sensor").

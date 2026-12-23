@@ -1,5 +1,7 @@
 #include "mslam/slam/SlamServer.hh"
 
+#include "camera_service.hh"
+#include "mslam/slam/CameraRelay.hh"
 #include "mslam/slam/Conversion.hh"
 
 #include <algorithm>
@@ -16,6 +18,10 @@ namespace {
 
 constexpr char g_default_slam_server_address[] = "0.0.0.0:50052";
 constexpr int g_max_grpc_message_size = 64 * 1024 * 1024;
+// How long stop() lets RPCs end by themselves before cancelling them. The
+// SLAM streams poll stopping_; a camera stream only ends this way (as in
+// msensor's SensorsServer).
+constexpr std::chrono::seconds g_shutdown_grace{1};
 
 struct TransformedScanSnapshot {
   std::shared_ptr<const mslam::PointCloud> scan;
@@ -54,9 +60,11 @@ uint64_t initialEpoch() {
 namespace mslam {
 
 SlamServer::SlamServer(std::shared_ptr<spdlog::logger> logger,
-                       std::string address)
+                       std::string address, std::shared_ptr<CameraRelay> camera)
     : logger_(std::move(logger)),
       address_(address.empty() ? g_default_slam_server_address : address),
+      camera_(std::move(camera)),
+      camera_service_(std::make_unique<msensor::CameraServiceImpl>(camera_)),
       keyframe_epoch_(initialEpoch()), map_epoch_(initialEpoch()),
       pose_(Pose3D::Zero()) {}
 
@@ -74,6 +82,7 @@ void SlamServer::start() {
   builder.SetMaxReceiveMessageSize(g_max_grpc_message_size);
   builder.AddListeningPort(address_, grpc::InsecureServerCredentials());
   builder.RegisterService(static_cast<sensors::SlamService::Service *>(this));
+  builder.RegisterService(camera_service_.get());
 
   server_ = builder.BuildAndStart();
   if (!server_) {
@@ -97,7 +106,7 @@ void SlamServer::stop() {
   correspondences_cv_.notify_all();
   pose_cv_.notify_all();
 
-  server_->Shutdown();
+  server_->Shutdown(std::chrono::system_clock::now() + g_shutdown_grace);
   server_.reset();
 }
 
@@ -959,6 +968,20 @@ int32_t ageMs(const std::optional<std::chrono::milliseconds> &age) {
       std::min<int64_t>(age->count(), std::numeric_limits<int32_t>::max()));
 }
 
+sensors::CameraFeed toGRPC(CameraFeed feed) {
+  switch (feed) {
+  case CameraFeed::Unknown:
+    return sensors::CAMERA_FEED_UNKNOWN;
+  case CameraFeed::Off:
+    return sensors::CAMERA_FEED_OFF;
+  case CameraFeed::NoFrames:
+    return sensors::CAMERA_FEED_NO_FRAMES;
+  case CameraFeed::Receiving:
+    return sensors::CAMERA_FEED_RECEIVING;
+  }
+  return sensors::CAMERA_FEED_UNKNOWN;
+}
+
 } // namespace
 
 grpc::Status SlamServer::GetStatus(grpc::ServerContext *,
@@ -974,6 +997,16 @@ grpc::Status SlamServer::GetStatus(grpc::ServerContext *,
   response->set_sensor_address(status.address);
   response->set_scan_age_ms(ageMs(status.scan_age));
   response->set_imu_age_ms(ageMs(status.imu_age));
+  const CameraStatus camera =
+      camera_ ? camera_->cameraStatus() : CameraStatus{.feed = CameraFeed::Off};
+  sensors::CameraStatus *camera_out = response->mutable_camera();
+  camera_out->set_feed(toGRPC(camera.feed));
+  camera_out->set_frame_age_ms(ageMs(camera.frame_age));
+  camera_out->set_frames_received(camera.frames_received);
+  camera_out->set_frames_lost(camera.frames_lost);
+  camera_out->set_rate_hz(camera.rate_hz);
+  camera_out->set_width(camera.width);
+  camera_out->set_height(camera.height);
   GraphStatus graph;
   std::shared_ptr<const ConfidenceStatus> confidence;
   {

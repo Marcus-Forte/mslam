@@ -738,6 +738,24 @@ One step at a time, in this order.
   7 % of a core with the camera, 1 % without (M3 Pro, no SLAM server).
 - Not checked: a throttled browser, the viewer's Docker image, a real camera.
 
+### Step 5: camera relay in SlamServer (done 2026-12-23)
+
+- [x] `"camera": true` with a remote sensor server: `CameraRelay` forwards its
+  frames on the SLAM server's port and `GetStatus.camera` reports the feed; the
+  viewer needs only the SLAM server (readme, "Sensor link status").
+- [x] Tests with a fake sensor server (`test/test_camera_relay.cc`).
+- Open: an on-board camera with `"remote_scanner": "local"` (mslam drives only
+  the Mid360 there, and links no camera driver).
+- Measured (`fab_loop` with frames, playback at 2x into a live `mslam`): the TUM
+  trajectory is bit-identical to the synchronous replay with the camera off, on,
+  on with one viewer, and on with clients that connect and disconnect 2599 times
+  plus two that never read; 701 of 701 frames relayed, byte-identical.
+- Open, older than the relay: msensor's clients (LiDAR, IMU and camera) leave
+  gRPC's reconnect backoff at its default, up to 2 min [code]. With the sensor
+  server away for 25 s the LiDAR came back after 1 to 5 s, but after 15 to 19 s
+  in 2 of 12 runs before this change and 3 of 12 with it. To fix in msensor.
+- Not checked: a real camera, the Docker images, the `pi5` preset.
+
 ### Later, not in this plan
 
 - Intrinsics and the camera's mounting pose: where they live (protocol,

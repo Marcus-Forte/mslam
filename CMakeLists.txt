@@ -16,6 +16,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 else()
   add_compile_options("-mcpu=${MSLAM_CPU}")
 endif()
+# Silence GCC's aarch64 -Wpsabi notes (by-value Eigen argument passing changed in GCC 10.1). Harmless
+# here: the same GCC compiles all code passing Eigen types. Generated code is unchanged.
+add_compile_options($<$<COMPILE_LANG_AND_ID:CXX,GNU>:-Wno-psabi>)
 # add_compile_definitions(EIGEN_DONT_VECTORIZE)
 
 include(cmake/findGRPC.cmake)

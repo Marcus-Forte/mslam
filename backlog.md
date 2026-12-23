@@ -718,7 +718,8 @@ One step at a time, in this order.
 - Open: two servers can listen on the same port without an error, because gRPC
   sets `SO_REUSEPORT` (seen with msim). `grpc.so_reuseport` 0 would refuse the
   second one.
-- Not checked: real hardware; the mslam integration tests (its unit tests pass).
+- mslam's unit tests pass, and its integration tests with msensor `bfba2a3`.
+- Not checked: real hardware.
 
 ### Step 4: camera image in the Python viewer (done 2026-12-22)
 

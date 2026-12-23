@@ -1,0 +1,26 @@
+# Furnished start room (8 x 6 m) with a doorway into a bare 60 m corridor, 2.4 m wide and closed at the
+# far end. The room gives SLAM a well-constrained initial reference; the corridor is then degenerate:
+# walls, floor and ceiling fix everything except the position along x, which only the two ends (the
+# doorway wall and the end wall) constrain. For drift tests along the corridor axis.
+# To make it easier, add boxes along the corridor (e.g. pillars every 10 m) under `boxes`.
+# Inner faces are 0.1 m inside the centre lines. Start: in the room, facing the doorway.
+name: long_corridor
+wall_height: 2.8
+wall_thickness: 0.2
+start: {position: [-6.0, 0.0, 1.2], yaw_deg: 0}
+walls:
+  - {from: [-8, -3], to: [0, -3]}            # room south
+  - {from: [-8, 3], to: [0, 3]}              # room north
+  - {from: [-8, -3], to: [-8, 3]}            # room west
+  - from: [0, -3]                            # room east, with the doorway to the corridor (y = 0)
+    to: [0, 3]
+    openings: [{at: 3.0, width: 1.2, height: 2.1}]
+  - {from: [0, -1.2], to: [60, -1.2]}        # corridor south
+  - {from: [0, 1.2], to: [60, 1.2]}          # corridor north
+  - {from: [60, -1.2], to: [60, 1.2]}        # corridor end
+boxes:                                       # room only: the corridor stays bare
+  - {name: shelf, center: [-7.7, -1.8], size: [0.4, 1.6, 1.9]}
+  - {name: desk, center: [-4.5, 2.4], size: [1.6, 0.8, 0.75]}
+  - {name: cabinet, center: [-0.5, 2.2], size: [0.6, 1.0, 1.8]}
+  - {name: crate, center: [-2.2, -2.0], size: [0.8, 0.6, 0.9], yaw_deg: 25}
+  - {name: pillar, center: [-4.8, -1.8], size: [0.4, 0.4, 2.8]}

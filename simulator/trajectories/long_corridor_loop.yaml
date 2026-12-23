@@ -1,0 +1,57 @@
+# Room -> doorway -> 58 m down the corridor -> turn -> back to the start pose, so the final position error
+# is the loop's drift. The corridor waypoints are evenly spaced to keep the speed there constant, and the
+# two U-turns are half circles of closely spaced waypoints, which slows them down (0.5 s per segment at least).
+# Speeds are nominal: segment times are 1.5 * length / speed, so the corridor is driven at 1 m/s.
+speed: 1.5
+lead_in: 2.0      # s stationary in the room before moving (static start, initial reference)
+lead_out: 1.0
+waypoints:
+  - {p: [-6.00, 0.00, 1.2], yaw_deg: 0}
+  - {p: [-4.00, 0.00, 1.2]}
+  - {p: [-2.00, 0.00, 1.2]}
+  - {p: [0.00, 0.00, 1.2]}              # doorway (x = 0, y = 0, 1.2 m wide)
+  - {p: [5.00, 0.00, 1.2]}
+  - {p: [10.00, 0.00, 1.2]}
+  - {p: [15.00, 0.00, 1.2]}
+  - {p: [20.00, 0.00, 1.2]}
+  - {p: [25.00, 0.00, 1.2]}
+  - {p: [30.00, 0.00, 1.2]}
+  - {p: [35.00, 0.00, 1.2]}
+  - {p: [40.00, 0.00, 1.2]}
+  - {p: [45.00, 0.00, 1.2]}
+  - {p: [50.00, 0.00, 1.2]}
+  - {p: [55.00, -0.25, 1.2]}
+  - {p: [57.50, -0.50, 1.2]}            # U-turn at the far end (left, radius 0.5 m)
+  - {p: [57.75, -0.43, 1.2]}
+  - {p: [57.93, -0.25, 1.2]}
+  - {p: [58.00, 0.00, 1.2]}
+  - {p: [57.93, 0.25, 1.2]}
+  - {p: [57.75, 0.43, 1.2]}
+  - {p: [57.50, 0.50, 1.2]}
+  - {p: [55.00, 0.25, 1.2]}
+  - {p: [50.00, 0.00, 1.2]}
+  - {p: [45.00, 0.00, 1.2]}
+  - {p: [40.00, 0.00, 1.2]}
+  - {p: [35.00, 0.00, 1.2]}
+  - {p: [30.00, 0.00, 1.2]}
+  - {p: [25.00, 0.00, 1.2]}
+  - {p: [20.00, 0.00, 1.2]}
+  - {p: [15.00, 0.00, 1.2]}
+  - {p: [10.00, 0.00, 1.2]}
+  - {p: [5.00, 0.00, 1.2]}
+  - {p: [0.00, 0.00, 1.2]}              # doorway
+  - {p: [-2.00, 0.40, 1.2]}
+  - {p: [-4.00, 1.20, 1.2]}
+  - {p: [-6.50, 1.40, 1.2]}             # U-turn in the room (left, radius 0.7 m)
+  - {p: [-6.77, 1.35, 1.2]}
+  - {p: [-6.99, 1.19, 1.2]}
+  - {p: [-7.15, 0.97, 1.2]}
+  - {p: [-7.20, 0.70, 1.2]}
+  - {p: [-7.15, 0.43, 1.2]}
+  - {p: [-6.99, 0.21, 1.2]}
+  - {p: [-6.77, 0.05, 1.2]}
+  - {p: [-6.50, 0.00, 1.2]}
+  - {p: [-6.30, 0.00, 1.2]}             # slow down to the start pose
+  - {p: [-6.15, 0.00, 1.2]}
+  - {p: [-6.05, 0.00, 1.2]}
+  - {p: [-6.00, 0.00, 1.2], yaw_deg: 0}

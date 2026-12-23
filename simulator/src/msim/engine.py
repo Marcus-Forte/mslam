@@ -1,11 +1,17 @@
-"""Simulation engine: one clock, one trajectory, both sensor streams.
+"""Simulation engine: one clock, one trajectory, the sensor streams.
 
 Time is a nanosecond integer clock starting at `start_ns` (tick 0). The kinematic
 body is stepped every 1 ms into the pose history; IMU samples (every 5 ms) and
-LiDAR scans (every 48 ms, 9600 points 5 us apart) are produced from that history
-in timestamp order as soon as the clock has passed them. A scan is published when
+LiDAR scans (every 48 ms, 9600 points 5 us apart) and, if there is a camera, its frames
+(`CameraConfig.period_ns`, from a fixed phase) are produced from that history in timestamp
+order as soon as the clock has passed them. A scan is published when
 its last point has been "acquired", with `header.timestamp` = its FIRST point,
-like the real driver.
+like the real driver. A camera frame is one instant (global shutter): it is made when the
+clock reaches its timestamp, from the pose at that timestamp, and only if someone wants it
+(a frame gets a sequence number only if it was produced for a consumer).
+
+The camera's GL context belongs to the engine thread: it is opened, used and closed there.
+`ready` is set once that is settled; `error` then holds why the engine could not start.
 
 Pacing: `speed > 0` sleeps so that simulated time follows wall time x speed;
 `speed == 0` runs as fast as the sinks accept data (deterministic; use the
@@ -23,6 +29,7 @@ from typing import Callable
 import numpy as np
 
 from .geometry import quat_from_rot
+from .camera import CameraFrame, CameraRenderer
 from .history import TICK_NS, PoseHistory
 from .motion import Kin, MotionSource
 from .sensors import ImuModel, ImuSample, LidarModel, ScanData
@@ -56,21 +63,26 @@ def kin_to_history_row(k: Kin):
 
 class SimEngine:
     def __init__(self, motion: MotionSource, lidar: LidarModel | None, imu: ImuModel,
-                 config: EngineConfig | None = None) -> None:
+                 config: EngineConfig | None = None, camera: CameraRenderer | None = None) -> None:
         self.cfg = config or EngineConfig()
-        self.motion, self.lidar, self.imu = motion, lidar, imu
+        self.motion, self.lidar, self.imu, self.camera = motion, lidar, imu, camera
         self.history = PoseHistory(self.cfg.start_ns, self.cfg.history_capacity)
         self.imu_sinks: list[Callable[[ImuSample], None]] = []
         self.scan_sinks: list[Callable[[ScanData, GroundTruth], None]] = []
+        self.camera_sinks: list[Callable[[CameraFrame], None]] = []
         self.scan_wanted: Callable[[], bool] = lambda: bool(self.scan_sinks)
+        self.camera_wanted: Callable[[], bool] = lambda: bool(self.camera_sinks)
         self.start_gate: Callable[[threading.Event], None] | None = None
         self.on_finish: list[Callable[[], None]] = []
         self.stop_event = threading.Event()
         self.done = threading.Event()
+        self.ready = threading.Event()   # the camera (if any) is open, or could not be: see `error`
+        self.error: Exception | None = None
         self.latest: Kin | None = None   # for the viewer (atomic reference swap)
         self.latest_t_ns = self.cfg.start_ns
         self._imu_seq = 0
         self._scan_seq = 0
+        self._cam_seq = 0
 
     # -- helpers -----------------------------------------------------------
     def _append(self, k: Kin) -> None:
@@ -80,8 +92,18 @@ class SimEngine:
 
     def run(self) -> None:
         try:
+            if self.camera is not None:
+                try:
+                    self.camera.open()
+                except Exception as e:
+                    self.error = e   # `Simulation.start` raises it on the caller's thread
+                    return
+            self.ready.set()
             self._run()
         finally:
+            if self.camera is not None:
+                self.camera.close()
+            self.ready.set()
             self.done.set()
             for cb in self.on_finish:
                 cb()
@@ -95,6 +117,8 @@ class SimEngine:
         self._append(self.motion.initial())
         n_imu = 0
         scan_idx = 0
+        cam = self.camera.cfg if self.camera else None
+        cam_idx = 0
         n_pts = self.lidar.points_per_scan if self.lidar else 0
         span_ns = int(np.rint((n_pts - 1) * 1e9 / self.lidar.points_per_second)) if self.lidar else 0
         wall0 = time.perf_counter()
@@ -107,11 +131,20 @@ class SimEngine:
                 t_imu = cfg.start_ns + cfg.imu_phase_ns + n_imu * cfg.imu_period_ns
                 t_scan0 = cfg.start_ns + cfg.scan_phase_ns + scan_idx * cfg.scan_period_ns
                 t_scan_end = t_scan0 + span_ns
+                t_cam = cfg.start_ns + cam.phase_ns + cam_idx * cam.period_ns if cam else 0
                 due_imu = t_imu <= now_ns
                 due_scan = self.lidar is not None and t_scan_end <= now_ns
-                if not (due_imu or due_scan):
+                due_cam = cam is not None and t_cam <= now_ns
+                if not (due_imu or due_scan or due_cam):
                     break
-                if due_imu and (not due_scan or t_imu <= t_scan_end):
+                if due_cam and (not due_imu or t_cam < t_imu) and (not due_scan or t_cam < t_scan_end):
+                    if self.camera_wanted():
+                        frame = CameraFrame(t_cam, self._cam_seq, self.camera.render(self.history, t_cam))
+                        self._cam_seq += 1
+                        for s in self.camera_sinks:
+                            s(frame)
+                    cam_idx += 1
+                elif due_imu and (not due_scan or t_imu <= t_scan_end):
                     sample = self.imu.sample(self.history, t_imu, self._imu_seq)
                     self._imu_seq += 1
                     n_imu += 1

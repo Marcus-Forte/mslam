@@ -1,11 +1,11 @@
-"""The msensor gRPC service: LidarService and ImuService on one port.
+"""The msensor gRPC services: LidarService, ImuService and CameraService on one port.
 
 Mirrors the real server (`third_party/msensor/grpc/{sensor_stream.hh,
 lidar_service.cc,imu_service.cc,msensor_server.cc}`):
 
 * every client stream has its own bounded FIFO. `max_queued_samples` 0 selects
   the stream default, a larger value is lowered to the cap (IMU default 200 /
-  cap 4000, LiDAR default 1 / cap 64), never less than 1;
+  cap 4000, LiDAR default 1 / cap 64, camera default 1 / cap 8), never less than 1;
 * when the FIFO is full the OLDEST sample is dropped and counted, so a slow
   client skips samples instead of blocking the sensor (`drop` mode, the real
   behaviour and the default for paced runs);
@@ -13,7 +13,9 @@ lidar_service.cc,imu_service.cc,msensor_server.cc}`):
   sensor is disabled answers UNAVAILABLE;
 * sample numbers are consecutive per stream; the IMU counts from the start of
   the simulation whether or not a client is connected (as the Mid360 IMU does)
-  while a scan only gets a number if it was generated for a consumer.
+  while a scan (or a camera frame, as in `SimCamera`) only gets a number if it was generated for a consumer;
+* the camera always answers MJPEG at JPEG quality 85 (whatever the enum allows), width and height filled in. A
+  frame is encoded once, when it is published, not once per client.
 
 Addition for deterministic runs: `block` mode makes the producer wait for room
 instead of dropping, so an unpaced run loses nothing (the real server has no
@@ -35,13 +37,17 @@ import grpc
 from ._proto import ensure_generated
 
 ensure_generated()
+import camera_pb2  # noqa: E402
+import camera_pb2_grpc  # noqa: E402
 import header_pb2  # noqa: E402,F401
 import imu_pb2  # noqa: E402
 import imu_pb2_grpc  # noqa: E402
 import lidar_pb2  # noqa: E402
 import lidar_pb2_grpc  # noqa: E402
 
+from .camera import CameraFrame  # noqa: E402
 from .engine import GroundTruth  # noqa: E402
+from .errors import StartupError  # noqa: E402
 from .sensors import ImuSample, ScanData  # noqa: E402
 
 log = logging.getLogger("msim.streams")
@@ -57,6 +63,7 @@ class QueueLimits:
 
 IMU_LIMITS = QueueLimits(200, 4000)
 LIDAR_LIMITS = QueueLimits(1, 64)
+CAMERA_LIMITS = QueueLimits(1, 8)    # kCameraQueueLimits: raw frames are several MB
 
 
 def resolve_queue_size(requested: int, limits: QueueLimits) -> int:
@@ -180,12 +187,37 @@ def imu_to_proto(s: ImuSample) -> "imu_pb2.IMUData":
     return msg
 
 
-class SensorHub:
-    """Both streams plus the client bookkeeping the engine needs."""
+@dataclass(frozen=True)
+class EncodedFrame:
+    t_ns: int
+    seq: int
+    width: int
+    height: int
+    jpeg: bytes
 
-    def __init__(self, block: bool, with_lidar: bool = True, with_imu: bool = True) -> None:
+
+def encoded(f: CameraFrame) -> EncodedFrame:
+    h, w = f.rgb.shape[:2]
+    return EncodedFrame(f.t_ns, f.seq, w, h, f.jpeg)
+
+
+def camera_to_proto(f: EncodedFrame) -> "camera_pb2.CameraStreamReply":
+    msg = camera_pb2.CameraStreamReply()
+    msg.header.timestamp = f.t_ns
+    msg.header.sequence_number = f.seq & 0xFFFFFFFF
+    msg.width, msg.height = f.width, f.height
+    msg.encoding = camera_pb2.MJPEG
+    msg.image_data = f.jpeg
+    return msg
+
+
+class SensorHub:
+    """The streams plus the client bookkeeping the engine needs."""
+
+    def __init__(self, block: bool, with_lidar: bool = True, with_imu: bool = True, with_camera: bool = False) -> None:
         self.imu = Stream("IMU data", IMU_LIMITS, with_imu, block)
         self.lidar = Stream("Lidar scan", LIDAR_LIMITS, with_lidar, block)
+        self.camera = Stream("Camera frame", CAMERA_LIMITS, with_camera, block)
 
     def on_imu(self, s: ImuSample) -> None:
         if self.imu.subscribers():
@@ -195,11 +227,19 @@ class SensorHub:
         if self.lidar.subscribers():
             self.lidar.publish(scan)
 
+    def on_camera(self, frame: CameraFrame) -> None:
+        if self.camera.subscribers():
+            self.camera.publish(encoded(frame))
+
     def lidar_wanted(self) -> bool:
         return self.lidar.subscribers() > 0
 
+    def camera_wanted(self) -> bool:
+        return self.camera.subscribers() > 0
+
     def wait_for_clients(self, abort: threading.Event, need_lidar: bool = True, need_imu: bool = True) -> None:
-        """Block until every required stream has a subscriber (or `abort`)."""
+        """Block until every required stream has a subscriber (or `abort`). The camera is never waited for:
+        mslam does not subscribe to it."""
         while not abort.is_set():
             if (not need_lidar or self.lidar.subscribers()) and (not need_imu or self.imu.subscribers()):
                 return
@@ -208,6 +248,7 @@ class SensorHub:
     def close(self) -> None:
         self.imu.close_all()
         self.lidar.close_all()
+        self.camera.close_all()
 
 
 def _serve_stream(stream: Stream, request_queue: int, context: grpc.ServicerContext, convert):
@@ -245,17 +286,29 @@ class _ImuServicer(imu_pb2_grpc.ImuServiceServicer):
         yield from _serve_stream(self.hub.imu, request.max_queued_samples, context, imu_to_proto)
 
 
+class _CameraServicer(camera_pb2_grpc.CameraServiceServicer):
+    def __init__(self, hub: SensorHub) -> None:
+        self.hub = hub
+
+    def getCameraFrame(self, request, context):
+        yield from _serve_stream(self.hub.camera, request.max_queued_samples, context, camera_to_proto)
+
+
 class SensorServer:
     def __init__(self, hub: SensorHub, listen: str = "0.0.0.0:50051") -> None:
         self.hub = hub
-        # a stream occupies a worker for its whole life: 2 services x 8 clients, plus slack
-        self._server = grpc.server(futures.ThreadPoolExecutor(max_workers=2 * MAX_CLIENTS_PER_STREAM + 4),
+        # a stream occupies a worker for its whole life: 3 services x 8 clients, plus slack
+        self._server = grpc.server(futures.ThreadPoolExecutor(max_workers=3 * MAX_CLIENTS_PER_STREAM + 4),
                                    options=[("grpc.max_send_message_length", 64 * 1024 * 1024)])
         lidar_pb2_grpc.add_LidarServiceServicer_to_server(_LidarServicer(hub), self._server)
         imu_pb2_grpc.add_ImuServiceServicer_to_server(_ImuServicer(hub), self._server)
-        self.port = self._server.add_insecure_port(listen)
+        camera_pb2_grpc.add_CameraServiceServicer_to_server(_CameraServicer(hub), self._server)
+        try:
+            self.port = self._server.add_insecure_port(listen)
+        except RuntimeError as e:   # recent grpcio raises, older versions return 0
+            raise StartupError(f"cannot listen on {listen}: {e}") from e
         if self.port == 0:
-            raise RuntimeError(f"cannot listen on {listen}")
+            raise StartupError(f"cannot listen on {listen}")
 
     def start(self) -> None:
         self._server.start()

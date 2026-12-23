@@ -1,6 +1,6 @@
 # msim
 
-MuJoCo-based Livox Mid360 + IMU simulator that acts as a remote sensor server for mslam, like
+MuJoCo-based Livox Mid360 + IMU simulator (and, optionally, a camera) that acts as a remote sensor server for mslam, like
 `playback_publisher`: set `remote_scanner` in the mslam config to `host:port` (default port 50051).
 Draw rooms in YAML, fly the sensor with the keyboard or a scripted path, get ground truth for drift measurements.
 
@@ -9,18 +9,18 @@ Python 3.13+, uv project. Everything runs on the host.
 ## Setup and tests
 
     cd simulator
-    uv sync                 # mujoco, numpy, grpcio, protobuf, pyyaml (+ pytest, grpcio-tools in the dev group)
-    uv run pytest           # 100 tests, ~25 s, includes the end-to-end gRPC test
+    uv sync                 # mujoco, numpy, grpcio, protobuf, pyyaml, pillow (+ pytest, grpcio-tools in the dev group)
+    uv run pytest           # 143 tests, ~20 s, includes the end-to-end gRPC tests; the camera ones skip without OpenGL
 
 The gRPC stubs are generated from `third_party/msensor/proto` on first use (`uv run msim gen-proto` to force); they are not checked in.
 
 ## Run
 
-Headless, scripted, deterministic (waits for both streams to have a client, then runs flat out and loses nothing):
+Headless, scripted, deterministic (waits for the LiDAR and the IMU stream to have a client, then runs flat out and loses nothing):
 
     uv run msim serve --scene scenes/two_rooms.yaml --headless --trajectory trajectories/two_rooms_loop.yaml \
         --unpaced --gt-log gt.csv --exit-when-done --port 50051
-    uv run msim check localhost:50051          # in another terminal: rates, counts, timestamps, sequence gaps
+    uv run msim check localhost:50051          # in another terminal: rates, counts, timestamps, sequence gaps (and the camera, if there is one)
 
 Real time (what mslam sees on a live sensor; slow clients lose the OLDEST samples, as the real server does): drop `--unpaced`.
 
@@ -66,13 +66,52 @@ The interactive sensor has the full 3D attitude: no pitch limit, any orientation
 mslam side: copy a config, set `"remote_scanner": "host:50051"` (`host.docker.internal:50051` from a container) and keep `preprocessor.points_per_second` at 200000.
 
 Other commands: `gen-scene scene.yaml -o scene.xml --check`, `gen-trajectory rect --center 0,0 --size 3,2 --z 1 -o t.yaml`, `compare gt.csv estimate`, `gt-to-tum gt.csv -o gt.tum` (below).
-`serve --record x.pbscan` writes an msensor recording (same framing as `ScanRecorder`), replayable with `bench_slam` / `playback_publisher`.
+`serve --record x.pbscan` writes an msensor recording (same framing as `ScanRecorder`; with `--camera` it holds the frames too), replayable with `bench_slam` / `playback_publisher`.
 Noise (all off by default, seeded by `--seed`): `--range-noise`, `--intensity-noise` (relative, e.g. 0.1), `--imu-accel-noise`, `--imu-gyro-noise`, `--imu-accel-bias-walk`, `--imu-gyro-bias-walk`, `--imu-accel-bias`, `--imu-gyro-bias`.
+
+## Camera
+
+Off by default; with it off every output (streams, `--record`, `--gt-log`) is byte for byte what it was before the camera existed (checked on `fab_loop`: recording and ground truth identical), and with it on the scans, IMU and ground truth are unchanged too. `--camera` adds a pinhole camera rigidly mounted on the sensor, rendered by MuJoCo offscreen from the scene's MJCF, and the `CameraService` on the same port:
+
+    uv run msim serve --scene scenes/fab.yaml --headless --trajectory trajectories/fab_loop.yaml --camera
+    uv run msim check localhost:50051
+
+| Option | Default | |
+|---|---|---|
+| `--camera` | off | enable the camera |
+| `--camera-size WxH` | `640x480` | pixels; sizes above the MJCF's 1280x720 offscreen buffer work too (the renderer's own model is enlarged), up to 8192 per side |
+| `--camera-fovy` | `60` | vertical field of view, degrees (1 to 170) |
+| `--camera-rate` | `10` | frames per second of simulated time (up to 1000: the pose history has 1 ms steps) |
+| `--camera-position x,y,z` | `0,0,0` | m, in the sensor frame (x forward, y left, z up); at most 5 m from it |
+| `--camera-yaw`, `--camera-pitch`, `--camera-roll` | `0` | degrees, same convention as the scripted trajectories (`R = Rz(yaw) Ry(-pitch_up) Rx(roll)`: pitch positive looks up, roll is a right-hand rotation about the viewing axis) |
+
+Without attitude and position the camera sits at the sensor origin and looks along sensor +x. The options are shown in the start-up printout with the others; a camera option without `--camera`, or a nonsense value, ends the command with an error.
+
+Conventions (`src/msim/camera.py`):
+
+* Optical frame (OpenCV): x to the right of the image, y down, z forward. At zero attitude it is the sensor frame with z = sensor x, x = sensor -y, y = sensor -z.
+* Intrinsics: `fx = fy = (height / 2) / tan(fovy / 2)` (square pixels, so the horizontal field of view follows from the aspect ratio), `u = fx X / Z + cx`, `v = fy Y / Z + cy`, with `cx = width / 2`, `cy = height / 2` in the pixel-EDGE convention: pixel (col, row) covers [col, col + 1) x [row, row + 1) and its centre is at (col + 0.5, row + 0.5). In the pixel-centre convention of OpenCV (centres at integers) that is `cx = (width - 1) / 2`, `cy = (height - 1) / 2`. Verified against MuJoCo's own rendering: the edges of a box land within 0.15 px of the prediction (MuJoCo's 4x multisampling gives quarter-pixel coverage), and the tests check the silhouettes of boxes to 1 px for a camera with an offset and an attitude on a moving, turning sensor.
+* Timing: frame k is made at `start_ns + 7.3 ms + k / rate` on the engine's nanosecond clock (not locked to the scans, every 48 ms from 0, nor to the IMU, every 5 ms from 1.3 ms), from the pose history at exactly that instant. `header.timestamp` is that instant: one instant per image (global shutter), with no exposure time. Frames, IMU samples and scans are produced in timestamp order.
+* Without `--record` a frame is only rendered when a client is subscribed, and only then takes a sequence number (as `SimCamera` does when it has a callback), so the numbers a client sees are consecutive even if it connected late. With `--record` every frame is rendered, numbered and written, whether or not a client is connected (a client that connects late sees the numbering from where it joined). `--wait-for-clients` waits for LiDAR and IMU only (mslam never subscribes to the camera); a camera client that connects later simply gets the frames from then on.
+* The sensor's own marker geoms (`sensor_body`, `sensor_nose`) are never in an image, neither in front of an offset camera nor left at the start pose: the renderer moves them to a geom group that is not drawn, in its own copy of the model (the viewer's is untouched).
+
+Protocol (`streams.py`, from `camera_service.cc` and `sensor_stream.hh`): the reply is always MJPEG at JPEG quality 85 with `width` and `height` filled in; queue 1 by default and 8 at most, the oldest frame dropped when it is full (`block` in unpaced runs, like the other streams); at most 8 clients (RESOURCE_EXHAUSTED beyond that); UNAVAILABLE ("Camera not available") when `--camera` is not given. A frame is encoded once, and the clients and the recording share those bytes. `msim check` reports the camera's rate, sizes, encoding, JPEG decode errors, timestamp order and sequence gaps; a server without a camera is reported as "not available", not as a failure (`--camera-queue` sets its queue).
+
+The renderer needs an OpenGL context, which belongs to one thread: it is created, used and closed on the engine thread, also while the interactive viewer runs (checked on macOS under `mjpython` with the viewer and a client on the camera stream). Without a context (no display or driver; `MUJOCO_GL` names a backend that is not there) `serve --camera` stops at start-up with a message, and the camera tests skip.
+
+Recording: `--record` writes each frame as a `camera` entry of `RecordingEntry`, holding exactly the `CameraStreamReply` a client gets, in time order with the scans and IMU samples. Taking those entries out gives, byte for byte, the recording made without `--camera`. Size on `fab_loop` (70 s, 701 frames of 640x480 at 10 Hz, mean JPEG 20 kB): 197.0 MB against 182.7 MB without the camera, so the frames add about 12 MB per minute to the 156 MB per minute of LiDAR and IMU. `playback_publisher` serves them again through `CameraService`.
+
+    uv run msim serve --scene scenes/fab.yaml --headless --trajectory trajectories/fab_loop.yaml \
+        --unpaced --no-wait-for-clients --exit-when-done --camera --record fab_camera.pbscan
+
+Cost (Apple M3 Pro, `fab`, one frame): 2.3 ms to render 640x480 plus 1.4 ms of JPEG encoding (2.8 + 2.1 ms at 1280x720), so a 10 Hz camera is about 4 % of a core and fits real time with room to spare. The unpaced `fab_loop` run (1459 scans, 701 frames) took 28.6 s without and 32.4 s with the camera and a client that decodes every frame.
+
+Limits: an ideal pinhole with no lens distortion, no rolling shutter, no motion blur and no exposure or auto gain; the light is MuJoCo's flat headlight. It checks geometry, timing and plumbing of a camera consumer, not robustness to real image quality. The images show the scene's colours and face images (`scenes/fab.yaml`); scenes without them are plain flat-coloured boxes. The camera's mounting is not part of the protocol (`CameraStreamReply` carries no intrinsics or pose): a consumer must be told them.
 
 ## What it emulates (from the msensor / mslam sources)
 
-* Streams `sensors.LidarService/getLidarScan` and `sensors.ImuService/getImuData` on one port. Per-client bounded queue, drop-oldest; `max_queued_samples` 0 = default (IMU 200, LiDAR 1), capped at 4000 / 64; max 8 clients per stream; UNAVAILABLE for a disabled stream. mslam asks for 1000 IMU and 5 scans.
-* One nanosecond clock for both streams. Scan: 9600 points, 5 us apart, header = first point, one scan every 48 ms. IMU: 200 Hz, phase offset 1.3 ms from the scans, so a scan end falls between samples as with the real sensor. Default start at 1e12 ns (`--start-ns`).
+* Streams `sensors.LidarService/getLidarScan`, `sensors.ImuService/getImuData` and, with `--camera`, `sensors.CameraService/getCameraFrame` on one port. Per-client bounded queue, drop-oldest; `max_queued_samples` 0 = default (IMU 200, LiDAR 1), capped at 4000 / 64 (camera 1, cap 8); max 8 clients per stream; UNAVAILABLE for a disabled stream. mslam asks for 1000 IMU and 5 scans.
+* One nanosecond clock for all streams. Scan: 9600 points, 5 us apart, header = first point, one scan every 48 ms. IMU: 200 Hz, phase offset 1.3 ms from the scans, so a scan end falls between samples as with the real sensor. Default start at 1e12 ns (`--start-ns`).
 * Every point is cast from the sensor pose at its own time (1 kHz pose history, linear position, nlerp attitude), expressed in the sensor frame at that time, so the cloud needs deskewing. x forward, y left, z up, metres, float32.
 * Misses keep the point count: they are `(0,0,0)` with intensity 0, exactly what the real Mid360 stream contains (checked in `living_room_garden.pbscan`: 3 to 16 % zeros); mslam's `min_distance_to_center` / `min_intensity` remove them. Minimum range 0.1 m; the maximum depends on the target (below).
 * Intensity is Livox's calibrated reflectivity (`src/msim/reflectivity.py`): `150 * reflectance * cos(incidence)` for diffuse surfaces (0..150), `151 + 104 * cos(incidence)` for retro-reflectors (151..255). A return is detected up to `40 m * (s / 0.1)^0.269` with `s = reflectance * cos(incidence)`, the power law through the datasheet's 40 m at 10 % and 70 m at 80 %; beyond it the point is a miss. Indoors this only drops grazing returns.
@@ -100,9 +139,9 @@ The rosette (6 lasers, 60 rev/s, sinusoidal elevation) covers the whole field of
 
 ## Files
 
-* `scenes/*.yaml`: floor plans (format documented at the top of `src/msim/scene.py`). `single_room.yaml` is hand-checkable (inner faces at 1.9 m, floor 1 m below, ceiling 1.8 m above the start). `two_rooms.yaml` has two rooms, a doorway and six obstacles.
+* `scenes/*.yaml`: floor plans (format documented at the top of `src/msim/scene.py`). `single_room.yaml` is hand-checkable (inner faces at 1.9 m, floor 1 m below, ceiling 1.8 m above the start). `two_rooms.yaml` has two rooms, a doorway and six obstacles. `fab.yaml` is a real place: part of the crate storage area of a car plant (20 x 15 m, 78 boxes), measured from the phone scan `fab.ply`, in its x/y frame and with its colours (images in `scenes/fab/`, for the viewer only); no walls or roof, since the scan has none. Its header lists what was measured, assumed and left out. Drive: `trajectories/fab_loop.yaml` (46 m, 70 s).
 * `trajectories/*.yaml`: quintic-spline waypoint paths that start and end at rest at the same pose (loops).
-* `src/msim/`: `scene`, `raycast` (numpy slab test = fast path; `mj_ray` caster = reference), `pattern`, `motion`, `history`, `sensors`, `engine`, `streams` (gRPC), `recorder`, `check`, `compare`, `tum`, `viewer`, `app`, `cli`.
+* `src/msim/`: `scene`, `camera`, `raycast` (numpy slab test = fast path; `mj_ray` caster = reference), `pattern`, `motion`, `history`, `sensors`, `engine`, `streams` (gRPC), `recorder`, `check`, `compare`, `tum`, `viewer`, `app`, `cli`.
 
 ## Ground truth
 
@@ -145,6 +184,6 @@ It converts `out/localization/loop_gt.csv` to TUM (`gt-to-tum`, world), builds t
 ## Known limitations
 
 * Not tested against a live mslam process over gRPC. One offline check was done (with `bench_slam` built in the dev container; the simulator itself runs and is tested on the host only): `two_rooms.pbscan` written by `--record` (829 scans, 39.8 s, 25.6 m path) replayed through `bench_slam` with `test/integration/mslam.jsonc`: 829 poses matched to ground truth, position error mean 16.3 mm, max 27.3 mm, final 0.3 mm; rotation error mean 0.41 mrad, max 1.33 mrad; all 819 registered scans on the IMU path. This is a noise-free, clean-IMU simulation in a box world, so it says the conventions (time, frame, gravity, units) agree, not how mslam behaves on real data.
-* Sensor frame = IMU frame (no lever arm or extrinsics); walls are boxes (no curved geometry); box scenes only; one reflectance per surface (no textures). The real recordings have a long tail of very weak returns (24 % below 20 in `living_room_garden`, mostly closer than 1 m, probably the operator) that the simulator does not produce (2.5 %).
+* Sensor frame = IMU frame (no lever arm or extrinsics; the camera's mounting is the one offset, and nothing but the images knows it); walls are boxes (no curved geometry); box scenes only; one reflectance per surface (no textures). The real recordings have a long tail of very weak returns (24 % below 20 in `living_room_garden`, mostly closer than 1 m, probably the operator) that the simulator does not produce (2.5 %).
 * Pose history is 8 s; the engine must not be held up longer than that by a client in `block` mode.
 * Keyboard release detection is approximate (see above); no mouse look; no pause key.

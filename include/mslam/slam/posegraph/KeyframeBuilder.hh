@@ -17,7 +17,7 @@ namespace mslam {
 
 /// Why a keyframe was closed (sealed).
 enum class CloseReason {
-  Seed,     ///< the origin: sealed after the seed scans
+  Seed,     ///< the origin: after the seed scans, or as many after a reset
   Distance, ///< the next scan moved more than keyframe_distance
   Angle,    ///< the next scan turned more than keyframe_angle
   Interval, ///< keyframe_max_interval_s passed

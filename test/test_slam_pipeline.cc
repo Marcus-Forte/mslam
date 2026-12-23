@@ -769,6 +769,95 @@ TEST(SlamPipeline, ResetAlsoResetsTheBackEnd) {
   EXPECT_EQ(f.output.last_pose_, mslam::Pose3D::Zero());
 }
 
+// Without the interval trigger (the default) nothing but the sensor moving
+// would seal the first keyframe after a reset: the viewers draw only sealed
+// keyframes, so a still sensor showed no map at all.
+mslam::SlamConfiguration stillPoseGraphConfig() {
+  auto config = poseGraphConfig();
+  config.pose_graph.keyframe_max_interval_s = 0.0;
+  return config;
+}
+
+TEST(SlamPipeline, AfterAResetAStillSensorGetsANewOriginKeyframe) {
+  constexpr int kInit = mslam::SlamPipeline::kInitScans;
+  Fixture f(stillPoseGraphConfig());
+  feed(f, kInit + 3);
+  f.pipeline.reset();
+  f.output.keyframe_ids_.clear();
+  f.output.keyframe_clouds_.clear();
+
+  const int first = kInit + 3;
+  feed(f, kInit, first);
+  // Sealed by the last of these scans, published by the next one.
+  ASSERT_EQ(f.pipeline.backendResult()->poses.size(), 1U);
+  EXPECT_TRUE(f.output.keyframe_ids_.empty());
+  feed(f, 1, first + kInit);
+  ASSERT_EQ(f.output.keyframe_ids_, std::vector<std::uint64_t>{0});
+  EXPECT_FALSE(f.output.keyframe_clouds_[0]->empty());
+  EXPECT_EQ(f.output.last_graph_status_.keyframes, 1U);
+  // The scan that completed the origin keyframe is still in it.
+  const auto &records = f.pipeline.scanRecords();
+  ASSERT_EQ(records.size(), static_cast<std::size_t>(kInit) + 1);
+  EXPECT_EQ(records[kInit - 1].keyframe_id, 0);
+  EXPECT_EQ(records[kInit].keyframe_id, 1);
+
+  // Once: standing still adds no other keyframe.
+  feed(f, 3 * kInit, first + kInit + 1);
+  EXPECT_EQ(f.output.keyframe_ids_, std::vector<std::uint64_t>{0});
+  EXPECT_EQ(f.pipeline.backendResult()->poses.size(), 1U);
+}
+
+TEST(SlamPipeline, AfterAResetTheOriginKeyframeComesFromTheWorkerToo) {
+  constexpr int kInit = mslam::SlamPipeline::kInitScans;
+  auto config = stillPoseGraphConfig();
+  config.pose_graph.synchronous = false;
+  Fixture f(config);
+  feed(f, kInit + 3);
+  f.pipeline.reset(); // drains the worker
+  f.output.keyframe_ids_.clear();
+  f.output.keyframe_clouds_.clear();
+
+  const int first = kInit + 3;
+  feed(f, 2 * kInit, first);
+  f.pipeline.finish();
+  const auto result = f.pipeline.backendResult();
+  // The new origin and the keyframe finish() sealed, each published once.
+  ASSERT_EQ(result->poses.size(), 2U);
+  ASSERT_EQ(f.output.keyframe_ids_, (std::vector<std::uint64_t>{0, 1}));
+  EXPECT_FALSE(f.output.keyframe_clouds_[0]->empty());
+  EXPECT_EQ(result->stamps_ns[0], roomScan(first).header.timestamp);
+  EXPECT_EQ(result->stamps_ns[1], roomScan(first + kInit).header.timestamp);
+}
+
+TEST(SlamPipeline, AResetWhileSeedingSealsTheOriginKeyframeOnlyOnce) {
+  constexpr int kInit = mslam::SlamPipeline::kInitScans;
+  Fixture f(stillPoseGraphConfig());
+  feed(f, 4);
+  f.pipeline.reset();
+  // The remaining seed scans, whose last one seals keyframe 0 ...
+  feed(f, kInit - 4, 4);
+  ASSERT_EQ(f.pipeline.backendResult()->poses.size(), 1U);
+  // ... and nothing is sealed again, kInitScans after the reset or later.
+  feed(f, 3 * kInit, kInit);
+  EXPECT_EQ(f.pipeline.backendResult()->poses.size(), 1U);
+  EXPECT_EQ(f.output.keyframe_ids_, std::vector<std::uint64_t>{0});
+}
+
+TEST(SlamPipeline, AfterAResetThePoseGraphLeavesTheOdometryPoseAlone) {
+  constexpr int kInit = mslam::SlamPipeline::kInitScans;
+  Fixture odometry;
+  Fixture graph(stillPoseGraphConfig());
+  feed(odometry, kInit + 3);
+  feed(graph, kInit + 3);
+  odometry.pipeline.reset();
+  graph.pipeline.reset();
+  for (int i = kInit + 3; i < 4 * kInit; ++i) {
+    feed(odometry, 1, i);
+    feed(graph, 1, i);
+    ASSERT_TRUE(odometry.slam.getPose() == graph.slam.getPose()) << i;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Scan records (the trajectory export).
 
@@ -3139,6 +3228,47 @@ TEST(SlamPipelineReset, AfterAPoseGraphLocalizationStartItMakesTheBackEnd) {
   ASSERT_FALSE(f.output.keyframe_ids_.empty());
   EXPECT_EQ(f.output.keyframe_ids_.front(), 0U);
   EXPECT_EQ(f.pipeline->backgroundKeyframes(), 0U);
+}
+
+TEST(SlamPipelineReset, AStillSensorGetsAnOriginKeyframeAfterAResetFromIt) {
+  auto config = switchConfig(mslam::SlamStrategy::PoseGraph);
+  config.pose_graph.keyframe_max_interval_s = 0.0;
+  LocalizationFixture f(config);
+  startTracking(f);
+  f.pipeline->reset();
+
+  f.sampling = true;
+  f.seed_base = 700;
+  for (int i = 7; i < 7 + kSeeds + 1; ++i) {
+    f.feed(i);
+  }
+  ASSERT_EQ(f.output.keyframe_ids_, std::vector<std::uint64_t>{0});
+  EXPECT_FALSE(f.output.keyframe_clouds_[0]->empty());
+}
+
+TEST(SlamPipelineReset, AModeSwitchForgetsThePendingOriginKeyframe) {
+  auto config = switchConfig(mslam::SlamStrategy::PoseGraph);
+  config.pose_graph.keyframe_max_interval_s = 0.0;
+  LocalizationFixture f(config, /*localized_start=*/false);
+  f.sampling = true;
+  int index = 0;
+  for (; index < kSeeds + 3; ++index) {
+    f.feed(index);
+  }
+  f.pipeline->reset();
+  for (const int end = index + 4; index < end; ++index) {
+    f.feed(index);
+  }
+  ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Localization).switched());
+  f.feed(index++);
+  ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Mapping).switched());
+
+  // The new back end has the background only: nothing of its own is sealed,
+  // standing still.
+  for (const int end = index + 2 * kSeeds; index < end; ++index) {
+    f.feed(index);
+  }
+  EXPECT_TRUE(f.pipeline->backendResult()->poses.empty());
 }
 
 // A viewer that asks before any request must find a status: the mapping start

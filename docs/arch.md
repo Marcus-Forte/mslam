@@ -651,7 +651,10 @@ is the **origin keyframe**: the pipeline calls `sealOpenKeyframe()` after the
 last seed scan, so keyframe 0 is exactly the seed scans at the identity pose
 (the gauge), in the graph and published before the first registered scan, and the
 next scan opens keyframe 1. The interval trigger is ignored for seed scans, so a
-short `keyframe_max_interval_s` cannot split them. The back end gets each scan
+short `keyframe_max_interval_s` cannot split them. After a reset there are no
+seed scans (see "Reset."), so the pipeline counts `kInitScans` scans and seals
+keyframe 0 then, unless the motion or the interval already sealed it: without
+that a still sensor's map would not be published. The back end gets each scan
 with the time of its last point, the registration time (see "Time convention").
 
 **Loop closure.** When a keyframe is sealed it gets an odometry edge from its
@@ -901,9 +904,12 @@ starts a fresh pose-graph back end if the strategy needs one (there is none afte
 localization start), and tells the output to `reset()`, so every viewer's map and
 keyframe streams get a new epoch and clear. The output also gets `updateMode(Mapping)`
 and a status. No seed scans are run again (`init_scan_count_` is already
-`kInitScans` after a localization start). Before this a localization reset kept the
-frozen map and the epoch, and a user whose pose could not recover was left with a
-map the viewer kept showing; `SetPose` is the way to keep the map.
+`kInitScans` after a localization start). With the pose graph the origin keyframe
+is instead sealed after the first `kInitScans` registered scans (see
+"Pose-graph strategy"; a reset during seeding just finishes the seed scans).
+Before this a localization reset kept the frozen map and the epoch, and a user
+whose pose could not recover was left with a map the viewer kept showing;
+`SetPose` is the way to keep the map.
 
 **Deadline (MSLAM-REQ-005).** The requirement is about the per-scan time in
 steady state. In Initializing the synchronous alignment of the window (about 30 ms

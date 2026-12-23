@@ -286,6 +286,16 @@ void SlamPipeline::processScan(
   recordScan(scan, T_odom_scan, /*seed=*/false);
   insertAndPublish(filtered_scan_.points, backend_ ? &owned : nullptr);
   timings_.map_insert += since(start) - backend_elapsed;
+
+  // After a reset there are no seed scans to seal the origin keyframe, and the
+  // viewers draw only sealed ones: seal it after as many scans, unless the
+  // motion already did. After recordScan(): this scan is still in keyframe 0.
+  if (origin_seal_countdown_ > 0 && --origin_seal_countdown_ == 0 &&
+      backend_->sealedKeyframes() == 0) {
+    const auto seal_start = Clock::now();
+    backend_->sealOpenKeyframe(CloseReason::Seed);
+    timings_.backend += since(seal_start);
+  }
 }
 
 DeskewMotion SlamPipeline::makeDeskewMotion() const {
@@ -527,6 +537,7 @@ void SlamPipeline::syncBackendBookkeeping() {
   resent_sealed_ = 0;
   keyframes_sent_ = 0;
   keyframe_poses_map_version_ = applied_result_->map_version;
+  origin_seal_countdown_ = 0;
 }
 
 void SlamPipeline::publishGraphStatus() {
@@ -572,6 +583,8 @@ void SlamPipeline::reset() {
     startBackend();
     publishGraphStatus();
   }
+  // After the bookkeeping above, which clears it.
+  origin_seal_countdown_ = backend_ ? kInitScans : 0;
   records_.clear();
   // The map is gone, the background with it, and the run starts over in
   // mapping (from localization too; no seed scans, see init_scan_count_).
@@ -1003,6 +1016,7 @@ ModeChange SlamPipeline::switchToLocalization() {
   resent_sealed_ = 0;
   keyframes_sent_ = 0;
   keyframe_poses_map_version_ = 0;
+  origin_seal_countdown_ = 0;
   keyframe_offset_ = 0;
   background_ = consolidate(clouds); // all of it is published: the background
   segment_increments_.clear();

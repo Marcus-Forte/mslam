@@ -254,7 +254,7 @@ every thread count.
   correction (§12) on `living_room_garden` was 12.8 mm / 1.60 mrad.
 - Integration holds differ: `Predict` and the preintegrator hold each sample
   **backward** over its interval, while the deskew holds it **forward**. This
-  is an open point (`backlog.md`, Deskew, limitation 3).
+  is an open point (`backlog.md`, "Gyro hold convention").
 
 ## 7. IMU prediction (`Slam::Predict`)
 

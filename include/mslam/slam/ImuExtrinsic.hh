@@ -33,7 +33,7 @@ namespace mslam {
  * Absent extrinsic: the pipeline does not construct one, so the samples are
  * untouched. A zero extrinsic converts every sample to itself bit for bit.
  * Measured 2026-12-19 on the Mid-360 (r = 5 cm): about 1 % of the first-round
- * correction, see backlog.md "LiDAR-IMU extrinsics (Mid360)".
+ * correction, see docs/engineering_notes.md "IMU extrinsic".
  */
 class ImuToLidar {
 public:

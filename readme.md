@@ -108,7 +108,7 @@ the lever arm puts 0.2 to 0.5 mm (median) into the IMU factor's position
 increment of a scan, against a modelled standard deviation of about 18 mm once
 `kImuWeight` (0.003) is applied. It does not let the weight go up either (with
 a temporary override, 0.01, 0.03 and 0.1 failed the same with and without it).
-Details in `backlog.md`, "LiDAR–IMU extrinsics (Mid360)".
+Details in `docs/engineering_notes.md`, "IMU extrinsic".
 
 ### Threads (oneTBB)
 

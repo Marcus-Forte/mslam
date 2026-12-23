@@ -425,6 +425,9 @@ struct ImuExtrinsic {
 struct SlamConfiguration {
   bool with_imu = false;
   bool with_lidar = true;
+  // Relay the remote sensor server's camera to viewers (CameraRelay). The SLAM
+  // does not use the images.
+  bool with_camera = false;
   double imu_acceleration_scale = 1.0;
   // Absent: the IMU frame is the LiDAR frame. Set: every IMU sample is
   // converted to the LiDAR frame on arrival (ImuToLidar,
@@ -445,6 +448,7 @@ struct SlamConfiguration {
   friend std::ostream &operator<<(std::ostream &os, SlamConfiguration config) {
     os << "IMU: " << config.with_imu << "\n"
        << "LIDAR: " << config.with_lidar << "\n"
+       << "Camera: " << config.with_camera << "\n"
        << "IMU Acceleration Scale: " << config.imu_acceleration_scale << "\n";
     if (config.imu_extrinsic) {
       os << "IMU Extrinsic: " << *config.imu_extrinsic << "\n";

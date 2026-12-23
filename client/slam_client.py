@@ -26,7 +26,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--camera",
         metavar="HOST:PORT",
-        help="Address of the sensor server (not the SLAM server) whose camera image to show.",
+        help="Read the camera image from this sensor server instead of the SLAM server (which relays it).",
     )
     parser.add_argument(
         "--point-size",

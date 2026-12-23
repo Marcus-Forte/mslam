@@ -1,7 +1,7 @@
-"""The gRPC side of the camera: `CameraService.getCameraFrame` of the **sensor server**, read in its own thread.
+"""The gRPC side of the camera: `CameraService.getCameraFrame` of the SLAM server (which relays its sensor server's
+camera) or of a sensor server, read in its own thread.
 
-This is not the SLAM server (which has no camera code): the viewer connects to the sensor server directly. No viser and
-no decoding here; the reader only keeps the newest frame, so nothing downstream can make it fall behind.
+No viser and no decoding here; the reader only keeps the newest frame, so nothing downstream can make it fall behind.
 
 States:
 

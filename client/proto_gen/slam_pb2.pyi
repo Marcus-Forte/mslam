@@ -61,6 +61,13 @@ class RequestResult(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     REQUEST_RESULT_NO_OP: _ClassVar[RequestResult]
     REQUEST_RESULT_REFUSED: _ClassVar[RequestResult]
     REQUEST_RESULT_SUPERSEDED: _ClassVar[RequestResult]
+
+class CameraFeed(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CAMERA_FEED_UNKNOWN: _ClassVar[CameraFeed]
+    CAMERA_FEED_OFF: _ClassVar[CameraFeed]
+    CAMERA_FEED_NO_FRAMES: _ClassVar[CameraFeed]
+    CAMERA_FEED_RECEIVING: _ClassVar[CameraFeed]
 SENSOR_LINK_UNKNOWN: SensorLink
 SENSOR_LINK_NOT_APPLICABLE: SensorLink
 SENSOR_LINK_DISCONNECTED: SensorLink
@@ -94,6 +101,10 @@ REQUEST_RESULT_APPLIED: RequestResult
 REQUEST_RESULT_NO_OP: RequestResult
 REQUEST_RESULT_REFUSED: RequestResult
 REQUEST_RESULT_SUPERSEDED: RequestResult
+CAMERA_FEED_UNKNOWN: CameraFeed
+CAMERA_FEED_OFF: CameraFeed
+CAMERA_FEED_NO_FRAMES: CameraFeed
+CAMERA_FEED_RECEIVING: CameraFeed
 
 class Empty(_message.Message):
     __slots__ = ()
@@ -267,8 +278,26 @@ class LocalizationStatus(_message.Message):
     longest_lost_run: int
     def __init__(self, state: _Optional[_Union[LocalizationState, str]] = ..., episode_request_id: _Optional[int] = ..., last_request: _Optional[_Union[RequestOutcome, _Mapping]] = ..., recent_requests: _Optional[_Iterable[_Union[RequestOutcome, _Mapping]]] = ..., alignment_reason: _Optional[_Union[AlignmentReason, str]] = ..., alignment_matched_fraction: _Optional[float] = ..., alignment_rms_m: _Optional[float] = ..., alignment_uniqueness: _Optional[float] = ..., alignment_translation_information: _Optional[float] = ..., alignment_rotation_information: _Optional[float] = ..., has_tracking_fit: bool = ..., tracking_matched_fraction: _Optional[float] = ..., tracking_rms_m: _Optional[float] = ..., map_points: _Optional[int] = ..., map_voxels: _Optional[int] = ..., attempts: _Optional[int] = ..., lost_scans: _Optional[int] = ..., lost_runs: _Optional[int] = ..., longest_lost_run: _Optional[int] = ...) -> None: ...
 
+class CameraStatus(_message.Message):
+    __slots__ = ("feed", "frame_age_ms", "frames_received", "frames_lost", "rate_hz", "width", "height")
+    FEED_FIELD_NUMBER: _ClassVar[int]
+    FRAME_AGE_MS_FIELD_NUMBER: _ClassVar[int]
+    FRAMES_RECEIVED_FIELD_NUMBER: _ClassVar[int]
+    FRAMES_LOST_FIELD_NUMBER: _ClassVar[int]
+    RATE_HZ_FIELD_NUMBER: _ClassVar[int]
+    WIDTH_FIELD_NUMBER: _ClassVar[int]
+    HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    feed: CameraFeed
+    frame_age_ms: int
+    frames_received: int
+    frames_lost: int
+    rate_hz: float
+    width: int
+    height: int
+    def __init__(self, feed: _Optional[_Union[CameraFeed, str]] = ..., frame_age_ms: _Optional[int] = ..., frames_received: _Optional[int] = ..., frames_lost: _Optional[int] = ..., rate_hz: _Optional[float] = ..., width: _Optional[int] = ..., height: _Optional[int] = ...) -> None: ...
+
 class SlamStatus(_message.Message):
-    __slots__ = ("sensor_link", "sensor_address", "scan_age_ms", "imu_age_ms", "strategy", "graph_version", "keyframes", "loop_closures", "mode", "localization", "confidence", "confidence_window")
+    __slots__ = ("sensor_link", "sensor_address", "scan_age_ms", "imu_age_ms", "strategy", "graph_version", "keyframes", "loop_closures", "mode", "localization", "confidence", "confidence_window", "camera")
     SENSOR_LINK_FIELD_NUMBER: _ClassVar[int]
     SENSOR_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     SCAN_AGE_MS_FIELD_NUMBER: _ClassVar[int]
@@ -281,6 +310,7 @@ class SlamStatus(_message.Message):
     LOCALIZATION_FIELD_NUMBER: _ClassVar[int]
     CONFIDENCE_FIELD_NUMBER: _ClassVar[int]
     CONFIDENCE_WINDOW_FIELD_NUMBER: _ClassVar[int]
+    CAMERA_FIELD_NUMBER: _ClassVar[int]
     sensor_link: SensorLink
     sensor_address: str
     scan_age_ms: int
@@ -293,7 +323,8 @@ class SlamStatus(_message.Message):
     localization: LocalizationStatus
     confidence: ScanConfidence
     confidence_window: ConfidenceWindow
-    def __init__(self, sensor_link: _Optional[_Union[SensorLink, str]] = ..., sensor_address: _Optional[str] = ..., scan_age_ms: _Optional[int] = ..., imu_age_ms: _Optional[int] = ..., strategy: _Optional[_Union[SlamStrategy, str]] = ..., graph_version: _Optional[int] = ..., keyframes: _Optional[int] = ..., loop_closures: _Optional[int] = ..., mode: _Optional[_Union[SlamMode, str]] = ..., localization: _Optional[_Union[LocalizationStatus, _Mapping]] = ..., confidence: _Optional[_Union[ScanConfidence, _Mapping]] = ..., confidence_window: _Optional[_Union[ConfidenceWindow, _Mapping]] = ...) -> None: ...
+    camera: CameraStatus
+    def __init__(self, sensor_link: _Optional[_Union[SensorLink, str]] = ..., sensor_address: _Optional[str] = ..., scan_age_ms: _Optional[int] = ..., imu_age_ms: _Optional[int] = ..., strategy: _Optional[_Union[SlamStrategy, str]] = ..., graph_version: _Optional[int] = ..., keyframes: _Optional[int] = ..., loop_closures: _Optional[int] = ..., mode: _Optional[_Union[SlamMode, str]] = ..., localization: _Optional[_Union[LocalizationStatus, _Mapping]] = ..., confidence: _Optional[_Union[ScanConfidence, _Mapping]] = ..., confidence_window: _Optional[_Union[ConfidenceWindow, _Mapping]] = ..., camera: _Optional[_Union[CameraStatus, _Mapping]] = ...) -> None: ...
 
 class ScanConfidence(_message.Message):
     __slots__ = ("scan", "stamp_ns", "valid", "degenerate", "sigma_position_m", "sigma_position_axis", "sigma_rotation_rad", "sigma_rotation_axis", "sigma0_m", "translation_information", "translation_directions", "rotation_information", "rotation_directions", "sensor_covariance", "pose_covariance", "groups")

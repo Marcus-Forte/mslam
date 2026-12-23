@@ -44,11 +44,14 @@ endif()
 # gRPC server, protobuf conversions and point-cloud files. Kept out of `slam`: they don't link moptim.
 add_library(slam_io
 SlamServer.cc
+CameraRelay.cc
 Conversion.cc
 PointCloudIO.cc)
 target_link_libraries(slam_io
   PUBLIC spdlog::spdlog slam_grpc
-  PRIVATE msensor::msensor msensor::scan_recorder msensor::sensors_proto)
+  PRIVATE msensor::msensor msensor::scan_recorder msensor::sensors_proto
+  # The camera relay: msensor's camera client and service.
+  msensor::client msensor::server)
 target_include_directories(slam_io PUBLIC ${CMAKE_SOURCE_DIR}/include)
 
 # The dense-cloud export: the replay (slam_io) driving the builder (slam).

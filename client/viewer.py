@@ -10,6 +10,7 @@ import grpc
 import numpy as np
 
 from camera_panel import CameraPanel
+from camera_status import CameraFeedInfo, camera_feed_html
 from confidence_panel import ConfidencePanel
 from confidence_status import ConfidenceView
 from connection import ConnectionMonitor, ConnectionState, led_html
@@ -132,6 +133,8 @@ class SlamViewerClient:
         self._connection_monitor = ConnectionMonitor(server_addr, self._show_connection)
         # The SLAM server's own link to its sensor server (the LED above is the viewer's link to the SLAM server).
         self._sensor_led = self._viser_server.gui.add_html(sensor_led_html(SensorState.UNKNOWN, ""))
+        # Whether the SLAM server receives the camera; empty until it says so.
+        self._camera_led = self._viser_server.gui.add_html("")
         self._graph_led = self._viser_server.gui.add_html("")
         self._sensor_monitor = SensorStatusMonitor(
             self._control_stub,
@@ -139,6 +142,7 @@ class SlamViewerClient:
             on_graph=self._show_graph,
             on_localization=self._show_localization,
             on_confidence=self._show_confidence,
+            on_camera=self._show_camera_feed,
         )
 
         self._follow_dropdown = self._viser_server.gui.add_dropdown(
@@ -169,9 +173,12 @@ class SlamViewerClient:
         start_button = self._viser_server.gui.add_button("Start")
         stop_button = self._viser_server.gui.add_button("Stop")
         reset_button = self._viser_server.gui.add_button("Reset")
-        # The sensor server's camera (not the SLAM server's): only with --camera. Created here because the panel keeps
-        # creation order: the image stays in view above the folders that appear later (Set pose, Confidence).
-        self._camera_panel = CameraPanel(self._viser_server, camera_addr) if camera_addr else None
+        # The camera image: from the sensor server with --camera, else relayed by the SLAM server (hidden until it
+        # says it has one). Created here because the panel keeps creation order: the image stays in view above the
+        # folders that appear later (Set pose, Confidence).
+        self._camera_panel = CameraPanel(
+            self._viser_server, camera_addr or server_addr, wait_for_feed=camera_addr is None
+        )
         # Mode switch and set-pose tool, next to the buttons above; hidden until the server reports localization.
         self._localization_panel = LocalizationPanel(
             self._viser_server,
@@ -241,8 +248,7 @@ class SlamViewerClient:
         correspondence_thread.start()
         pose_thread.start()
         pose_render_thread.start()
-        if self._camera_panel is not None:
-            self._camera_panel.start()
+        self._camera_panel.start()
 
         try:
             while not self._shutdown_event.is_set():
@@ -250,8 +256,7 @@ class SlamViewerClient:
         except KeyboardInterrupt:
             logger.info("Shutting down...")
             self._shutdown_event.set()
-        if self._camera_panel is not None:
-            self._camera_panel.close()
+        self._camera_panel.close()
         self._connection_monitor.close()
 
     def _show_connection(self, state: ConnectionState) -> None:
@@ -259,6 +264,10 @@ class SlamViewerClient:
 
     def _show_sensor(self, state: SensorState, address: str) -> None:
         self._sensor_led.content = sensor_led_html(state, address)
+
+    def _show_camera_feed(self, info: CameraFeedInfo) -> None:
+        self._camera_led.content = camera_feed_html(info)
+        self._camera_panel.show_feed(info)
 
     def _show_graph(self, info: GraphInfo) -> None:
         self._graph_led.content = graph_led_html(info)

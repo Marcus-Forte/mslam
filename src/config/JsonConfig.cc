@@ -549,6 +549,12 @@ void JsonConfig::load() {
   }
   config_.with_imu = root["imu"].asBool();
   config_.with_lidar = root["lidar"].asBool();
+  if (const auto &camera = root["camera"]; !camera.isNull()) {
+    if (!camera.isBool()) {
+      throw std::runtime_error("Invalid camera setting: expected on/off");
+    }
+    config_.with_camera = camera.asBool();
+  }
   if (root["imu_acceleration_scale"].empty()) {
     throw std::runtime_error("Empty imu_acceleration_scale setting");
   }

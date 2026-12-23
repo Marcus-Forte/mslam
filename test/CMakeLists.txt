@@ -146,6 +146,12 @@ target_link_libraries(test_slam_server slam slam_io GTest::gtest_main)
 
 gtest_discover_tests(test_slam_server)
 
+add_executable(test_camera_relay
+test_camera_relay.cc)
+target_link_libraries(test_camera_relay slam slam_io msensor::sensors_grpc GTest::gtest_main)
+
+gtest_discover_tests(test_camera_relay)
+
 add_executable(test_timing
 test_timing.cc)
 target_link_libraries(test_timing slam GTest::gtest_main)

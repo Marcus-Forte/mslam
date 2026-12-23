@@ -16,15 +16,26 @@
 #include <string>
 #include <vector>
 
+namespace msensor {
+class CameraServiceImpl;
+}
+
 namespace mslam {
+
+class CameraRelay;
 
 /// gRPC front end: streams the SLAM output (as the pipeline's ISlamOutput) to
 /// clients and forwards their start / stop / reset requests to an
-/// ISlamControl.
+/// ISlamControl. The same port serves sensors.CameraService with the frames of
+/// the camera relay, on a path that shares nothing with the SLAM thread.
 class SlamServer : public sensors::SlamService::Service, public ISlamOutput {
 public:
+  /// `camera` is the source of the camera stream and of GetStatus.camera;
+  /// null: the stream answers UNAVAILABLE "Camera not available" and the
+  /// status says off.
   explicit SlamServer(std::shared_ptr<spdlog::logger> logger,
-                      std::string address = {});
+                      std::string address = {},
+                      std::shared_ptr<CameraRelay> camera = nullptr);
   ~SlamServer();
 
   SlamServer(const SlamServer &) = delete;
@@ -141,6 +152,9 @@ private:
 
   std::shared_ptr<spdlog::logger> logger_;
   std::string address_;
+  // Both outlive server_, whose camera streams refer to them.
+  const std::shared_ptr<CameraRelay> camera_;
+  const std::unique_ptr<msensor::CameraServiceImpl> camera_service_;
   std::unique_ptr<grpc::Server> server_;
   std::atomic<bool> stopping_{false};
   std::atomic<ISlamControl *> control_{nullptr};

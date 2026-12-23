@@ -20,6 +20,8 @@ through the `GetStatus` RPC (polled once a second):
 - **grey, unknown**: the viewer cannot ask (the SLAM server is unreachable, see the first LED) or the SLAM server is too
   old to implement `GetStatus`; everything else in the viewer still works against an old server.
 
+A further row says whether the SLAM server receives the camera ("Camera", below).
+
 The **Follow** dropdown keeps the sensor still on screen and moves the world around it, as rviz does with a target
 frame (`follow.py`):
 
@@ -67,12 +69,24 @@ uv run slam_client.py --server-addr 127.0.0.1:50052
 ## Camera
 
 ```bash
-uv run slam_client.py --server-addr 127.0.0.1:50052 --camera 127.0.0.1:50051
+uv run slam_client.py --server-addr 127.0.0.1:50052
 ```
 
-`--camera host:port` is the **sensor server** (`CameraService.getCameraFrame`), not the SLAM server: msim with `serve
---camera`, `playback_publisher` on a recording with frames, or `sensor_publisher`. Without the option there is no camera
-folder, thread or connection. With `"remote_scanner": "local"` in mslam there is no sensor server to read from.
+The image comes from the SLAM server, which relays the camera of its sensor server (`"camera": true` in mslam's config),
+so the viewer needs no access to the sensor server. The Camera folder is hidden, and no image stream is opened, until
+`GetStatus` reports a camera feed (receiving or no frames). Once shown it stays; an older SLAM server shows nothing.
+
+`--camera host:port` reads from that **sensor server** instead (`CameraService.getCameraFrame`; msim with `serve
+--camera`, `playback_publisher` on a recording with frames, or `sensor_publisher`), with the folder shown from the start.
+
+A status row under the sensor LED says whether the **SLAM server** receives the camera (`camera_status.py`). It comes
+from `GetStatus`, not from the image stream, so frames that do not reach the server can be told from frames that do not
+reach the viewer:
+
+- **green, receiving**: with the rate, the size and the frames lost, if any;
+- **amber, no frames**: nothing in the last 2 s; with the age of the last frame, if there was one;
+- **grey, off**: the server relays no camera (off in its config, or an on-board sensor);
+- no row: the SLAM server is unreachable or from before the relay.
 
 The **Camera** folder, below the Start, Stop and Reset buttons, has an LED, the image and one line of text:
 
@@ -263,7 +277,7 @@ Resume and reset:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (standard library `unittest`, no server or browser needed; 183 on 2026-12-22), from this directory:
+Tests (standard library `unittest`, no server or browser needed; 193 on 2026-12-23), from this directory:
 
 ```bash
 uv run python -m unittest

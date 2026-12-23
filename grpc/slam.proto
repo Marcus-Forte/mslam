@@ -232,6 +232,34 @@ message LocalizationStatus {
 	uint64 longest_lost_run = 19;
 }
 
+// The camera feed the SLAM server receives from its sensor server, to be
+// forwarded as sensors.CameraService.
+enum CameraFeed {
+	CAMERA_FEED_UNKNOWN = 0;
+	// Not relayed: "camera" is off in the server's config, or the sensor is
+	// on-board (remote_scanner "local").
+	CAMERA_FEED_OFF = 1;
+	// The relay runs, but no frame arrived in the last 2 s (or ever).
+	CAMERA_FEED_NO_FRAMES = 2;
+	CAMERA_FEED_RECEIVING = 3;
+}
+
+// Counted as frames arrive at the SLAM server, whether or not a client reads
+// the camera stream.
+message CameraStatus {
+	CameraFeed feed = 1;
+	// Milliseconds since the last frame arrived; -1 if none has.
+	int32 frame_age_ms = 2;
+	uint64 frames_received = 3;
+	// Gaps in the frames' sequence numbers.
+	uint64 frames_lost = 4;
+	// Arrival rate over about the last 3 s; 0 when unknown or not receiving.
+	double rate_hz = 5;
+	// Of the last frame; 0 before the first.
+	uint32 width = 6;
+	uint32 height = 7;
+}
+
 message SlamStatus {
 	SensorLink sensor_link = 1;
 	// Sensor server the SLAM server connects to ("host:port"); empty when none.
@@ -259,6 +287,8 @@ message SlamStatus {
 	// 20 scans), and again after a reset.
 	ScanConfidence confidence = 11;
 	ConfidenceWindow confidence_window = 12;
+	// Absent from a server from before the camera relay.
+	CameraStatus camera = 13;
 }
 
 // One registered scan's confidence (readme and docs/arch.md, "Confidence"):
@@ -429,6 +459,12 @@ message SetModeReply {
 	uint64 request_id = 1;
 }
 
+// The server's port also serves sensors.CameraService/getCameraFrame (msensor's
+// camera.proto): the sensor server's frames, forwarded with their stamps,
+// sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
+// Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
+// available". No client of this port changes what the SLAM computes: only
+// Start, Stop, Reset, SetPose and SetMode act on it.
 service SlamService {
 	// Deprecated: use StreamMap. Joins the whole map into one message.
 	rpc GetMap(Empty) returns (PointCloud3);

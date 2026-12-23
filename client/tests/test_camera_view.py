@@ -141,18 +141,20 @@ class ViewerWiringTest(unittest.TestCase):
         self.addCleanup(client._connection_monitor._channel.close)
         return client, server.return_value, panel
 
-    def test_without_camera_nothing_is_created(self) -> None:
+    def test_without_camera_the_slam_server_is_the_source_and_the_folder_waits(self) -> None:
         threads = threading.active_count()
-        client, server, panel = self.make_viewer()
-        panel.assert_not_called()
-        self.assertIsNone(client._camera_panel)
-        server.gui.add_image.assert_not_called()
-        self.assertNotIn(mock.call("Camera"), server.gui.add_folder.call_args_list)
+        with mock.patch("viser.ViserServer") as server:
+            client = viewer.SlamViewerClient("127.0.0.1:1", viser_port=0, point_size=0.03)
+        self.addCleanup(client._grpc_channel.close)
+        self.addCleanup(client._connection_monitor._channel.close)
+        server.return_value.gui.add_folder.assert_any_call("Camera", visible=False)
+        self.assertEqual(client._camera_panel._stream.address, "127.0.0.1:1")
+        self.assertFalse(client._camera_panel._stream.running)
         self.assertEqual(threading.active_count(), threads)
 
-    def test_with_camera_the_panel_is_created(self) -> None:
+    def test_with_camera_the_sensor_server_is_the_source(self) -> None:
         client, server, panel = self.make_viewer(camera_addr="host:5")
-        panel.assert_called_once_with(server, "host:5")
+        panel.assert_called_once_with(server, "host:5", wait_for_feed=False)
         self.assertIs(client._camera_panel, panel.return_value)
 
     def test_camera_folder_is_above_the_folders_that_appear_later(self) -> None:

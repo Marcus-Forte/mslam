@@ -47,10 +47,6 @@ set(MSLAM_MOPTIM_SOURCE_DIR "${CMAKE_SOURCE_DIR}/third_party/moptim" CACHE PATH 
 add_subdirectory(${MSLAM_MOPTIM_SOURCE_DIR} ${CMAKE_BINARY_DIR}/third_party/moptim EXCLUDE_FROM_ALL)
 add_subdirectory(third_party/msensor EXCLUDE_FROM_ALL)
 
-# mslam uses only the namespaced msensor:: names. Dropping the legacy global
-# aliases makes the compiler prove it. Defined after the msensor subdirectory,
-# so msensor's own sources are not affected.
-add_compile_definitions(MSENSOR_NO_LEGACY_NAMES)
 add_subdirectory(grpc)
 link_libraries(msensor::msensor)
 
@@ -62,7 +58,7 @@ add_subdirectory(src/slam)
 
 add_executable(mslam
 src/main.cc)
-target_link_libraries(mslam maps slam slam_io slam_loader mslam::config msensor::server mid360 config)
+target_link_libraries(mslam maps slam slam_io slam_loader mslam::config msensor::client msensor::mid360 msensor::config)
 
 
 # playback_publisher and remote_recorder next to mslam (cmake/msensor_tools.cmake).

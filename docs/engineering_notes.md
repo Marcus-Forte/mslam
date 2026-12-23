@@ -201,7 +201,7 @@ Estimator:
 
 ### Build and submodules
 
-- mslam targets are compiled with `MSENSOR_NO_LEGACY_NAMES` (set in the top-level `CMakeLists.txt` after the msensor subdirectory), so use the namespaced `msensor::` names; the legacy global aliases are not available.
+- Since msensor `837f063` (2026-12-23) the legacy global C++ names and the bare CMake target names are gone: use `msensor::` for both. mslam links `msensor::msensor`, `msensor::client` (the remote client, separate from `msensor::server`, which holds only the services), `msensor::mid360`, `msensor::config`, `msensor::scan_recorder`, `msensor::interface`, `msensor::lidar_proto` and `msensor::sensors_proto`. A bare name is not rejected by CMake: it becomes `-l<name>` without include directories and fails only at compile or link time. As a subproject msensor builds without `sensor_publisher`, OpenCV and libi2c (`MSENSOR_BUILD_PUBLISHER` is off).
 - `third_party/` are submodules (`moptim` optimizer, `msensor` sensors/recorder, `robin-map`); `msensor` is maintained in-house (its recording/playback and gRPC code is fair game), `moptim`/`robin-map` are external. Submodules show as modified in git status.
 
 ### `SlamServer` RPCs

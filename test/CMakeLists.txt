@@ -17,7 +17,7 @@ gtest_discover_tests(test_deskew)
 
 add_executable(test_point_cloud_io
 test_point_cloud_io.cc)
-target_link_libraries(test_point_cloud_io slam slam_io scan_recorder GTest::gtest_main)
+target_link_libraries(test_point_cloud_io slam slam_io msensor::scan_recorder GTest::gtest_main)
 
 gtest_discover_tests(test_point_cloud_io)
 
@@ -29,7 +29,7 @@ gtest_discover_tests(test_map_provenance)
 
 add_executable(test_dense_cloud
 test_dense_cloud.cc)
-target_link_libraries(test_dense_cloud slam slam_io slam_dense scan_recorder GTest::gtest_main)
+target_link_libraries(test_dense_cloud slam slam_io slam_dense msensor::scan_recorder GTest::gtest_main)
 
 gtest_discover_tests(test_dense_cloud)
 
@@ -159,22 +159,22 @@ target_link_libraries(test_parallel slam GTest::gtest_main)
 gtest_discover_tests(test_parallel)
 
 add_executable(mslam_draft draft.cc)
-target_link_libraries(mslam_draft moptim maps slam ILidar)
+target_link_libraries(mslam_draft moptim maps slam msensor::interface)
 
 # Offline replay benchmark (not registered with CTest, built by default):
 #   cmake --build --preset build-gcc --target bench_slam
 add_executable(bench_slam bench_slam.cc)
-target_link_libraries(bench_slam slam slam_io slam_loader maps mslam::config scan_recorder)
+target_link_libraries(bench_slam slam slam_io slam_loader maps mslam::config msensor::scan_recorder)
 
 # Offline driver of the localization start's InitialAligner (not registered with
 # CTest, built by default): cmake --build --preset build-gcc --target bench_align
 add_executable(bench_align bench_align.cc)
-target_link_libraries(bench_align slam slam_io maps mslam::config scan_recorder)
+target_link_libraries(bench_align slam slam_io maps mslam::config msensor::scan_recorder)
 
 # How much of each scan lies on a map, for a trajectory (a diagnostic of the
 # localization work, not registered with CTest, built by default).
 add_executable(bench_coverage bench_coverage.cc)
-target_link_libraries(bench_coverage slam slam_io slam_dense maps mslam::config scan_recorder)
+target_link_libraries(bench_coverage slam slam_io slam_dense maps mslam::config msensor::scan_recorder)
 
 add_executable(test_initial_aligner
 test_initial_aligner.cc)

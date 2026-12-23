@@ -65,11 +65,9 @@ public:
   /// Thread-safe: GetStatus reports it, and the poses are stamped with its
   /// state. Not reset by reset() (the pipeline publishes a fresh one).
   void updateLocalizationStatus(const LocalizationStatus &status) override;
-  /// Thread-safe: GetStatus reports it (SlamStatus.confidence and
-  /// confidence_window). The status is copied into an immutable shared
-  /// snapshot outside the status lock; under it only the pointer is swapped
-  /// (GetStatus copies the pointer and converts outside). Cleared by reset().
-  void updateConfidence(const ConfidenceStatus &status) override;
+  /// Thread-safe: GetStatus reports it (SlamStatus.trust, absent for
+  /// nullopt). Cleared by reset().
+  void updateTrust(const std::optional<PoseTrust> &trust) override;
   void updateTransformedScan(PointCloud scan) override;
   /// Full reset: drops the map (see clearMap()) and the keyframes, and starts
   /// a new keyframe epoch (open StreamKeyframes streams announce it).
@@ -143,7 +141,7 @@ private:
 
   // The parts of GetStatus, one lock at a time.
   void fillSensorAndCamera(sensors::SlamStatus &response) const;
-  void fillGraphAndConfidence(sensors::SlamStatus &response) const;
+  void fillGraphAndTrust(sensors::SlamStatus &response) const;
   /// The mode, and the localization status once one was published.
   void fillLocalization(sensors::SlamStatus &response) const;
 
@@ -170,11 +168,10 @@ private:
   LatestValue<std::shared_ptr<const PointCloud>> transformed_scan_;
   LatestValue<Pose3D> pose_;
 
-  // The status lock: the graph status and the confidence.
+  // The status lock: the graph status and the trust.
   mutable std::mutex graph_status_mutex_;
   GraphStatus graph_status_;
-  /// The latest confidence; null until the first one and after reset().
-  std::shared_ptr<const ConfidenceStatus> confidence_status_;
+  std::optional<PoseTrust> trust_;
   std::atomic<SlamMode> mode_{SlamMode::Mapping};
   // The last localization status; the state the poses are stamped with is
   // kept apart in an atomic so that GetPose never takes the status lock.

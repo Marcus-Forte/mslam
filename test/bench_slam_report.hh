@@ -39,23 +39,12 @@ inline double toMs(std::chrono::nanoseconds duration) {
 inline constexpr const char *k_trajectory_header =
     "timestamp_ns,x,y,z,roll,pitch,yaw,vx,vy,vz,bgx,bgy,bgz,bax,bay,baz,"
     "first_round_mm,first_round_mrad,final_rms_mm,matched_fraction,"
-    "sigma_t_max_mm,sigma_r_max_mrad,lidar_share,imu_share,lidar_consistency,"
-    "sigma0_mm,loc_t_min,loc_r_min\n";
+    "position_sigma_mm,rotation_sigma_mrad,poorly_constrained\n";
 
-/// The shares of the IMU groups together (the CSV's imu_share column).
-inline double imuShare(const RegistrationConfidence &c) {
-  double share = 0.0;
-  for (const std::string_view name : {kImuGroup, kImuPriorGroup}) {
-    if (const ConfidenceGroup *g = c.group(name)) {
-      share += g->share;
-    }
-  }
-  return share;
-}
-
-/// Appends the state after a scan and the first-round correction of that scan.
+/// Appends the state after a scan, the first-round correction, fit and trust of
+/// that scan and the monitor's flag (@p poorly_constrained).
 inline void appendTrajectoryRow(std::string &out, std::uint64_t timestamp_ns,
-                                const Slam &slam) {
+                                const Slam &slam, bool poorly_constrained) {
   const auto &s = slam.state();
   out += fmt::format(
       "{},{:.9f},{:.9f},{:.9f},{:.9f},{:.9f},{:.9f},{:.9f},{:.9f},{:.9f},"
@@ -76,17 +65,10 @@ inline void appendTrajectoryRow(std::string &out, std::uint64_t timestamp_ns,
   } else {
     out += ",,";
   }
-  // Slam::lastConfidence(); empty when invalid, "inf" for a sigma along a
-  // null direction of a degenerate scan.
-  if (const auto &c = slam.lastConfidence(); c.valid) {
-    out += fmt::format(
-        "{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6g},{:.6g}\n",
-        1e3 * c.sigma_translation_max, 1e3 * c.sigma_rotation_max,
-        c.lidar().share, imuShare(c), c.lidar().consistency, 1e3 * c.sigma0(),
-        c.translationLocalizability(), c.rotationLocalizability());
-  } else {
-    out += ",,,,,,,\n";
-  }
+  const ScanTrust &trust = slam.lastTrust();
+  out +=
+      fmt::format("{:.6f},{:.6f},{}\n", 1e3 * trust.position_sigma_m,
+                  1e3 * trust.rotation_sigma_rad, poorly_constrained ? 1 : 0);
 }
 
 // --- The lines of every run --------------------------------------------------
@@ -140,17 +122,14 @@ inline void printDeskew(const Preprocessor::Stats &prep, bool translation) {
               prep.velocity_clamps, prep.points_selected, prep.points_deskewed);
 }
 
-/// The preprocess and register stages split, and the confidence summary.
-inline void printSplitsAndConfidence(const SlamPipeline &pipeline,
-                                     const Slam &slam,
-                                     const ConfidenceSummary &confidence) {
+/// The preprocess and register stages split, and the trust summary.
+inline void printSplitsAndTrust(const SlamPipeline &pipeline,
+                                const Slam &slam) {
   // The register stage split by registration part; other = what Update()
-  // spends outside them (IMU-factor setup, state bookkeeping); the
-  // confidence's time is on the confidence line.
+  // spends outside them (IMU-factor setup, state bookkeeping, the trust).
   const auto split = slam.registrationTimings();
   const auto split_other = pipeline.timings().update - split.search -
-                           split.normals - split.assembly - split.solve -
-                           split.confidence;
+                           split.normals - split.assembly - split.solve;
   std::printf("  preprocess split: deskew=%.1f filter=%.1f ms\n",
               toMs(pipeline.preprocessTimings().deskew),
               toMs(pipeline.preprocessTimings().filter));
@@ -158,18 +137,9 @@ inline void printSplitsAndConfidence(const SlamPipeline &pipeline,
               "solve=%.1f other=%.1f ms\n",
               toMs(split.search), toMs(split.normals), toMs(split.assembly),
               toMs(split.solve), toMs(split_other));
-  // Over the scans the pipeline registered (ConfidenceMonitor): mapping
-  // without the seeds, localization in Tracking only.
-  // The time is per Update() (every registration, Lost scans included).
-  const auto &stats = slam.registrationStats();
-  const std::size_t updates =
-      stats.imu_scans + stats.dead_reckoning_scans + stats.lidar_only_scans;
-  std::printf("  confidence: %s | time %.1f ms (%.1f us per scan)\n",
-              formatConfidenceSummary(confidence).c_str(),
-              toMs(split.confidence),
-              updates == 0 ? 0.0
-                           : 1e3 * toMs(split.confidence) /
-                                 static_cast<double>(updates));
+  // Over the scans the pipeline registered (TrustMonitor): mapping without the
+  // seeds, localization in Tracking only.
+  std::printf("  trust: %s\n", pipeline.trustMonitor().summary().c_str());
 }
 
 // --- Localization and switches -----------------------------------------------

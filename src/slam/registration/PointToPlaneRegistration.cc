@@ -78,7 +78,7 @@ SlamState PointToPlaneRegistration::Align(const SlamState &state,
 
   first_round_ = {};
   fit_ = {};
-  confidence_ = {};
+  trust_ = {};
   auto total_T = toAffine(state);
   icp_.begin(map, scan, total_T);
 
@@ -140,16 +140,9 @@ SlamState PointToPlaneRegistration::Align(const SlamState &state,
   if (constraints_pose.has_value()) {
     const Eigen::Affine3d delta = total_T * constraints_pose->inverse();
     fit_ = icp_.fitAfter(delta);
-    // Read only: the solve is over. Not with a robust loss (see
-    // lastConfidence()): confidence_ stays invalid.
-    if (!loss_) {
-      const auto confidence_start = std::chrono::steady_clock::now();
-      const Eigen::Vector3d sensor = total_T.translation();
-      confidence_ =
-          lidarConfidence(icp_.informationAfter(delta, sensor), total_T);
-      icp_.timings().confidence +=
-          std::chrono::steady_clock::now() - confidence_start;
-    }
+    // Read only: the solve is over.
+    const Eigen::Vector3d sensor = total_T.translation();
+    trust_ = scanTrust(icp_.informationAfter(delta, sensor));
   }
   return toSlamState(total_T);
 }

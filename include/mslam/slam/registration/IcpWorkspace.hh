@@ -6,7 +6,7 @@
 #include "mslam/map/IMap.hh"
 #include "mslam/slam/ICorrespondenceFinder.hh"
 #include "mslam/slam/NormalEstimator.hh"
-#include "mslam/slam/registration/RegistrationConfidence.hh"
+#include "mslam/slam/registration/ScanTrust.hh"
 #include "mslam/utils/Parallel.hh"
 
 #include "moptim/ExecutionContext.hh"
@@ -34,22 +34,19 @@ struct IcpParameters {
 /// (bench_slam prints it). search: the 1-NN correspondence search; normals: the
 /// normal estimation of the matched map points; assembly: building the
 /// point-to-plane constraints; solve: building the costs and the optimizer
-/// runs; confidence: the RegistrationConfidence after the last round (read
-/// only, outside the solve). Reading the clock a few times per round costs
+/// runs. Reading the clock a few times per round costs
 /// nothing measurable.
 struct RegistrationTimings {
   std::chrono::nanoseconds search{0};
   std::chrono::nanoseconds normals{0};
   std::chrono::nanoseconds assembly{0};
   std::chrono::nanoseconds solve{0};
-  std::chrono::nanoseconds confidence{0};
 
   RegistrationTimings &operator+=(const RegistrationTimings &other) {
     search += other.search;
     normals += other.normals;
     assembly += other.assembly;
     solve += other.solve;
-    confidence += other.confidence;
     return *this;
   }
 };

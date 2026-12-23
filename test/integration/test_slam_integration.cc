@@ -65,7 +65,7 @@ constexpr double k_max_origin_offset_m = 0.1;
 // wait) are in ReplayHarness.hh, shared with the localization suites.
 using mslam::integration::CountingOutput;
 using mslam::integration::runLiveLoop;
-using mslam::integration::sameConfidence;
+using mslam::integration::sameTrust;
 using mslam::replay::loadSlamConfig;
 using mslam::replay::makeMappingMap;
 
@@ -104,18 +104,18 @@ struct ReplayResult {
   mslam::ImuSyncStats sync;
   std::size_t scans = 0; ///< scans the pipeline processed
   mslam::Preprocessor::Stats preprocess;
-  /// Every registered scan's published confidence, in order (collected
-  /// through the output, ISlamOutput::updateConfidence).
-  std::vector<mslam::ScanConfidenceStatus> confidence;
+  /// Every registered scan's published trust, in order (collected through the
+  /// output, ISlamOutput::updateTrust).
+  std::vector<mslam::PoseTrust> trust;
 };
 
 ReplayResult resultOf(const mslam::Slam &slam,
                       const mslam::SlamPipeline &pipeline,
-                      std::vector<mslam::ScanConfidenceStatus> confidence) {
+                      std::vector<mslam::PoseTrust> trust) {
   ReplayResult result{slam.getPose(),           std::nullopt,
                       slam.registrationStats(), pipeline.syncStats(),
                       pipeline.timings().scans, pipeline.preprocessStats(),
-                      std::move(confidence)};
+                      std::move(trust)};
   if (const auto graph = pipeline.backendResult()) {
     const Eigen::Affine3d map = pipeline.mapFromOdom() * slam.getTransform();
     const Eigen::Matrix3d rotation = map.linear();
@@ -170,14 +170,14 @@ ReplayResult replaySynchronously(const mslam::SlamConfiguration &config,
                                  const std::shared_ptr<spdlog::logger> &logger,
                                  const std::filesystem::path &recording) {
   mslam::Slam slam(logger, config, makeMappingMap(config));
-  mslam::integration::ConfidenceOutput output;
+  mslam::integration::TrustOutput output;
   mslam::SlamPipeline pipeline(slam, config, logger, output);
   mslam::replay::replayThroughPipeline(pipeline, recording,
                                        [&pipeline](const mslam::Scan &scan) {
                                          pipeline.processSyncedScan(scan);
                                          return true;
                                        });
-  return resultOf(slam, pipeline, output.confidence());
+  return resultOf(slam, pipeline, output.trust());
 }
 
 /// A live run and what it observed besides the result.
@@ -200,7 +200,7 @@ LiveRun replayThroughTheLiveLoop(const mslam::SlamConfiguration &config,
                   [&output] { return output.processedScans(); });
 
   LiveRun run;
-  run.result = resultOf(slam, pipeline, output.confidence());
+  run.result = resultOf(slam, pipeline, output.trust());
   run.emitted_scans = outcome.emitted_scans;
   run.dropped_scans = outcome.dropped_scans;
   run.imu_wait_timeouts = outcome.imu_wait_timeouts;
@@ -349,7 +349,7 @@ TEST_F(SlamIntegration, LiveLoopMatchesTheSynchronousReplay) {
     EXPECT_EQ(live.pose[i], sync.pose[i])
         << "pose[" << i << "] differs by " << live.pose[i] - sync.pose[i];
   }
-  EXPECT_TRUE(sameConfidence(live.confidence, sync.confidence));
+  EXPECT_TRUE(sameTrust(live.trust, sync.trust));
 }
 
 // The parallel correspondence search and normal estimation write each result
@@ -371,56 +371,22 @@ TEST_F(SlamIntegration, FourThreadsMatchTheSynchronousReplay) {
     EXPECT_EQ(parallel.pose[i], sync.pose[i])
         << "pose[" << i << "] differs by " << parallel.pose[i] - sync.pose[i];
   }
-  EXPECT_TRUE(sameConfidence(parallel.confidence, sync.confidence));
+  EXPECT_TRUE(sameTrust(parallel.trust, sync.trust));
 }
 
-// Every registered scan (all but the seeds) has a confidence, valid and
-// finite: the recording is a furnished house, never degenerate.
-TEST_F(SlamIntegration, EveryRegisteredScanHasAFiniteConfidence) {
+// Every registered scan (all but the seeds) has a trust, finite: the recording
+// is a furnished house, with no direction free.
+TEST_F(SlamIntegration, EveryRegisteredScanHasAFiniteTrust) {
   const auto &sync = *synchronous_;
   const std::size_t registered =
       sync.scans - static_cast<std::size_t>(mslam::SlamPipeline::kInitScans);
-  ASSERT_EQ(sync.confidence.size(), registered);
-  std::size_t invalid = 0;
-  std::size_t not_finite = 0;
-  std::size_t degenerate = 0;
-  for (const auto &status : sync.confidence) {
-    const auto &c = status.confidence;
-    invalid += c.valid ? 0U : 1U;
-    degenerate += c.degenerate ? 1U : 0U;
-    bool finite = std::isfinite(c.sigma_translation_max) &&
-                  std::isfinite(c.sigma_rotation_max) &&
-                  std::isfinite(c.variance_factor) &&
-                  c.sensor_covariance.allFinite() &&
-                  c.pose_covariance.allFinite() &&
-                  status.published_pose_covariance.allFinite() &&
-                  c.translation_information.allFinite() &&
-                  c.rotation_information.allFinite();
-    for (const auto &g : c.groups) {
-      finite = finite && std::isfinite(g.share) &&
-               std::isfinite(g.pose_share) && std::isfinite(g.consistency) &&
-               g.translation_information.allFinite() &&
-               g.rotation_information.allFinite();
-    }
-    not_finite += finite ? 0U : 1U;
-  }
-  EXPECT_EQ(invalid, 0U);
-  EXPECT_EQ(not_finite, 0U);
-  EXPECT_EQ(degenerate, 0U);
-  // IMU path: the three groups; the shares of the 24 dimensions, the pose
-  // shares of the 6 pose dimensions.
-  for (const auto &status : sync.confidence) {
-    const auto &c = status.confidence;
-    ASSERT_EQ(c.groups.size(), 3U) << "scan " << status.scan;
-    double shares = 0.0;
-    double pose_shares = 0.0;
-    for (const auto &g : c.groups) {
-      shares += g.share;
-      pose_shares += g.pose_share;
-    }
-    EXPECT_NEAR(shares, 24.0, 1e-6) << "scan " << status.scan;
-    EXPECT_NEAR(pose_shares, 6.0, 1e-6) << "scan " << status.scan;
-    EXPECT_GT(c.sigma_translation_max, 0.0) << "scan " << status.scan;
+  ASSERT_EQ(sync.trust.size(), registered);
+  for (std::size_t i = 0; i < registered; ++i) {
+    const mslam::PoseTrust &trust = sync.trust[i];
+    EXPECT_TRUE(std::isfinite(trust.position_sigma_m)) << i;
+    EXPECT_TRUE(std::isfinite(trust.rotation_sigma_rad)) << i;
+    EXPECT_GT(trust.position_sigma_m, 0.0) << i;
+    EXPECT_GT(trust.rotation_sigma_rad, 0.0) << i;
   }
 }
 

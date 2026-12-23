@@ -12,6 +12,7 @@ from connection import ConnectionState, led_html
 from follow import FOLLOW_MODES, FollowMode
 from proto_gen import slam_pb2
 from sensor_status import GraphInfo, SensorState, graph_led_html, sensor_led_html
+from trust_status import TrustView, trust_html
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,8 @@ class StatusRows:
         # Whether the SLAM server receives the camera; empty until it says so.
         self._camera = gui.add_html("")
         self._graph = gui.add_html("")
+        # How far the pose can be trusted; empty while there is nothing to say.
+        self._trust = gui.add_html("")
 
     def show_connection(self, state: ConnectionState) -> None:
         self._connection.content = led_html(state, self._server_addr)
@@ -53,6 +56,9 @@ class StatusRows:
 
     def show_graph(self, info: GraphInfo) -> None:
         self._graph.content = graph_led_html(info)
+
+    def show_trust(self, view: TrustView) -> None:
+        self._trust.content = trust_html(view)
 
 
 class ViewControls:

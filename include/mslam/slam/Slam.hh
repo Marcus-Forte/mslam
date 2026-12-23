@@ -129,14 +129,11 @@ public:
   /// constraints.
   const RegistrationFit &lastFit() const { return last_fit_; }
 
-  /// The confidence of the last Update()'s registration
-  /// (RegistrationConfidence: 24 dimensions on the IMU path, 6 for
-  /// dead_reckoning and LiDAR-only scans), from the constraints lastFit()
-  /// evaluates. Invalid before the first Update and whenever lastFit() is.
-  /// Computing it changes nothing in the estimate.
-  const RegistrationConfidence &lastConfidence() const {
-    return last_confidence_;
-  }
+  /// How tightly the scan of the last Update() fixes its pose (ScanTrust), on
+  /// every registration path, from the constraints lastFit() evaluates. The
+  /// default (infinite sigmas) before the first Update and whenever lastFit()
+  /// is invalid. Computing it changes nothing in the estimate.
+  const ScanTrust &lastTrust() const { return last_trust_; }
 
   /// Drops the IMU measurements accumulated since the last scan and the
   /// velocity estimate; the next prediction starts from the current pose.
@@ -237,7 +234,7 @@ private:
   RegistrationStats stats_;
   FirstRoundIncrement last_first_round_;
   RegistrationFit last_fit_;
-  RegistrationConfidence last_confidence_;
+  ScanTrust last_trust_;
   void recordFit(const RegistrationFit &fit);
 };
 } // namespace mslam

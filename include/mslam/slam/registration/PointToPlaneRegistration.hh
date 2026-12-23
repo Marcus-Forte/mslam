@@ -54,14 +54,10 @@ public:
   /// The fit of the last Align()'s final pose to its last round's constraints.
   const RegistrationFit &lastFit() const { return fit_; }
 
-  /// The confidence of the last Align()'s final pose (6 dimensions, the LiDAR
-  /// group only), from the constraints lastFit() evaluates; invalid when it is.
-  /// Not computed, so always invalid, while a robust loss is attached
-  /// (setRobustLoss): the confidence needs the residuals weighted exactly as in
-  /// the cost, and a loss's iteratively reweighted residuals are not what it
-  /// models. (Only the localization aligner sets one, and it does not read the
-  /// confidence.)
-  const RegistrationConfidence &lastConfidence() const { return confidence_; }
+  /// How tightly the last Align()'s last round of constraints fixes the final
+  /// pose (ScanTrust). The default (infinite sigmas) when lastFit() is
+  /// invalid.
+  const ScanTrust &lastTrust() const { return trust_; }
 
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
@@ -86,7 +82,7 @@ private:
       std::make_shared<SE3Manifold>();
   FirstRoundIncrement first_round_;
   RegistrationFit fit_;
-  RegistrationConfidence confidence_;
+  ScanTrust trust_;
   std::shared_ptr<moptim::LossFunction<double>> loss_; ///< null: none
 };
 

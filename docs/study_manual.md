@@ -51,7 +51,7 @@ graph.
 src/main.cc               live binary: config, sensors, gRPC server, runner, signals, exports
 src/slam/                 estimator, pipeline, live loop, preprocessing, deskew, preintegration,
                           gRPC server, files and trajectories
-src/slam/registration/    the two scan-to-map registrations, their workspace, the confidence
+src/slam/registration/    the two scan-to-map registrations, their workspace, the trust numbers
 src/slam/posegraph/       keyframes, loop closure, optimizer, back end
 src/slam/localization/    initial alignment and the localization state machine
 src/map/                  the voxel hash map and the frozen localization map
@@ -157,8 +157,8 @@ independent Gaussian errors, the negative log of the posterior is the sum of
 the sensors' whitened squared residuals. Linearised at the solution, each
 sensor contributes an information matrix `H_s = J_sᵀ Σ_s⁻¹ J_s`, the
 information adds (`H = Σ H_s`), and the posterior covariance is about `H⁻¹`.
-mslam reports exactly this as the confidence of each scan (`docs/arch.md`,
-"Confidence").
+mslam's trust numbers are the LiDAR's part of this, `H_L⁻¹`, reduced to two
+standard deviations (`docs/arch.md`, "Trust in the pose").
 
 `moptim` is the in-house solver. mslam uses these concepts from it:
 - `IManifold` (`plus`), `EuclideanManifold`, `ProductManifold`;
@@ -460,11 +460,11 @@ Information from older scans reaches the current estimate only through:
 - the map;
 - the prior *mean* on `v_i, b_i`, whose sigmas are fixed.
 
-No covariance is carried from scan to scan. The confidence each scan reports is
-therefore conditional on the map and on the previous pose: it says how well this
-scan was placed against the map, not how far the map has drifted, and it is not
-calibrated yet (`docs/arch.md`, "Confidence"; `backlog.md`, "Per-sensor
-confidence and pose covariance").
+No covariance is carried from scan to scan. The trust numbers of a scan are
+therefore conditional on the map: they say how well this scan was placed against
+it, not how far it has drifted, and they are not calibrated (`docs/arch.md`,
+"Trust in the pose"; `backlog.md`, "Sensor weights and a calibrated
+covariance").
 
 **Other paths in `Slam::Update`:**
 - **Mode B, `imu_fusion: dead_reckoning`:** the IMU only seeds a pose-only
@@ -545,7 +545,7 @@ design: `docs/arch.md`, "Localization" and "Switching modes".
   - `StreamKeyframes`: keyframe clouds sent once; only poses are re-sent after
     an optimisation;
   - `GetStatus`: sensor link and camera state, mode, strategy, keyframe and loop
-    counts, localization status, confidence;
+    counts, localization status, trust;
   - `Start` / `Stop` / `Reset`, `SetPose`, `SetMode`;
   - `GetMap` / `GetMapIncrements`: deprecated.
 - **TUM export** (`bench_slam --tum`, `mslam -t`): one row per scan at `t_end`,
@@ -555,7 +555,7 @@ design: `docs/arch.md`, "Localization" and "Switching modes".
   that produced the trajectory; mixing modes is the largest error source.
 - **`register_scans`:** registers whole clouds offline; useful for checking
   registration in isolation.
-- **Confidence:** in the log, in `GetStatus` and the viewer, and per scan in
+- **Trust:** in the log, in `GetStatus` and the viewer, and per scan in
   `bench_slam --trajectory`, next to the fit numbers (final RMS, matched fraction,
   first-round correction).
 
@@ -622,7 +622,7 @@ as to a real sensor.
 - A tilted start is untested: the seed scans go into the map in the raw sensor
   frame, while roll and pitch come from a single accel sample.
 - No LiDAR–IMU time offset.
-- The confidence is not calibrated (plan in `backlog.md`).
+- The trust numbers are not calibrated (plan in `backlog.md`).
 - Mode B diverges on two recordings (not investigated).
 
 **Performance**
@@ -635,7 +635,7 @@ as to a real sensor.
 - After a correction, owned voxels can overlap by the size of the correction.
 
 **Server**
-- `map_history_` grows without bound.
+- The map history grows without bound.
 - A per-scan deadline (REQ-005) is not enforced.
 
 ## 21. Study plan with exercises

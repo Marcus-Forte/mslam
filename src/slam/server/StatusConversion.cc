@@ -17,43 +17,6 @@ int32_t ageMs(const std::optional<std::chrono::milliseconds> &age) {
       std::min<int64_t>(age->count(), std::numeric_limits<int32_t>::max()));
 }
 
-void addValues(google::protobuf::RepeatedField<double> *out,
-               const double *values, int count) {
-  out->Reserve(count);
-  for (int i = 0; i < count; ++i) {
-    out->Add(values[i]);
-  }
-}
-
-/// Row-major, as the proto says (Eigen stores column-major).
-void addRowMajor(google::protobuf::RepeatedField<double> *out,
-                 const Eigen::Matrix<double, 6, 6> &matrix) {
-  const Eigen::Matrix<double, 6, 6, Eigen::RowMajor> row_major = matrix;
-  addValues(out, row_major.data(), 36);
-}
-
-/// The columns of @p directions one after the other.
-void addColumns(google::protobuf::RepeatedField<double> *out,
-                const Eigen::Matrix3d &directions) {
-  addValues(out, directions.data(), 9); // column-major: column 0 first
-}
-
-void fill(sensors::GroupConfidence *out, const ConfidenceGroup &group) {
-  out->set_name(group.name);
-  out->set_residuals(group.residuals);
-  out->set_share(group.share);
-  out->set_pose_share(group.pose_share);
-  out->set_redundancy(group.redundancy);
-  out->set_consistency(group.consistency);
-  addValues(out->mutable_translation_information(),
-            group.translation_information.data(), 3);
-  addColumns(out->mutable_translation_directions(),
-             group.translation_directions);
-  addValues(out->mutable_rotation_information(),
-            group.rotation_information.data(), 3);
-  addColumns(out->mutable_rotation_directions(), group.rotation_directions);
-}
-
 } // namespace
 
 sensors::LocalizationState toGRPC(LocalizationState state) {
@@ -202,65 +165,10 @@ void fill(sensors::RequestOutcome *out, const RequestOutcome &outcome) {
   out->set_reason(outcome.reason);
 }
 
-void fill(sensors::ScanConfidence *out, const ScanConfidenceStatus &status) {
-  const RegistrationConfidence &c = status.confidence;
-  out->set_scan(status.scan);
-  out->set_stamp_ns(status.stamp_ns);
-  out->set_valid(c.valid);
-  if (!c.valid) {
-    return;
-  }
-  out->set_degenerate(c.degenerate);
-  out->set_sigma_position_m(c.sigma_translation_max);
-  addValues(out->mutable_sigma_position_axis(), c.sigma_translation_axis.data(),
-            3);
-  out->set_sigma_rotation_rad(c.sigma_rotation_max);
-  addValues(out->mutable_sigma_rotation_axis(), c.sigma_rotation_axis.data(),
-            3);
-  out->set_sigma0_m(c.sigma0());
-  out->mutable_groups()->Reserve(static_cast<int>(c.groups.size()));
-  for (const ConfidenceGroup &group : c.groups) {
-    fill(out->add_groups(), group);
-  }
-  addValues(out->mutable_translation_information(),
-            c.translation_information.data(), 3);
-  addColumns(out->mutable_translation_directions(), c.translation_directions);
-  addValues(out->mutable_rotation_information(), c.rotation_information.data(),
-            3);
-  addColumns(out->mutable_rotation_directions(), c.rotation_directions);
-  addRowMajor(out->mutable_sensor_covariance(), c.sensor_covariance);
-  addRowMajor(out->mutable_pose_covariance(), status.published_pose_covariance);
-}
-
-void fill(sensors::ConfidenceWindow *out, const ConfidenceWindow &window) {
-  const ConfidenceSummary &s = window.summary;
-  out->set_first_scan(window.first_scan);
-  out->set_last_scan(window.last_scan);
-  out->set_scans(static_cast<uint32_t>(s.scans));
-  out->set_valid(static_cast<uint32_t>(s.valid));
-  out->set_degenerate(static_cast<uint32_t>(s.degenerate));
-  out->set_sigma_position_median_m(1e-3 * s.sigma_t_median_mm);
-  out->set_sigma_position_p90_m(1e-3 * s.sigma_t_p90_mm);
-  out->set_sigma_position_max_m(1e-3 * s.sigma_t_max_mm);
-  out->set_sigma_rotation_median_rad(1e-3 * s.sigma_r_median_mrad);
-  out->set_sigma_rotation_p90_rad(1e-3 * s.sigma_r_p90_mrad);
-  out->set_sigma_rotation_max_rad(1e-3 * s.sigma_r_max_mrad);
-  out->set_sigma0_median_m(1e-3 * s.sigma0_median_mm);
-  out->set_translation_localizability_min(s.loc_t_min);
-  out->set_translation_localizability_min_scan(s.loc_t_min_scan);
-  out->set_rotation_localizability_min(s.loc_r_min);
-  out->set_rotation_localizability_min_scan(s.loc_r_min_scan);
-  out->mutable_groups()->Reserve(static_cast<int>(s.groups.size()));
-  for (const ConfidenceGroupStats &g : s.groups) {
-    sensors::GroupWindow *group = out->add_groups();
-    group->set_name(g.name);
-    group->set_pose_share_median(g.pose_share_median);
-    group->set_pose_share_min(g.pose_share_min);
-    group->set_consistency_median(g.consistency_median);
-  }
-  out->set_translation_localizability_gate(s.gates.translation);
-  out->set_rotation_localizability_gate(s.gates.rotation);
-  out->set_weak_localizability_scans(static_cast<uint32_t>(s.weak_scans));
+void fill(sensors::PoseTrust *out, const PoseTrust &trust) {
+  out->set_position_sigma_m(trust.position_sigma_m);
+  out->set_rotation_sigma_rad(trust.rotation_sigma_rad);
+  out->set_poorly_constrained(trust.poorly_constrained);
 }
 
 void fill(sensors::LocalizationStatus *out, const LocalizationStatus &status) {

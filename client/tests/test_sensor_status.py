@@ -178,8 +178,8 @@ class MonitorTest(unittest.TestCase):
             strategy=slam_pb2.SLAM_STRATEGY_POSE_GRAPH, keyframes=3, loop_closures=1, sensor_address="a:1"
         )
         status.localization.state = slam_pb2.LOCALIZATION_STATE_TRACKING
-        status.confidence.scan = 4
         status.camera.feed = slam_pb2.CAMERA_FEED_RECEIVING
+        status.trust.position_sigma_m = 0.001
         stub = FlakyStub([status])
         reports: list[tuple[str, object]] = []
         monitor = SensorStatusMonitor(
@@ -187,13 +187,13 @@ class MonitorTest(unittest.TestCase):
             lambda state, address: reports.append(("sensor", state)),
             on_graph=lambda info: reports.append(("graph", info.keyframes)),
             on_localization=lambda view: reports.append(("localization", view.present)),
-            on_confidence=lambda view: reports.append(("confidence", view.present)),
             on_camera=lambda info: reports.append(("camera", info.relayed)),
+            on_trust=lambda view: reports.append(("trust", view.present)),
         )
         monitor.start(lambda: True, self.stop.wait)  # the callbacks of the start only, no polling thread
         self.assertEqual(
             reports,
-            [("sensor", S.UNKNOWN), ("graph", 0), ("localization", False), ("confidence", False), ("camera", False)],
+            [("sensor", S.UNKNOWN), ("graph", 0), ("localization", False), ("camera", False), ("trust", False)],
         )
         reports.clear()
         polls = iter([False, False, True])
@@ -204,12 +204,12 @@ class MonitorTest(unittest.TestCase):
                 ("sensor", S.UNKNOWN),
                 ("graph", 3),
                 ("localization", True),
-                ("confidence", True),
                 ("camera", True),
+                ("trust", True),
                 ("sensor", S.SERVER_UNREACHABLE),
                 ("localization", False),
-                ("confidence", False),
                 ("camera", False),
+                ("trust", False),
             ],
         )
 

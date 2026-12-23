@@ -3,13 +3,13 @@
 #include "mslam/config/IConfig.hh"
 #include "mslam/map/IMap.hh"
 #include "mslam/map/LocalizationMap.hh"
-#include "mslam/slam/ConfidenceMonitor.hh"
 #include "mslam/slam/ImuExtrinsic.hh"
 #include "mslam/slam/ImuScanSync.hh"
 #include "mslam/slam/Preprocessor.hh"
 #include "mslam/slam/ScanTrajectory.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamOutput.hh"
+#include "mslam/slam/TrustMonitor.hh"
 #include "mslam/slam/localization/InitialAligner.hh"
 #include "mslam/slam/localization/Localizer.hh"
 #include "mslam/slam/posegraph/PoseGraphBackend.hh"
@@ -245,7 +245,7 @@ public:
 
   /// Starts the run over, in any mode: the pose, the IMU state, the map, the
   /// pose-graph back end (a fresh one if the strategy is pose graph), the
-  /// background, the records and the confidence are cleared and the output is
+  /// background, the records and the trust are cleared and the output is
   /// told to reset, so every viewer's map and keyframe streams start a new
   /// epoch. In localization this leaves it: the Localizer and the frozen map
   /// are dropped, and the pipeline is in mapping (publishing the mode and a
@@ -332,17 +332,12 @@ public:
   /// Scans dropped before that step (LiDAR off) have none.
   const std::vector<ScanRecord> &scanRecords() const { return records_; }
 
-  /// The monitor of the confidence of the registered scans
-  /// (Slam::lastConfidence() after each Update; mapping: every scan but the
-  /// seeds; localization: the scans that end in Tracking, not the Initializing
-  /// window or Lost scans), which logs it and keeps bounded run statistics
-  /// (ConfidenceMonitor). Never cleared, not even by reset(): the run summary
-  /// covers the whole run. Every scan's full status goes to the output
-  /// (ISlamOutput::updateConfidence), which is where a caller that needs all
-  /// of them (bench_slam, tests) collects them.
-  const ConfidenceMonitor &confidenceMonitor() const {
-    return confidence_monitor_;
-  }
+  /// The monitor of the trust of the registered scans (Slam::lastTrust() after
+  /// each Update; mapping: every scan but the seeds; localization: the scans
+  /// that end in Tracking, not the Initializing window or Lost scans). Its run
+  /// counters cover the whole run, reset() included. Every scan's value goes to
+  /// the output (ISlamOutput::updateTrust).
+  const TrustMonitor &trustMonitor() const { return trust_monitor_; }
 
 private:
   void initScan(const Scan &scan);
@@ -381,11 +376,10 @@ private:
   RequestOutcome endRequest(RequestOutcome outcome);
   /// The pose the output gets: the odom pose, corrected by T_map_odom.
   Pose3D outputPose() const;
-  /// Hands the scan's confidence to the monitor and the status to the output
-  /// (@p scan: the pipeline's scan number; @p stamp_ns: its registration time).
-  void publishConfidence(std::size_t scan, std::int64_t stamp_ns);
-  /// Clears the published confidence (a reset).
-  void clearConfidence();
+  /// Hands the last registered scan (@p scan: the pipeline's scan number;
+  /// @p stamp_ns: its registration time) to the monitor and its trust to the
+  /// output.
+  void publishTrust(std::size_t scan, std::int64_t stamp_ns);
   /// Appends to records_. @p keyframe_id is the back end's sealed count right
   /// after it was given the scan (the scan went into that keyframe: the builder
   /// seals the old one before it adds the scan), -1 without a back end.
@@ -431,15 +425,13 @@ private:
   StageTimings timings_;
   std::vector<ScanRecord> records_;
   bool last_scan_tracked_ = false;
-  /// The warning's and the window's localizability gates are the localization
-  /// start's (config `localization.init_min_*_information`, their defaults
-  /// when the block is absent), in every mode.
-  ConfidenceMonitor confidence_monitor_{
+  /// Its structure gates are the localization start's (config
+  /// `localization.init_min_*_information`, their defaults when the block is
+  /// absent), in every mode.
+  TrustMonitor trust_monitor_{
       logger_,
-      LocalizabilityGates{config_.localization.init_min_translation_information,
-                          config_.localization.init_min_rotation_information}};
-  /// What updateConfidence() was last given (both parts empty after a reset).
-  ConfidenceStatus confidence_status_;
+      StructureGates{config_.localization.init_min_translation_information,
+                     config_.localization.init_min_rotation_information}};
 
   // Localization.
   std::unique_ptr<Localizer> localizer_;

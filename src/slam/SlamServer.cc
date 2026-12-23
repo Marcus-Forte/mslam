@@ -94,14 +94,9 @@ void SlamServer::updateGraphStatus(const GraphStatus &status) {
 
 void SlamServer::updateMode(SlamMode mode) { mode_.store(mode); }
 
-void SlamServer::updateConfidence(const ConfidenceStatus &status) {
-  // The copy (it allocates: groups, names) is made outside the lock; only the
-  // pointer swap is under it.
-  auto snapshot = std::make_shared<const ConfidenceStatus>(status);
+void SlamServer::updateTrust(const std::optional<PoseTrust> &trust) {
   std::scoped_lock lock(graph_status_mutex_);
-  confidence_status_.swap(snapshot);
-  // The previous snapshot is released after the lock, by `snapshot`'s
-  // destructor (or by the last GetStatus still holding it).
+  trust_ = trust;
 }
 
 void SlamServer::updateLocalizationStatus(const LocalizationStatus &status) {
@@ -144,11 +139,7 @@ void SlamServer::updateKeyframePoses(std::uint64_t graph_version,
 void SlamServer::resetKeyframes() { keyframes_.clear(); }
 
 void SlamServer::reset() {
-  {
-    std::shared_ptr<const ConfidenceStatus> released;
-    std::scoped_lock lock(graph_status_mutex_);
-    confidence_status_.swap(released); // freed after the lock
-  }
+  updateTrust(std::nullopt);
   resetKeyframes();
   clearMap();
 }
@@ -272,20 +263,16 @@ void SlamServer::fillSensorAndCamera(sensors::SlamStatus &response) const {
                                       : CameraStatus{.feed = CameraFeed::Off});
 }
 
-void SlamServer::fillGraphAndConfidence(sensors::SlamStatus &response) const {
+void SlamServer::fillGraphAndTrust(sensors::SlamStatus &response) const {
   GraphStatus graph;
-  std::shared_ptr<const ConfidenceStatus> confidence;
+  std::optional<PoseTrust> trust;
   {
     std::lock_guard lock(graph_status_mutex_);
     graph = graph_status_;
-    confidence = confidence_status_; // the pointer only
+    trust = trust_;
   }
-  // Converted outside the lock, from the immutable snapshot.
-  if (confidence && confidence->scan) {
-    fill(response.mutable_confidence(), *confidence->scan);
-  }
-  if (confidence && confidence->window) {
-    fill(response.mutable_confidence_window(), *confidence->window);
+  if (trust) {
+    fill(response.mutable_trust(), *trust);
   }
   fill(&response, graph);
 }
@@ -302,7 +289,7 @@ grpc::Status SlamServer::GetStatus(grpc::ServerContext *,
                                    const sensors::Empty *,
                                    sensors::SlamStatus *response) {
   fillSensorAndCamera(*response);
-  fillGraphAndConfidence(*response);
+  fillGraphAndTrust(*response);
   fillLocalization(*response);
   return grpc::Status::OK;
 }

@@ -10,14 +10,13 @@ import numpy as np
 
 from camera_panel import CameraPanel
 from camera_status import CameraFeedInfo
-from confidence_panel import ConfidencePanel
 from connection import ConnectionMonitor
 from control_panel import RunButtons, StatusRows, ViewControls, add_reset_camera_button
 from geometry import IDENTITY
 from localization_panel import LocalizationPanel
 from pose_view import PoseView, pose_to_transform
 from proto_gen import slam_pb2_grpc
-from scene import POSE_NODE, SCAN_POINT_SIZE_SCALE, SLAM_NODE, ViewerScene
+from scene import SCAN_POINT_SIZE_SCALE, SLAM_NODE, ViewerScene
 from sensor_status import SensorStatusMonitor
 from stream_consumers import StreamConsumers
 
@@ -51,7 +50,7 @@ class SlamViewerClient:
         RunButtons(gui, control_stub, on_reset=self._clear_scan_visuals)
         # The camera image: from the sensor server with --camera, else relayed by the SLAM server (hidden until it
         # says it has one). Created here because the panel keeps creation order: the image stays in view above the
-        # folders that appear later (Set pose, Confidence).
+        # folders that appear later (Set pose).
         self._camera_panel = CameraPanel(viser_server, camera_addr or server_addr, wait_for_feed=camera_addr is None)
         # Mode switch and set-pose tool, next to the buttons above; hidden until the server reports localization.
         self._localization_panel = LocalizationPanel(
@@ -62,8 +61,6 @@ class SlamViewerClient:
             get_root=self._pose_view.world_root,
             point_size=point_size * SCAN_POINT_SIZE_SCALE,
         )
-        # Confidence folder and the covariance ellipsoid at the pose; hidden until the status carries a confidence.
-        confidence_panel = ConfidencePanel(viser_server, pose_node=POSE_NODE)
         add_reset_camera_button(gui, self._pose_view.reset_camera)
 
         def show_camera_feed(info: CameraFeedInfo) -> None:
@@ -76,8 +73,8 @@ class SlamViewerClient:
             rows.show_sensor,
             on_graph=rows.show_graph,
             on_localization=self._localization_panel.show_status,
-            on_confidence=confidence_panel.show_status,
             on_camera=show_camera_feed,
+            on_trust=rows.show_trust,
         )
         self._streams = StreamConsumers(
             server_addr,

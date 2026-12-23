@@ -791,97 +791,43 @@ big-endian, faces) falls back to three's `PLYLoader`. The `intensity` colours
 are baked once into 8-bit RGB, and the scene is rendered on demand rather than
 every display refresh. See `viewer/README.md`.
 
-## Confidence
+## Trust in the pose
 
-Each registered scan gets a confidence: how well the registration determined the
-pose (design and formulas: `docs/arch.md`, "Confidence"). It is computed after
-the solve and changes no pose. Read it as a **scan-to-map** covariance: relative
-to the map, which is taken as exact (in mapping, the map built so far; in
-localization, the frozen map), and to the previous pose. It is **not
-calibrated** yet and optimistic (correlated point residuals); use it to compare
-scans and places, not as an absolute error.
+Every registered scan gets three plain numbers that say how far its pose can be
+trusted. They are computed after the solve and change no pose.
 
-The figures, all about the sensor itself (sensor-centred, sensor frame):
+| Number | Meaning |
+| --- | --- |
+| position sigma | standard deviation of the sensor's position, in the worst direction |
+| rotation sigma | the same for its rotation |
+| poorly constrained | the recent scans see too little structure to fix the pose in every direction: a corridor, a bare floor, nothing in range |
 
-- `sigma_t` / `sigma_r`: the largest standard deviation of the sensor position
-  (mm) and rotation (mrad) in `sigma0^2 [H^-1]_pose`.
-- Per residual group (`lidar`, `imu` for the preintegration, `imu_prior` for
-  its prior on the previous velocity and biases; a new sensor brings its own):
-  its share of the state (`tr(H^-1 H_s)`; the shares sum to 24 on the IMU
-  path, 6 on a LiDAR-only scan), its pose share (the part in the 6 pose
-  dimensions; the pose shares sum to 6, so `pose_share / 6` is the fraction
-  of the pose the group determines), its consistency with the whole fit
-  (about 1 when the weights agree with the data; `c_L` for the LiDAR), and
-  its own information per direction. The LiDAR's share is at most 6. It is
-  relative (it falls whenever another group gains weight), so it is logged
-  for information and does not drive the warning.
-- `sigma0`: the variance factor's square root, about the final point-to-plane
-  RMS (mm).
-- `loc_t` / `loc_r`: LiDAR localizability, the smallest eigenvalue of the
-  translation / rotation information per point (the definition of the
-  localization start's `translation_information` / `rotation_information`; 0
-  means a direction the scene does not constrain: a corridor's axis, a bare
-  floor's x, y and yaw). A scan is weak when either is below the localization
-  start's gates (`localization.init_min_translation_information`, default
-  0.03, and `init_min_rotation_information`, default 0.1 m^2, read in every
-  mode), or when it has no constraints at all.
+They come from the scan match alone, the same way in every mode: how tightly the
+scan's points fix the pose on the map. The map is taken as exact, so they do not
+say how far the map has drifted, and the IMU is not counted. They are optimistic,
+because neighbouring points share their errors: compare scans and places with
+them, do not read them as an absolute error. A sigma is infinite when the scan
+leaves a direction free or matched nothing.
 
-In the `mslam` log:
+A scan has too little structure when the weakest direction of the information
+its points give about the translation or the rotation, per point, is below the
+localization start's gates (`localization.init_min_translation_information`,
+default 0.03, and `init_min_rotation_information`, default 0.1 m^2, read in every
+mode). "Poorly constrained" is set when 3 of the last 5 registered scans are like
+that and cleared when none of them is.
 
-- at startup, one info line saying what the number is;
-- at debug, one line per registered scan: `Confidence scan <n> @ <stamp>:
-  sigma_t .. mm sigma_r .. mrad | lidar 5.494 (pose 5.49) c 0.94, imu ...
-  (pose ..) c .., imu_prior ... | sigma0 .. mm | loc_t .. loc_r .. m^2` (every
-  group as `name share (pose pose_share) c consistency`; `| degenerate` when
-  the LiDAR alone leaves a direction free);
-- at info, every 20 registered scans (counted in scans, so a replay logs the
-  same lines): `Confidence scans <a>-<b>: n=.. valid=.. degenerate=.. | sigma_t
-  median/p90/max .. mm | sigma_r median/p90/max .. mrad | lidar share
-  median/min .. | c_L median .. | sigma0 median .. mm | loc_t min .. (scan ..)
-  | loc_r min .. m^2 (scan ..) | weak localizability (loc_t < 0.03 or loc_r <
-  0.1): <count> | pose share median: lidar .. imu .. imu_prior ..` (the LiDAR
-  figures are the `lidar` group's);
-- a warning when at least 3 of the last 5 registered scans are weak, once per
-  episode, naming the weakest LiDAR translation direction and rotation axis
-  in the sensor frame, and an info line when none of the last 5 is weak any
-  more;
-- at exit, the same summary over the whole run (`Confidence, whole run: ...`),
-  with its medians and 90th percentiles at histogram resolution (within about
-  2.3 %, pose shares within 0.0025; the counts, minima and maxima exact): the
-  monitor's memory does not grow with the run. `bench_slam`'s `confidence:`
-  line is exact.
-  The summaries end with each group's median pose share
-  (`| pose share median: lidar 5.532 imu 0.468 imu_prior 0.000` on
-  `living_room_garden`).
+Where they show:
 
-The seed scans have no confidence, nor have the localization's Initializing
-window and Lost scans.
+- **gRPC:** `GetStatus`, `SlamStatus.trust` (m and rad). Absent until the first
+  registered scan, after a reset, and in localization unless Tracking.
+- **Viewer:** the Trust row (`client/README.md`).
+- **Log:** a warning when the flag is set and an info line when it clears; one
+  line per scan at debug; at exit `Trust, whole run: ...`.
+- **`bench_slam`:** the `trust:` line (mean and largest sigmas, scans with too
+  little structure) and the last columns of `--trajectory`: `position_sigma_mm,
+  rotation_sigma_mrad, poorly_constrained`.
 
-Over gRPC, `GetStatus` carries the latest registered scan's confidence
-(`SlamStatus.confidence`, a `ScanConfidence`) and the last completed window of
-20 scans (`confidence_window`, the one the info line logs); both are absent
-until the first registered scan and again after a reset (`grpc/slam.proto`
-documents every field with its units and frame). The window has the sigma,
-sigma0 and localizability statistics, one `GroupWindow` per group (pose share
-median and minimum, consistency median), the two gates and the number of weak
-scans. `ScanConfidence` has the
-figures above in SI units, one `GroupConfidence` per group (`groups`: name,
-residuals, share, pose share, redundancy, consistency, own information), the localizability eigenvalues with their
-directions, `sensor_covariance` (36 values, row-major, `[position, rotation]`,
-sensor-centred, sensor frame) and `pose_covariance` (row-major, `[rho, omega]`
-of the left increment of the published pose, in that pose's frame: the odom
-frame for odometry, the loaded map's in localization, with the pose graph the
-map frame, `Ad(T_map_odom) P Ad^T`). The Python viewer shows it
-in a **Confidence** folder with a covariance ellipsoid at the pose
-(`client/README.md`, "Confidence").
-
-`bench_slam` prints the run summary as a `confidence:` line after
-`register split:`, with the time the confidence took (in total and per
-registered scan), and `--trajectory` appends its per-scan figures as the last
-columns: `sigma_t_max_mm, sigma_r_max_mrad, lidar_share, imu_share,
-lidar_consistency, sigma0_mm, loc_t_min, loc_r_min` (empty when the scan has
-no valid confidence, `inf` for a sigma along a direction the LiDAR leaves free
-on a LiDAR-only scan).
+The formulas are in `docs/arch.md`, "Trust in the pose".
 
 ## Registering individual scans
 
@@ -1283,8 +1229,8 @@ the header gap between scans minus the previous scan's
 and the deskew counters (`deskew:`: translation on or off, scans translated /
 rotation-only because the velocity was not valid / without an IMU sample,
 velocity clamps, points selected and deskewed), the register split by part
-(`register split:`) and the confidence over the registered scans
-(`confidence:`, see "Confidence"). The pose is identical from run to run, so a change
+(`register split:`) and the trust over the registered scans (`trust:`, see
+"Trust in the pose"). The pose is identical from run to run, so a change
 that must not alter the result can be checked by comparing it; the machine is
 noisy, so compare the minimum over several runs, alternating old and new
 binaries. It is not part of CTest.
@@ -1322,9 +1268,9 @@ run only; opened before the first run like `--save-map`): the scan timestamp
 accel biases, the first registration round's correction in mm and mrad
 (empty when that round found no correspondences), the final point-to-plane
 RMS in mm and the matched fraction (`final_rms_mm`, `matched_fraction`; empty
-when no round found constraints) and, last, the confidence columns (see
-"Confidence"; the readers, `dense_cloud`, `test/plot_imu_fusion.py` and
-`msim compare`, take the columns by name). The first 10 scans only seed
+when no round found constraints) and, last, the trust columns (see "Trust in the
+pose"; the readers, `dense_cloud`, `test/plot_imu_fusion.py` and `msim compare`,
+take the columns by name). The first 10 scans only seed
 the map (they are put in at the identity pose and not registered), so they have
 no row. `dense_cloud` reads this file.
 
@@ -1339,6 +1285,11 @@ also a check of the parallel code:
 ```bash
 build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_garden.pbscan 5 --threads 4
 ```
+
+`--imu-fusion <preintegration_factor|dead_reckoning>` overrides
+`slam.imu_fusion`, so one config serves both ways of using the IMU.
+`--log-level <trace|debug|info|warning|error>` shows the log at that level; the
+run is silent otherwise.
 
 ### `bench_slam` in localization, with mode switches and with the pose graph
 
@@ -1373,7 +1324,11 @@ and the run goes on. Each switch prints one line,
 build time of the frozen map and its points and voxels, and the step of the
 published pose across the switch (with the pose graph it is what the final drain
 of the back end moved, a few millimetres). After the run a `modes:` line lists
-the segments and the time spent in the switches. A switch to localization needs
+the segments and the time spent in the switches. A localization start can switch
+to mapping and back as well. A run that localized also prints a `normal cache:`
+line: how often tracking kept its surface normals from one scan to the next, how
+often a new map or the size cap dropped them, and the cache's size at the end. In
+localization `--save-map` writes the loaded map, unchanged. A switch to localization needs
 a map built from at least `kInitScans` scans and to mapping a tracking
 `Localizer`, so on a recording that leaves the mapped area (`living_room_garden`
 walks out of what 400 scans cover) the localization is lost and `800=mapping`
@@ -1456,8 +1411,10 @@ build/gcc/test/bench_coverage -c test/integration/mslam_pose_graph.jsonc \
 radius raised to `ceil(gate / resolution)` so that the gate is reached). One CSV
 row per scan: `scan,points,within_gate,within_0.1,median_mm,rms_0.1_mm`: the
 fraction of the points whose nearest map point is within the gate and within
-0.1 m, the median nearest distance, and the RMS of those within 0.1 m (compare
-two trajectories of the same scans with it, not its level). To ask whether
+0.1 m, the median nearest distance (over the points with a map point in the
+search neighbourhood), and the RMS of those within 0.1 m (compare two
+trajectories of the same scans with it; its level is mostly the map's point
+spacing). To ask whether
 another session leaves a map, move that session's own mapping trajectory into
 the map's frame (the accepted pose of a localization run is the start) and run
 it on the moved TUM file. Used for the `full-house-fast` in `full-house` case of
@@ -1512,7 +1469,10 @@ experiment, off by default; not a config key); `--grid --label name
 [--grid-directions ...] [--grid-headings ...]` aligns from every hint of a
 grid (position error in m, its direction and the heading error in degrees,
 around the center) and prints one `GRID,...` CSV line per hint with the
-outcome, the error against the reference and the fit figures.
+outcome, the error against the reference and the fit figures. The CSV header is
+the `GRID,label,...` line; every line that does not start with `GRID` is a
+comment. A position error of 0 is one hint, without directions. `--log-level`
+shows the log, as in `bench_slam`.
 
 ## Sensor link status (`GetStatus`)
 
@@ -1533,7 +1493,8 @@ estimator: `strategy` (`SLAM_STRATEGY_ODOMETRY` or
 with every result of the back end), `keyframes` and `loop_closures` (accepted
 loop edges); all 0 for odometry. The viewer picks `StreamKeyframes` instead of
 `StreamMap` when the strategy is `POSE_GRAPH`, and shows the two counts below
-the LEDs.
+the LEDs. `trust` says how far the latest pose can be trusted ("Trust in the
+pose").
 
 With `"camera": true` and a remote sensor server, the server takes one camera
 stream from it, whether or not anybody watches, and serves the frames on its own
@@ -1647,7 +1608,7 @@ gRPC's default 4 MiB client limit at about 320,000 points) and
   with an epoch other than the one it holds discards its local map.
 
 On the server each stream has its own handler thread that copies chunk pointers
-(at most 1024 per lock acquisition) out of `map_history_`, then concatenates,
+(at most 1024 per lock acquisition) out of the map's history, then concatenates,
 converts and writes without holding the lock. The SLAM thread's calls stay O(1)
 and never wait on a client.
 

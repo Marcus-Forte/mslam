@@ -25,11 +25,11 @@ from typing import Any
 import grpc
 
 from camera_status import CameraFeedInfo, camera_info_from_status
-from confidence_status import ConfidenceView
-from confidence_status import view_from_status as confidence_view_from_status
 from led import AMBER, BLUE, GREEN, GREY, RED, led_row_html
 from localization_status import LocalizationView, view_from_status
 from proto_gen import slam_pb2
+from trust_status import TrustView
+from trust_status import view_from_status as trust_view_from_status
 
 logger = logging.getLogger(__name__)
 
@@ -134,25 +134,25 @@ class SensorStatusMonitor:
         rpc_timeout: float = RPC_TIMEOUT_SEC,
         on_graph: Callable[[GraphInfo], None] | None = None,
         on_localization: Callable[[LocalizationView], None] | None = None,
-        on_confidence: Callable[[ConfidenceView], None] | None = None,
         on_camera: Callable[[CameraFeedInfo], None] | None = None,
+        on_trust: Callable[[TrustView], None] | None = None,
     ) -> None:
         """`on_graph(info)` (optional) is called from the polling thread when the pose-graph part of the status
         changes, and once at start with the default (odometry) info. `on_localization(view)` (optional) likewise
         for the localization part: the default (absent) view at start, and again whenever it changes, also back to
-        the default when the SLAM server cannot be reached. `on_confidence(view)` (optional) likewise for the
-        confidence part (`confidence_status.py`), which changes with every registered scan, so about once per
-        poll while the server runs. `on_camera(info)` (optional) likewise for the camera feed (`camera_status.py`): the
-        default (absent) info at start, on changes, and again when the SLAM server cannot be reached."""
+        the default when the SLAM server cannot be reached. `on_camera(info)` (optional) likewise for the camera feed
+        (`camera_status.py`): the default (absent) info at start, on changes, and again when the SLAM server cannot be
+        reached. `on_trust(view)` (optional) likewise for the trust part (`trust_status.py`), which changes with every
+        registered scan, so about once per poll while the server runs."""
         self._stub = stub
         self._poll_interval = poll_interval
         self._rpc_timeout = rpc_timeout
         self._sensor = _Watched((SensorState.UNKNOWN, ""), lambda link: on_change(*link))
         self._graph = _Watched(GraphInfo(), on_graph)
         self._localization = _Watched(LocalizationView(), on_localization)
-        self._confidence = _Watched(ConfidenceView(), on_confidence)
         self._camera = _Watched(CameraFeedInfo(), on_camera)
-        self._parts = (self._sensor, self._graph, self._localization, self._confidence, self._camera)
+        self._trust = _Watched(TrustView(), on_trust)
+        self._parts = (self._sensor, self._graph, self._localization, self._camera, self._trust)
         self._thread: threading.Thread | None = None
 
     def poll_once(self) -> tuple[SensorState, str]:
@@ -162,15 +162,15 @@ class SensorStatusMonitor:
         except grpc.RpcError as exc:
             # The pose-graph row keeps its last counts; the other parts no longer hold.
             self._localization.latest = LocalizationView()
-            self._confidence.latest = ConfidenceView()
             self._camera.latest = CameraFeedInfo()
+            self._trust.latest = TrustView()
             if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
                 return SensorState.SERVER_TOO_OLD, ""
             return SensorState.SERVER_UNREACHABLE, ""
         self._graph.latest = graph_info_from_status(status)
         self._localization.latest = view_from_status(status)
-        self._confidence.latest = confidence_view_from_status(status)
         self._camera.latest = camera_info_from_status(status)
+        self._trust.latest = trust_view_from_status(status)
         return state_from_status(status), status.sensor_address
 
     def start(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:

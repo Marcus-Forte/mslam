@@ -3,8 +3,8 @@
 #include "mslam/common/Points.hh"
 #include "mslam/common/State.hh"
 #include "mslam/config/IConfig.hh"
-#include "mslam/slam/ConfidenceStatus.hh"
 #include "mslam/slam/LocalizationStatus.hh"
+#include "mslam/slam/PoseTrust.hh"
 
 #include <Eigen/Geometry>
 #include <cstddef>
@@ -67,14 +67,11 @@ public:
   virtual void updateLocalizationStatus(const LocalizationStatus & /*status*/) {
   }
 
-  /// The confidence (docs/arch.md, "Confidence"): once per scan the pipeline
-  /// hands to its ConfidenceMonitor (registered mapping scans, localization
-  /// scans that end in Tracking), with that scan and the last completed
-  /// window, and once with both parts empty at a reset. The status holds a
-  /// few groups (short vectors and names): an implementation that keeps it
-  /// copies a little and allocates, so keep that off any lock it shares (as
-  /// SlamServer does). The default ignores it.
-  virtual void updateConfidence(const ConfidenceStatus & /*status*/) {}
+  /// The trust in the pose (readme, "Trust in the pose"): once per registered
+  /// mapping scan (every scan but the seeds); in localization the value of a
+  /// scan that ends in Tracking, and nullopt whenever the state is not
+  /// Tracking. nullopt at a reset.
+  virtual void updateTrust(const std::optional<PoseTrust> & /*trust*/) {}
 
   /// The SLAM state was reset: anything accumulated from earlier increments
   /// (map and keyframes) is stale.

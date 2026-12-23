@@ -87,7 +87,7 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
 
   first_round_ = {};
   fit_ = {};
-  confidence_ = {};
+  trust_ = {};
   auto total_T = toAffine(current);
   icp_.begin(map, scan, total_T);
 
@@ -112,8 +112,7 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
   prev_state_vec.segment<3>(Factor::kPoseStorageDim + 6) =
       prev_state.accel_bias;
   bool factor_is_current = false;
-  // One factor for the solver and the confidence, so both see the same
-  // weights by construction (the solver keeps its own copy).
+  // This scan's factor; the solver keeps its own copy.
   const ImuPreintegrationFactor factor(preintegrator, kImuWeight);
 
   // The pose the round that built the constraints in the workspace started
@@ -181,16 +180,9 @@ SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
   if (constraints_pose.has_value()) {
     const Eigen::Affine3d delta = total_T * constraints_pose->inverse();
     fit_ = icp_.fitAfter(delta);
-    // Read only, after the solve: the factor the solver was given (the
-    // solver's copy stays untouched), linearized at the final state.
-    const auto confidence_start = std::chrono::steady_clock::now();
+    // Read only, after the solve.
     const Eigen::Vector3d sensor = total_T.translation();
-    confidence_ = imuConfidence(
-        icp_.informationAfter(delta, sensor),
-        linearizeImuFactor(factor, state.data(), prev_state_vec.data()),
-        total_T);
-    icp_.timings().confidence +=
-        std::chrono::steady_clock::now() - confidence_start;
+    trust_ = scanTrust(icp_.informationAfter(delta, sensor));
   }
 
   SlamState result;

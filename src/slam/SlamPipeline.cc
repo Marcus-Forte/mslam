@@ -73,7 +73,6 @@ SlamPipeline::SlamPipeline(Slam &slam, const SlamConfiguration &config,
                   "converted to the LiDAR frame",
                   extrinsic.str());
   }
-  confidence_monitor_.logIntroduction();
   if (localization) {
     startLocalization(*localization);
     return;
@@ -262,7 +261,7 @@ void SlamPipeline::processScan(
   previous_scan_used_imu_ =
       imuPathScans(slam_.registrationStats()) > imu_scans_before;
   timings_.update += since(start);
-  publishConfidence(
+  publishTrust(
       timings_.scans,
       registrationTimeNs(scan, config_.preprocessor.points_per_second));
 
@@ -359,26 +358,8 @@ void SlamPipeline::initScan(const Scan &scan) {
   slam_.ResetImuPreintegration();
 }
 
-void SlamPipeline::publishConfidence(std::size_t scan, std::int64_t stamp_ns) {
-  const RegistrationConfidence &confidence = slam_.lastConfidence();
-  if (confidence_monitor_.add(scan, stamp_ns, confidence)) {
-    confidence_status_.window = confidence_monitor_.lastWindow();
-  }
-  ScanConfidenceStatus &out = confidence_status_.scan.emplace();
-  out.scan = scan;
-  out.stamp_ns = stamp_ns;
-  out.confidence = confidence;
-  // The pose covariance in the frame of the published pose (outputPose()).
-  out.published_pose_covariance =
-      corrected_
-          ? transformPoseCovariance(T_map_odom_, confidence.pose_covariance)
-          : confidence.pose_covariance;
-  output_.updateConfidence(confidence_status_);
-}
-
-void SlamPipeline::clearConfidence() {
-  confidence_status_ = {};
-  output_.updateConfidence(confidence_status_);
+void SlamPipeline::publishTrust(std::size_t scan, std::int64_t stamp_ns) {
+  output_.updateTrust(trust_monitor_.add(scan, stamp_ns, slam_.lastTrust()));
 }
 
 void SlamPipeline::recordScan(const Scan &scan,
@@ -593,7 +574,8 @@ void SlamPipeline::reset() {
   segment_points_ = 0;
   keyframe_offset_ = 0;
   mode_segments_.assign(1, ModeSegment{SlamMode::Mapping, std::nullopt});
-  clearConfidence();
+  trust_monitor_.reset();
+  output_.updateTrust(std::nullopt);
   output_.reset();
   if (was_localizing) {
     output_.updateMode(SlamMode::Mapping);
@@ -728,7 +710,7 @@ void SlamPipeline::processLocalizedScan(const Scan &scan) {
   last_scan_tracked_ = localizer_->lastScanTracked();
   if (last_scan_tracked_ &&
       localizer_->state() == LocalizationState::Tracking) {
-    publishConfidence(timings_.scans, static_cast<std::int64_t>(end_ns));
+    publishTrust(timings_.scans, static_cast<std::int64_t>(end_ns));
   }
   if (last_scan_tracked_) {
     recordScan(scan, estimate, /*seed=*/false);
@@ -931,6 +913,11 @@ void SlamPipeline::publishStatus() {
     status.lost_scans = counters.lost_scans;
     status.lost_runs = counters.lost_runs;
     status.longest_lost_run = counters.longest_lost_run;
+    // The trust of a pose ends with Tracking, whatever ended it: a scan, a
+    // request or a switch.
+    if (status.state != LocalizationState::Tracking) {
+      output_.updateTrust(std::nullopt);
+    }
   }
   output_.updateLocalizationStatus(status);
 }

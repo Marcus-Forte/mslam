@@ -44,11 +44,12 @@ mslam_add_test(test_correspondence_finder slam)
 mslam_add_test(test_normal_estimator slam maps)
 mslam_add_test(test_point_distance slam moptim)
 mslam_add_test(test_registration slam maps)
-mslam_add_test(test_registration_confidence slam maps)
+mslam_add_test(test_scan_trust slam maps)
 mslam_add_test(test_scan_sequence_registration slam maps)
 
 # Estimator, pipeline and server.
 mslam_add_test(test_slam slam)
+mslam_add_test(test_trust_monitor slam)
 mslam_add_test(test_slam_pipeline slam maps)
 mslam_add_test(test_slam_server slam slam_io)
 mslam_add_test(test_server_streams slam_io)

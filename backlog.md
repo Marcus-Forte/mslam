@@ -13,13 +13,13 @@ opinion.
 - [ ] Parameters in the viewer: view, edit and save the configuration, over
   services to get and set parameters
   ([below](#parameters-view-edit-and-save-from-the-viewer)). Not started.
-- [ ] Wheel odometry in the optimization, as a new residual group beside
-  `lidar` / `imu` (`docs/arch.md` "Confidence", "Adding a sensor"). Not
+- [ ] Wheel odometry in the optimization, as a new cost beside the scan match
+  and the IMU (`docs/arch.md` "Trust in the pose", "Adding a sensor"). Not
   started.
-- [ ] GNSS in the optimization, as a new residual group; decide how it enters
-  the pose graph. Not started.
-- [ ] Confidence: user-assigned weights, calibration, adaptive weights
-  ([below](#per-sensor-confidence-and-pose-covariance)).
+- [ ] GNSS in the optimization, as a new cost; decide how it enters the pose
+  graph. Not started.
+- [ ] Sensor weights (set by the user, adaptive) and a calibrated covariance
+  ([below](#sensor-weights-and-a-calibrated-covariance)).
 - [ ] IMU extrinsic: carry it with the recordings, simulate it, time offset
   ([below](#lidarimu-extrinsics-mid360)).
 - [ ] Camera: intrinsics and mounting pose, on-board camera ([below](#camera)).
@@ -185,20 +185,26 @@ prints 0.1 as 0.10000000000000001 (tried on 2026-12-23).
   port could change the configuration.
 - Whether the Mid360's `publisher_config.json` is included.
 
-## Per-sensor confidence and pose covariance
+## Sensor weights and a calibrated covariance
 
-Computing and exposing the confidence (MSLAM-REQ-007.1 and 007.2; Steps 0 and 1)
-is done: log, `bench_slam`, `GetStatus` and the viewer. Model, formulas and
-symbols: `docs/arch.md`, "Confidence"; measurements:
-`docs/engineering_notes.md`, "Confidence". Until Step 3 the covariance is
-optimistic and must not be presented as calibrated.
+The trust numbers (MSLAM-REQ-007.1 and 007.2; Steps 0 and 1) are done: two sigmas
+and a flag, from the scan match alone (readme, "Trust in the pose"). Until Step 3
+they are optimistic and must not be presented as calibrated.
 
-### Step 2: user-assigned confidence (opt-in; changes poses only when set)
+Steps 3 and 4 need figures of the whole solve that the trust numbers leave out:
+the pose covariance `P_pose` with the IMU in it and, per residual group s
+(`lidar`, `imu`, `imu_prior`), its χ², redundancy ν, share and consistency ĉ. The
+code that computed them went with the former confidence subsystem on 2026-12-23.
+It is at commit `0a8a681`: `src/slam/registration/RegistrationConfidence.cc`, its
+tests in `test/test_registration_confidence.cc`, its formulas in `docs/arch.md`,
+"Confidence"; measurements are in `docs/engineering_notes.md`, "Confidence".
+
+### Step 2: weights set by the user (opt-in; changes poses only when set)
 
 - [ ] A config block (names open):
 
   ```jsonc
-  "confidence": {
+  "sensor_weights": {
       "lidar": { "sigma": 0.0132 },     // m: scale of the reported covariance; prior mean of Step 4
       "imu":   { "sigma_scale": 4.4 }   // multiplies the preintegration sigmas (information / k²)
   }
@@ -232,8 +238,10 @@ optimistic and must not be presented as calibrated.
     correlation effect [judgment].
   - Range noise also makes the residual variance differ per point
     (`σ² cos²` of the incidence), while `σ̂₀² H⁻¹` assumes one variance.
-- [ ] A corridor scene (a long box in YAML). Along the corridor, check that:
-  - the smallest LiDAR translation eigenvalue drops along its axis;
+- [ ] In the corridor (`simulator/scenes/long_corridor.yaml`, trajectory
+  `long_corridor_loop.yaml`), check that:
+  - the smallest LiDAR translation eigenvalue drops along its axis, the position
+    sigma grows and `poorly_constrained` is set;
   - the LiDAR share falls toward 5 and the IMU share rises;
   - `P_pose` grows along the axis.
 - [ ] Decide how to inflate: a fixed factor in the config, or a model of the
@@ -241,7 +249,7 @@ optimistic and must not be presented as calibrated.
 - **Acceptance** [judgment]:
   - mean NEES / 6 within [0.5, 2] after the chosen inflation on the noisy
     simulator runs;
-  - the corridor is flagged by the localizability;
+  - the corridor is flagged as poorly constrained;
   - the poses are unchanged with the feature at its defaults.
 
 ### Step 4: adaptive weights (opt-in, research)

@@ -366,11 +366,7 @@ static int runMslam(int argc, char **argv) {
   std::signal(SIGTERM, onTerminationSignal);
 
   runner.run(g_stop_requested);
-  // The confidence over every registered scan of the run (the pipeline also
-  // logged a summary every ConfidenceMonitor::kWindowScans scans).
-  logger->info(
-      "Confidence, whole run: {}",
-      mslam::formatConfidenceSummary(pipeline.confidenceMonitor().summary()));
+  logger->info("Trust, whole run: {}", pipeline.trustMonitor().summary());
 
   int exit_code = 0;
   if (tum_file.is_open() || !save_map_path.empty()) {

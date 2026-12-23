@@ -2,7 +2,7 @@ add_library(slam
 registration/PointToPlaneRegistration.cc
 registration/ImuRegistration.cc
 registration/IcpWorkspace.cc
-registration/RegistrationConfidence.cc
+registration/ScanTrust.cc
 localization/InitialAligner.cc
 localization/Localizer.cc
 CorrespondenceFinder.cc
@@ -20,7 +20,7 @@ ImuScanSync.cc
 ../utils/Timing.cc
 ../utils/Parallel.cc
 SlamPipeline.cc
-ConfidenceMonitor.cc
+TrustMonitor.cc
 DenseCloud.cc
 ScanTrajectory.cc
 TumTrajectory.cc

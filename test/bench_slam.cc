@@ -10,7 +10,7 @@
 // Synopsis: the usage text in bench_slam_options.hh. Options and output:
 // readme, "Benchmark" and the two sections below it ("`bench_slam` options",
 // "`bench_slam` in localization, with mode switches and with the pose graph"),
-// "Trajectory export (TUM)" and "Confidence".
+// "Trajectory export (TUM)" and "Trust in the pose".
 #include "PipelineReplay.hh"
 #include "bench_slam_options.hh"
 #include "bench_slam_report.hh"
@@ -46,14 +46,11 @@ using mslam::bench::SlamBenchOptions;
 using mslam::bench::toMs;
 
 /// The run's output: the published map increments, in order (only with
-/// --save-map; what SlamServer::map_history_ holds), and every registered
-/// scan's confidence sample, from which the `confidence:` line is computed
-/// exactly (the pipeline's monitor keeps bounded statistics only). The chunks
-/// are moved in, so the per-scan cost does not depend on the map size.
+/// --save-map; what SlamServer::map_history_ holds). The chunks are moved in,
+/// so the per-scan cost does not depend on the map size.
 class BenchOutput final : public mslam::replay::SilentOutput {
 public:
-  BenchOutput(bool collect_map, const mslam::LocalizabilityGates &gates)
-      : collect_map_(collect_map), gates_(gates) {}
+  explicit BenchOutput(bool collect_map) : collect_map_(collect_map) {}
 
   void updateMapIncrement(mslam::PointCloud increment) override {
     if (collect_map_) {
@@ -66,27 +63,13 @@ public:
       chunks_.push_back(*increment);
     }
   }
-  void updateConfidence(const mslam::ConfidenceStatus &status) override {
-    if (status.scan) {
-      samples_.push_back(
-          mslam::toConfidenceSample(status.scan->scan, status.scan->stamp_ns,
-                                    status.scan->confidence, gates_, ids_));
-    }
-  }
-  /// The map only: the confidence covers the whole run, as the monitor's.
   void reset() override { chunks_.clear(); }
 
   std::span<const mslam::PointCloud> chunks() const { return chunks_; }
-  mslam::ConfidenceSummary confidenceSummary() const {
-    return mslam::summarize(samples_, ids_.names(), gates_);
-  }
 
 private:
   bool collect_map_;
-  mslam::LocalizabilityGates gates_;
   std::vector<mslam::PointCloud> chunks_;
-  mslam::ConfidenceGroupIds ids_;
-  std::vector<mslam::ConfidenceSample> samples_;
 };
 
 /// The map a run starts from. A localization start tracks in the frozen fine
@@ -126,10 +109,7 @@ public:
              const SlamBenchOptions &options)
       : options_(options), start_(loadStartMap(config, *logger)),
         slam_(logger, config, start_.registration_map),
-        output_(options.save_map_path.has_value(),
-                mslam::LocalizabilityGates{
-                    config.localization.init_min_translation_information,
-                    config.localization.init_min_rotation_information}),
+        output_(options.save_map_path.has_value()),
         pipeline_(slam_, config, logger, output_,
                   std::move(start_.localization)) {}
 
@@ -166,8 +146,9 @@ private:
     const bool has_row =
         pipeline_.localizer() != nullptr ? pipeline_.lastScanTracked() : !seed;
     if (options_.trajectory_path && has_row) {
-      mslam::bench::appendTrajectoryRow(trajectory_rows_, scan.header.timestamp,
-                                        slam_);
+      mslam::bench::appendTrajectoryRow(
+          trajectory_rows_, scan.header.timestamp, slam_,
+          pipeline_.trustMonitor().poorlyConstrained());
     }
   }
 
@@ -205,8 +186,7 @@ void printRun(int run, const Repetition &repetition,
   mslam::bench::printSync(pipeline.syncStats());
   mslam::bench::printDeskew(pipeline.preprocessStats(),
                             config.preprocessor.deskew_translation);
-  mslam::bench::printSplitsAndConfidence(
-      pipeline, slam, repetition.output().confidenceSummary());
+  mslam::bench::printSplitsAndTrust(pipeline, slam);
 
   if (pipeline.localizer() != nullptr) {
     mslam::bench::printLocalization(pipeline, config);

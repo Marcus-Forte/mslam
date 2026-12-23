@@ -34,7 +34,7 @@ posegraph/LoopCloser.cc
 posegraph/PoseGraphBackend.cc)
 target_link_libraries(slam
   PUBLIC spdlog::spdlog maps moptim
-  PRIVATE msensor)
+  PRIVATE msensor::msensor)
 target_include_directories(slam PUBLIC ${CMAKE_SOURCE_DIR}/include)
 if(MSLAM_WITH_TBB AND TBB_FOUND)
   target_link_libraries(slam PRIVATE TBB::tbb)
@@ -48,7 +48,7 @@ Conversion.cc
 PointCloudIO.cc)
 target_link_libraries(slam_io
   PUBLIC spdlog::spdlog slam_grpc
-  PRIVATE msensor scan_recorder sensors_proto)
+  PRIVATE msensor::msensor msensor::scan_recorder msensor::sensors_proto)
 target_include_directories(slam_io PUBLIC ${CMAKE_SOURCE_DIR}/include)
 
 # The dense-cloud export: the replay (slam_io) driving the builder (slam).

@@ -91,7 +91,7 @@ Details and shares of the run time: engineering notes, "Known open issues"; more
 - Not verified: the `pi5` preset, the Docker image on a Pi 5, `GetTransformedScan` and `GetMapIncrements`.
 
 ## Repo layout gotchas
-- mslam is compiled with `MSENSOR_NO_LEGACY_NAMES`: use the `msensor::` names.
+- Use msensor's `msensor::` names, in C++ and for CMake targets; it has no others.
 - `third_party/` are submodules and show as modified in git status. `msensor` is maintained in-house; `moptim` and `robin-map` are external.
 - `slam_io` (gRPC/protobuf: `SlamServer.cc`, `Conversion.cc`, `PointCloudIO.cc`) does not link moptim; link it where those are used.
 - `client/` is the live Python viewer (uv). After a `.proto` change regenerate only `slam_pb2*`, with the command in `client/README.md`.

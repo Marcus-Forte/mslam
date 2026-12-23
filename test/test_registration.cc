@@ -600,4 +600,94 @@ TEST(PointToPlaneRegistration, ARobustLossNeedsAPositiveFiniteScale) {
   EXPECT_NO_THROW(registration.setRobustLoss(mslam::RobustLossKind::None, 0.0));
 }
 
+// Point-to-point: each correspondence is three constraints whose normals are
+// the axes, and no normal is estimated, so isolated map points will do.
+TEST(IcpWorkspace, PointToPointConstraintsAreThreeAxisRowsPerCorrespondence) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  mslam::PointCloud targets;
+  targets.emplace_back(0.21F, 0.12F, 0.53F, 1.0F);
+  targets.emplace_back(1.21F, -0.42F, 0.33F, 1.0F);
+  map.addScan(targets);
+
+  mslam::PointCloud scan;
+  scan.emplace_back(0.2F, 0.1F, 0.5F, 1.0F);
+  scan.emplace_back(50.0F, 50.0F, 50.0F, 1.0F); // no correspondence
+  scan.emplace_back(1.25F, -0.4F, 0.3F, 1.0F);
+
+  mslam::IcpWorkspace workspace(
+      mslam::IcpParameters{3, 3, 0.2F, mslam::RegistrationMetric::PointToPoint},
+      silentLogger(), std::make_shared<mslam::CorrespondenceFinder>());
+  workspace.begin(map, scan, Eigen::Affine3d::Identity());
+  ASSERT_EQ(workspace.findPlaneConstraints(map), 6U);
+  EXPECT_EQ(workspace.normalCacheStatistics().entries, 0U);
+  EXPECT_EQ(workspace.timings().normals.count(), 0);
+
+  const auto inputs = workspace.planeInputs();
+  const auto offsets = workspace.planeOffsets();
+  const auto &correspondences = workspace.correspondences();
+  ASSERT_EQ(correspondences.size(), 2U);
+  ASSERT_EQ(offsets.size(), 3 * correspondences.size());
+
+  double squared_distances = 0.0;
+  double squared_residuals = 0.0;
+  for (std::size_t i = 0; i < correspondences.size(); ++i) {
+    const auto &[source, target] = correspondences[i];
+    const Eigen::Vector3d p(source.x, source.y, source.z);
+    const Eigen::Vector3d q(target.x, target.y, target.z);
+    squared_distances += (q - p).squaredNorm();
+    for (int axis = 0; axis < 3; ++axis) {
+      const std::size_t row = 3 * i + static_cast<std::size_t>(axis);
+      EXPECT_EQ(Eigen::Vector3d(inputs[row].head<3>()), p);
+      EXPECT_EQ(Eigen::Vector3d(inputs[row].tail<3>()),
+                Eigen::Vector3d::Unit(axis));
+      EXPECT_EQ(offsets[row], q[axis]);
+      const double residual =
+          offsets[row] - inputs[row].tail<3>().dot(inputs[row].head<3>());
+      squared_residuals += residual * residual;
+    }
+  }
+  EXPECT_NEAR(squared_residuals, squared_distances, 1e-15);
+
+  // matched counts points, rms is that of the 3D distances; the information
+  // counts the constraints.
+  const auto fit = workspace.fitAfter(Eigen::Affine3d::Identity());
+  ASSERT_TRUE(fit.valid);
+  EXPECT_EQ(fit.matched, 2U);
+  EXPECT_EQ(fit.points, 3U);
+  EXPECT_NEAR(fit.matchedFraction(), 2.0 / 3.0, 1e-12);
+  EXPECT_NEAR(fit.rms_m, std::sqrt(squared_distances / 2.0), 1e-12);
+  const auto information =
+      workspace.informationAfter(Eigen::Affine3d::Identity());
+  EXPECT_EQ(information.count, 6U);
+  EXPECT_NEAR(information.chi2, squared_distances, 1e-15);
+}
+
+// The map is the scan itself, so the offset is recovered to the point where
+// every point meets its own copy.
+TEST(PointToPlaneRegistration, ThePointMetricRecoversAKnownOffset) {
+  const mslam::PointCloud room = test::sampleRoom(100.0F, 1);
+  mslam::VoxelHashMap map(0.1F, 100);
+  map.addScan(room);
+  const Eigen::Affine3d truth =
+      mslam::toAffine(0.01, -0.008, 0.006, 0, 0, 0.004);
+  mslam::PointCloud scan = room;
+  mslam::transformCloud(truth.inverse(), scan);
+
+  mslam::PointToPlaneRegistration registration(
+      30, 5, 0.3F, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>(), nullptr, nullptr,
+      mslam::RegistrationMetric::PointToPoint);
+  const auto state = registration.Align(mslam::SlamState{}, map, scan);
+
+  EXPECT_NEAR(state.position.x(), 0.01, 1e-3);
+  EXPECT_NEAR(state.position.y(), -0.008, 1e-3);
+  EXPECT_NEAR(state.position.z(), 0.006, 1e-3);
+  EXPECT_NEAR(state.rotation.z(), 0.004, 5e-4);
+  const auto &fit = registration.lastFit();
+  ASSERT_TRUE(fit.valid);
+  EXPECT_LE(fit.matched, fit.points);
+  EXPECT_GT(fit.matchedFraction(), 0.99);
+  EXPECT_LT(fit.rms_m, 2e-3);
+}
+
 } // namespace

@@ -64,6 +64,7 @@ struct SlamBenchOptions {
   std::optional<std::string> trajectory_path;
   std::optional<std::string> tum_path;
   std::optional<ImuFusion> imu_fusion;
+  std::optional<RegistrationMetric> metric;
   std::optional<bool> deskew_translation;
   std::optional<unsigned> num_threads;
   std::optional<SlamStrategy> strategy;
@@ -77,6 +78,7 @@ inline int usage(const char *program) {
                "usage: %s config.jsonc recording.pbscan [repeats] "
                "[--save-map out.ply] "
                "[--imu-fusion preintegration_factor|dead_reckoning] "
+               "[--metric point_to_plane|point_to_point] "
                "[--deskew-translation on|off] "
                "[--trajectory out.csv] [--tum out.tum] [--threads n] "
                "[--strategy odometry|pose_graph] "
@@ -87,6 +89,7 @@ inline int usage(const char *program) {
                "  --save-map writes the final map (all published increments) "
                "of the last run\n"
                "  --imu-fusion overrides slam.imu_fusion of the config\n"
+               "  --metric overrides slam.registration_metric of the config\n"
                "  --deskew-translation overrides "
                "preprocessor.deskew_translation of the config (on by default "
                "when deskew, imu and points_per_second allow it)\n"
@@ -129,6 +132,11 @@ inline bool applyOverride(std::string_view option, const char *value,
         options.imu_fusion = fusion;
         return true;
       }
+    }
+  } else if (option == "--metric") {
+    options.metric = parseRegistrationMetric(value);
+    if (options.metric) {
+      return true;
     }
   } else if (option == "--deskew-translation") {
     options.deskew_translation = cli::parseOnOff(value);
@@ -235,6 +243,9 @@ inline SlamConfiguration configure(const SlamBenchOptions &options) {
   auto config = replay::loadSlamConfig(options.config_path);
   if (options.imu_fusion) {
     config.parameters.imu_fusion = *options.imu_fusion;
+  }
+  if (options.metric) {
+    config.parameters.registration_metric = *options.metric;
   }
   if (options.num_threads) {
     config.parameters.num_threads = *options.num_threads;

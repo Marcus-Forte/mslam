@@ -14,7 +14,8 @@ namespace mslam {
 
 /// Registration combining point-to-plane scan matching with an IMU
 /// preintegration factor in a joint optimization of the new state (pose,
-/// velocity, biases) and the previous state's velocity and biases.
+/// velocity, biases) and the previous state's velocity and biases. The scan
+/// metric is selectable (point-to-plane by default, or point-to-point).
 ///
 /// Unlike PointToPlaneRegistration it has no plain (state, map, scan)
 /// alignment: it needs the previous state and the preintegrated IMU
@@ -24,12 +25,14 @@ public:
   /// @param executor Runs the normal estimation (nullptr: sequential); give
   /// @p correspondence_finder the same one to parallelize the search too.
   /// @param context The moptim context of the costs (nullptr: a default one).
+  /// @param metric What a correspondence constrains.
   ImuRegistration(int num_registration_iterations, int num_optimizer_iterations,
                   float max_correspondence_distance,
                   std::shared_ptr<spdlog::logger> logger,
                   std::shared_ptr<ICorrespondenceFinder> correspondence_finder,
                   std::shared_ptr<const ParallelExecutor> executor = nullptr,
-                  std::shared_ptr<moptim::ExecutionContext> context = nullptr);
+                  std::shared_ptr<moptim::ExecutionContext> context = nullptr,
+                  RegistrationMetric metric = RegistrationMetric::PointToPlane);
 
   /// Joint Align: optimizes pose, velocity, and biases of the new state, plus
   /// velocity and biases of the previous state (its pose stays fixed).

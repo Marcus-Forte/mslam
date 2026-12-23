@@ -49,9 +49,10 @@ PointToPlaneRegistration::PointToPlaneRegistration(
     float max_correspondence_distance, std::shared_ptr<spdlog::logger> logger,
     std::shared_ptr<ICorrespondenceFinder> correspondence_finder,
     std::shared_ptr<const ParallelExecutor> executor,
-    std::shared_ptr<moptim::ExecutionContext> context)
+    std::shared_ptr<moptim::ExecutionContext> context,
+    RegistrationMetric metric)
     : icp_(IcpParameters{num_registration_iterations, num_optimizer_iterations,
-                         max_correspondence_distance},
+                         max_correspondence_distance, metric},
            std::move(logger), std::move(correspondence_finder),
            std::move(executor), std::move(context)) {}
 

@@ -45,6 +45,8 @@ void writeSlam(std::ostream &os, const SlamConfiguration &config) {
      << "Max Corr. Distance: " << config.parameters.max_correspondence_distance
      << "\n"
      << "IMU Fusion: " << toString(config.parameters.imu_fusion) << "\n"
+     << "Registration Metric: "
+     << toString(config.parameters.registration_metric) << "\n"
      << "Threads: " << config.parameters.num_threads << "\n"
      << "Strategy: " << toString(config.strategy) << "\n"
      << "Mode: " << toString(config.mode) << "\n";

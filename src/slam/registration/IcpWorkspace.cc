@@ -99,12 +99,30 @@ std::size_t IcpWorkspace::findPlaneConstraints(const IMap &map) {
 
   plane_inputs_.clear();
   plane_offsets_.clear();
-  plane_inputs_.reserve(correspondences_.size());
-  plane_offsets_.reserve(correspondences_.size());
-  normal_estimator_.estimateAll(correspondences_, normal_slots_,
-                                executor_.get());
-  const auto assembly_start = Clock::now();
-  timings_.normals += assembly_start - normals_start;
+  const std::size_t capacity = correspondences_.size() * constraintsPerMatch();
+  plane_inputs_.reserve(capacity);
+  plane_offsets_.reserve(capacity);
+  if (parameters_.metric == RegistrationMetric::PointToPoint) {
+    appendPointConstraints();
+    timings_.assembly += Clock::now() - normals_start;
+  } else {
+    normal_estimator_.estimateAll(correspondences_, normal_slots_,
+                                  executor_.get());
+    const auto assembly_start = Clock::now();
+    timings_.normals += assembly_start - normals_start;
+    appendPlaneConstraints();
+    timings_.assembly += Clock::now() - assembly_start;
+  }
+  logger_->debug("Constraints. {} from {} correspondences",
+                 plane_offsets_.size(), correspondences_.size());
+  return plane_offsets_.size();
+}
+
+std::size_t IcpWorkspace::constraintsPerMatch() const {
+  return parameters_.metric == RegistrationMetric::PointToPoint ? 3 : 1;
+}
+
+void IcpWorkspace::appendPlaneConstraints() {
   // Assembled in correspondence order.
   for (std::size_t i = 0; i < correspondences_.size(); ++i) {
     const auto &[scan_point, map_point] = correspondences_[i];
@@ -118,23 +136,35 @@ std::size_t IcpWorkspace::findPlaneConstraints(const IMap &map) {
                              normal->y() * map_point.y +
                              normal->z() * map_point.z);
   }
-  timings_.assembly += Clock::now() - assembly_start;
-  logger_->debug("Normal estimation. {} / {} points", plane_offsets_.size(),
-                 correspondences_.size());
-  return plane_offsets_.size();
+}
+
+void IcpWorkspace::appendPointConstraints() {
+  // |map - point|^2 = sum over the axes e of (e . (map - point))^2.
+  for (const auto &[scan_point, map_point] : correspondences_) {
+    plane_inputs_.emplace_back(scan_point.x, scan_point.y, scan_point.z, 1.0,
+                               0.0, 0.0);
+    plane_inputs_.emplace_back(scan_point.x, scan_point.y, scan_point.z, 0.0,
+                               1.0, 0.0);
+    plane_inputs_.emplace_back(scan_point.x, scan_point.y, scan_point.z, 0.0,
+                               0.0, 1.0);
+    plane_offsets_.push_back(map_point.x);
+    plane_offsets_.push_back(map_point.y);
+    plane_offsets_.push_back(map_point.z);
+  }
 }
 
 RegistrationFit IcpWorkspace::fitAfter(const Eigen::Affine3d &delta) const {
   RegistrationFit fit;
   fit.points = source_.size();
-  fit.matched = plane_offsets_.size();
+  const std::size_t constraints = plane_offsets_.size();
+  fit.matched = constraints / constraintsPerMatch();
   if (fit.matched == 0) {
     return fit;
   }
   const Eigen::Matrix3d rotation = delta.linear();
   const Eigen::Vector3d translation = delta.translation();
   double sum_squares = 0.0;
-  for (std::size_t i = 0; i < fit.matched; ++i) {
+  for (std::size_t i = 0; i < constraints; ++i) {
     const double residual = moveConstraint(rotation, translation,
                                            plane_inputs_[i], plane_offsets_[i])
                                 .residual;

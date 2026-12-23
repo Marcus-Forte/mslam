@@ -70,6 +70,39 @@ says where things are now.
 | the three branches of `Slam::Update()` | `updateWithPreintegration()`, `updateWithDeadReckoning()`, `updateWithLidarOnly()` |
 | `add_executable` + `gtest_discover_tests` per test | `mslam_add_test()` in `test/CMakeLists.txt` |
 
+## Registration metric
+
+### Point-to-point as an option (2026-12-23)
+
+`slam.registration_metric` (`point_to_plane`, default, or `point_to_point`).
+`|t - q|^2 = sum_a (e_a . (t - q))^2`, so a point correspondence is three
+point-to-plane constraints with the coordinate axes as normals
+(`IcpWorkspace::findPlaneConstraints()`): no new cost model, and no normal
+estimation. `RegistrationFit` counts points (rows / 3) and their 3D RMS;
+`PlaneInformation::count` counts rows. A consequence for trust: the translation
+block of H is N I over 3 N rows, so the translation structure is always 1/3 and
+its gate never fires.
+
+Measured with a prototype (dev container aarch64, GCC 16, 1 thread,
+`preintegration_factor`, 3 rounds). Distance of the final position from the
+origin, then the mean / max distance between the two trajectories:
+
+| Recording | plane | point | between the paths |
+|---|---|---|---|
+| `living_room_garden` | 0.045 m | 0.039 m | 0.02 / 0.06 m |
+| `living-room-v2` | 0.018 m | 0.014 m | 0.01 / 0.06 m |
+| `full-house` | 0.013 m | 0.363 m | 0.19 / 0.84 m |
+| `full-house-fast` | 0.042 m | 0.277 m | 0.23 / 0.67 m |
+| `neighboorhood` (its own config, odometry only; true end pose not settled) | 1.354 m | 1.471 m | 0.21 / 0.37 m |
+
+- `full-house`, point, by registration rounds: 3 -> 0.363 m, 10 -> 0.014 m (but
+  up to 0.46 m off the plane path midway), 30 -> 1.109 m. The paths separate at
+  about scan 1048, on the stairs, in a poorly constrained stretch.
+- `full-house`, point, `kImuWeight` 0.004 / 0.006: 0.018 / 0.019 m, still
+  0.33 / 0.24 m off midway.
+- Time, `living_room_garden`, best of 3: total 1980 -> 1391 ms (normals 768 ->
+  0 ms, solve 164 -> 368 ms).
+
 ## Build & test
 
 ### Build, parallelism and the compute path

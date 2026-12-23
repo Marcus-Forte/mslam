@@ -19,6 +19,10 @@ enum class ImuFusion { PreintegrationFactor, DeadReckoning };
 /// PoseGraph: the same odometry plus a keyframe pose-graph back end with loop
 /// closure; see `PoseGraphParameters`.
 enum class SlamStrategy { Odometry, PoseGraph };
+/// The residual of the per-scan registration. PointToPlane: the distance of a
+/// scan point to the plane through its map correspondence (default).
+/// PointToPoint: the 3D distance to the correspondence itself.
+enum class RegistrationMetric { PointToPlane, PointToPoint };
 /// What the run does with the map. Mapping: the map is built from the scans
 /// (with the strategy above). Localization: a given map is frozen and every
 /// scan is only registered against it; the pose is in that map's frame. The
@@ -102,6 +106,17 @@ inline constexpr std::string_view toString(SlamStrategy strategy) {
   throw std::runtime_error("Invalid SLAM strategy");
 }
 
+inline constexpr std::string_view toString(RegistrationMetric metric) {
+  switch (metric) {
+  case RegistrationMetric::PointToPlane:
+    return "point_to_plane";
+  case RegistrationMetric::PointToPoint:
+    return "point_to_point";
+  }
+
+  throw std::runtime_error("Invalid registration metric");
+}
+
 inline constexpr std::string_view toString(SlamMode mode) {
   switch (mode) {
   case SlamMode::Mapping:
@@ -121,6 +136,18 @@ inline std::optional<SlamStrategy> parseSlamStrategy(std::string_view text) {
   }
   if (text == toString(SlamStrategy::PoseGraph)) {
     return SlamStrategy::PoseGraph;
+  }
+  return std::nullopt;
+}
+
+/// The inverse of toString(RegistrationMetric): nullopt for any other text.
+inline std::optional<RegistrationMetric>
+parseRegistrationMetric(std::string_view text) {
+  if (text == toString(RegistrationMetric::PointToPlane)) {
+    return RegistrationMetric::PointToPlane;
+  }
+  if (text == toString(RegistrationMetric::PointToPoint)) {
+    return RegistrationMetric::PointToPoint;
   }
   return std::nullopt;
 }

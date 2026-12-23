@@ -482,6 +482,39 @@ TEST(ScanTrust, DoesNotCountTheImu) {
   EXPECT_TRUE(std::isfinite(registration.lastTrust().rotation_sigma_rad));
 }
 
+// The scan samples the map's surfaces at other places, so the 3D distance to
+// the nearest map point (point-to-point) is several times the distance to its
+// plane: the fit's RMS shows which metric the registration ran with.
+TEST(RegistrationMetric, TheConfigReachesBothSlamRegistrations) {
+  constexpr double kGravity = 9.80665;
+  for (const bool with_imu : {false, true}) {
+    SCOPED_TRACE(with_imu);
+    const auto rmsWith = [&](mslam::RegistrationMetric metric) {
+      auto map = std::make_shared<mslam::VoxelHashMap>(0.1F, 5);
+      map->addScan(sampleSeparatedRoom(4000, 1));
+      mslam::SlamConfiguration config;
+      config.with_imu = with_imu;
+      config.parameters.max_correspondence_distance = 0.3F;
+      config.parameters.registration_metric = metric;
+      mslam::Slam slam(silentLogger(), config, map);
+      msensor::IMUData imu{};
+      imu.az = static_cast<float>(kGravity);
+      for (int i = 0; i < 10; ++i) {
+        imu.header.timestamp = 1'000'000'000ULL + 5'000'000ULL * i;
+        slam.Predict(imu);
+      }
+      msensor::Scan3DI scan;
+      scan.points = sampleSeparatedRoom(800, 2);
+      slam.Update(scan);
+      EXPECT_TRUE(slam.lastFit().valid);
+      EXPECT_LE(slam.lastFit().matched, slam.lastFit().points);
+      return slam.lastFit().rms_m;
+    };
+    EXPECT_GT(rmsWith(mslam::RegistrationMetric::PointToPoint),
+              3.0 * rmsWith(mslam::RegistrationMetric::PointToPlane));
+  }
+}
+
 TEST(ScanTrust, IsBitIdenticalWithFourThreads) {
   if (!mslam::ParallelExecutor::available()) {
     GTEST_SKIP() << "built without TBB";

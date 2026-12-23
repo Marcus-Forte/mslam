@@ -149,6 +149,29 @@ A leftover `slam.backend` key or top-level `sycl` block is rejected with an erro
 naming `slam.num_threads`: a SYCL back end was tried in November 2026 and removed,
 because it was slower and a very large dependency.
 
+### Registration metric
+
+`slam.registration_metric` (optional) selects the residual of the scan
+registration: `"point_to_plane"` (default, the distance of a scan point to the
+plane through its map correspondence) or `"point_to_point"` (the 3D distance to
+the correspondence itself; no surface normals are estimated). An unknown value
+is rejected. It applies to the per-scan registration in mapping and to tracking
+in localization mode, not to the initial alignment, the loop verification or
+`register_scans`, which stay point-to-plane. `bench_slam --metric` overrides it.
+
+Keep the default. The rest of the system was tuned for it:
+
+- `point_to_point` was faster, but ended 0.36 m from the origin on `full-house`,
+  against 0.013 m (figures in `docs/engineering_notes.md`,
+  "Registration metric").
+- The IMU weight and the localization Lost / recover thresholds were tuned for
+  point-to-plane. With `point_to_point` the fit RMS is a 3D point distance, so
+  it is larger.
+- The trust sigmas are those of the point constraints and are not comparable
+  between the metrics. A point fixes all three translation axes, so the
+  translation structure is always 1/3 and `poorly_constrained` cannot report a
+  free direction of translation (a corridor).
+
 ### Strategy
 
 `slam.strategy` (optional) selects the estimator: `"odometry"` (default, the
@@ -1280,6 +1303,9 @@ no row. `dense_cloud` reads this file.
 `--tum <out.tum>` writes the loop-corrected trajectory in the TUM format (last
 run only, opened before the first run, written after `finish()`; see
 "Trajectory export (TUM)") and, with the pose graph, prints a `seams:` line.
+
+`--metric <point_to_plane|point_to_point>` overrides
+`slam.registration_metric` of the config (see "Registration metric").
 
 `--threads <n>` overrides `slam.num_threads` of the config (1 sequential, 0
 every hardware thread). The pose must be the same at every value, so it is

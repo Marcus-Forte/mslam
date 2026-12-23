@@ -20,18 +20,22 @@ enum class RobustLossKind { None, Huber, Cauchy };
 /// Point-to-plane ICP: minimizes the distance of each scan point to the plane
 /// through its map correspondence (normal from a KNN neighbourhood), with an
 /// analytical jacobian. The pose itself is the optimizer variable
-/// (SE3Manifold).
+/// (SE3Manifold). The metric is selectable: with
+/// RegistrationMetric::PointToPoint it minimizes the distance to the
+/// correspondence itself (IcpWorkspace::findPlaneConstraints()).
 class PointToPlaneRegistration {
 public:
   /// @param executor Runs the normal estimation (nullptr: sequential); give
   /// @p correspondence_finder the same one to parallelize the search too.
   /// @param context The moptim context of the costs (nullptr: a default one).
+  /// @param metric What a correspondence constrains.
   PointToPlaneRegistration(
       int num_registration_iterations, int num_optimizer_iterations,
       float max_correspondence_distance, std::shared_ptr<spdlog::logger> logger,
       std::shared_ptr<ICorrespondenceFinder> correspondence_finder,
       std::shared_ptr<const ParallelExecutor> executor = nullptr,
-      std::shared_ptr<moptim::ExecutionContext> context = nullptr);
+      std::shared_ptr<moptim::ExecutionContext> context = nullptr,
+      RegistrationMetric metric = RegistrationMetric::PointToPlane);
 
   /// Refines a pose estimate against the map.
   /// @param state Initial guess.

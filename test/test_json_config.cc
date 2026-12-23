@@ -103,6 +103,34 @@ TEST_F(JsonConfigTest, ImuFusionRejectsAnInvalidValue) {
   EXPECT_THROW(load(R"(, "imu_fusion": 1)"), std::runtime_error);
 }
 
+TEST_F(JsonConfigTest, RegistrationMetricDefaultsToPointToPlaneWhenAbsent) {
+  EXPECT_EQ(load("").parameters.registration_metric,
+            mslam::RegistrationMetric::PointToPlane);
+}
+
+TEST_F(JsonConfigTest, RegistrationMetricParsesBothValues) {
+  EXPECT_EQ(load(R"(, "registration_metric": "point_to_plane")")
+                .parameters.registration_metric,
+            mslam::RegistrationMetric::PointToPlane);
+  EXPECT_EQ(load(R"(, "registration_metric": "point_to_point")")
+                .parameters.registration_metric,
+            mslam::RegistrationMetric::PointToPoint);
+}
+
+TEST_F(JsonConfigTest, RegistrationMetricRejectsAnInvalidValue) {
+  try {
+    load(R"(, "registration_metric": "gicp")");
+    FAIL() << "expected an error";
+  } catch (const std::runtime_error &error) {
+    const std::string message = error.what();
+    EXPECT_NE(message.find("registration_metric"), std::string::npos)
+        << message;
+    EXPECT_NE(message.find("point_to_plane"), std::string::npos) << message;
+    EXPECT_NE(message.find("point_to_point"), std::string::npos) << message;
+  }
+  EXPECT_THROW(load(R"(, "registration_metric": 1)"), std::runtime_error);
+}
+
 TEST_F(JsonConfigTest, StrategyDefaultsToOdometryWhenAbsent) {
   EXPECT_EQ(load("").strategy, mslam::SlamStrategy::Odometry);
 }

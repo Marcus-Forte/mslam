@@ -1,3 +1,6 @@
+import struct
+import zlib
+
 import mujoco
 import numpy as np
 import pytest
@@ -84,3 +87,51 @@ def test_invalid_scenes():
         scene_from_dict({"walls": [{"from": [0, 0], "to": [2, 0], "openings": [{"at": 1.9, "width": 1.0}]}]})
     with pytest.raises(ValueError):
         scene_from_dict({"rooms": [{"polygon": [[0, 0], [1, 0]]}]})
+
+
+def _png(path, rgb=(200, 30, 30), n=4):
+    """A minimal n x n RGB PNG (no imaging library needed)."""
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    rows = b"".join(b"\0" + bytes(rgb) * n for _ in range(n))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def test_colors_and_images_are_for_drawing_only(tmp_path):
+    _png(tmp_path / "a.png")
+    plain = {"walls": [{"from": [0, 0], "to": [4, 0]}], "boxes": [{"name": "b", "center": [2, 2], "size": [1, 1, 1]}]}
+    painted = {"walls": [{"from": [0, 0], "to": [4, 0], "color": [0.1, 0.2, 0.3]}],
+               "boxes": [{"name": "b", "center": [2, 2], "size": [1, 1, 1], "faces": {"-y": "a.png", "+z": "a.png"}}],
+               "colors": {"floor": [0.5, 0.5, 0.5], "obstacle": [0.9, 0.8, 0.1]}, "floor_image": "a.png"}
+    a, b = scene_from_dict(plain), scene_from_dict(painted, tmp_path)
+    assert "texture" not in a.to_mjcf() and "headlight" not in a.to_mjcf()     # scenes without colours are untouched
+    o = np.tile([2.0, 0.8, 0.5], (500, 1))
+    d = np.random.default_rng(0).normal(size=(500, 3))
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    for x, y in zip(BoxCaster(a).cast(o, d), BoxCaster(b).cast(o, d)):
+        assert np.array_equal(x, y)
+    assert [s.reflectivity for s in a.boxes] == [s.reflectivity for s in b.boxes]
+    model = mujoco.MjModel.from_xml_string(b.to_mjcf())
+    assert model.ntex == 2                                        # the box and the floor
+    wall = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "wall_0")
+    assert model.geom_rgba[wall] == pytest.approx([0.1, 0.2, 0.3, 1.0])
+    # the faces without an image have the box's colour, here the one of its kind
+    first = model.tex_adr[0]
+    n = model.tex_height[0] * model.tex_width[0] * 3
+    pixels = {tuple(int(v) for v in p) for p in model.tex_data[first:first + n].reshape(-1, 3)}
+    assert (200, 30, 30) in pixels and len(pixels) == 2
+    assert max(abs(v - w) for v, w in zip((pixels - {(200, 30, 30)}).pop(), (229.5, 204, 25.5))) <= 1
+
+
+def test_invalid_colors_and_images(tmp_path):
+    def scene(**box):
+        return scene_from_dict({"boxes": [{"center": [0, 0], "size": [1, 1, 1], **box}]}, tmp_path)
+    with pytest.raises(ValueError, match="color"):
+        scene(color=[1.0, 0.0])
+    with pytest.raises(ValueError, match="color"):
+        scene(color=[200, 30, 30])                                # 0..1, not 0..255
+    with pytest.raises(ValueError, match="faces"):
+        scene(faces={"front": "a.png"})
+    with pytest.raises(ValueError, match="not found"):
+        scene(faces={"-y": "missing.png"})

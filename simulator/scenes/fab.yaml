@@ -1,0 +1,128 @@
+# Part of the crate storage area of PACE (Planta Automotiva do Ceara, Horizonte, CE), measured from the
+# iPhone LiDAR scan `fab.ply` (Scaniverse, 777 k points, git-ignored). x and y are the scan's own,
+# so the two overlay; z = 0 is the floor. The scan's floor bows by 0.3 m (stitching drift), so heights were
+# measured from the local floor and the floor here is flat. Positions and angles are as scanned, not squared up.
+# Of the scan's 306 k object points (people left out), 65 % are within 5 cm of a surface here, 80 % within 10 cm.
+#
+# Not in the scan, so not here: outer walls and roof (published photos show a high arched roof). Rays above the
+# stacks or out of the area return nothing. `ceiling: true` puts a flat roof at `wall_height`, if one is wanted.
+# Only the faces towards the aisle were scanned. A comment starting with * marks a size that was assumed;
+# assumed depths are 1.25 m (the timber stacks, whose side was scanned, are 1.24 m deep).
+# Left out as scan artefacts: a second copy of the faces of crates_light and timber_e1 0.25 to 0.3 m in front
+# of them, a loose patch 3.4 m above the aisle at (-2.7, 1.6), and sparse points at (4.3, 1.6).
+#
+# Colours are the scan's own. The images in `fab/` are the scan projected on the faces it saw well; every other
+# surface has the plain colour measured there (or that of a like part: guards, wheels, columns c2 to c4,
+# plywood_2). They are for the viewer only and say nothing about the reflectivity the LiDAR sees.
+#
+# Start: west end of the main aisle, facing east. The drive is `trajectories/fab_loop.yaml`.
+name: fab
+wall_height: 4.0      # there are no walls: this only limits how high the sensor may go
+floor: true
+ceiling: false
+margin: 5.0           # floor beyond the outermost box
+colors: {floor: [0.70, 0.67, 0.62]}
+floor_image: fab/floor.png   # drawn for the slab as it is now: moving the outermost boxes or `margin` shifts it
+start: {position: [-9.0, -1.0, 1.2], yaw_deg: 0}
+boxes:
+  # North side of the aisle, west to east.
+  - {name: timber_w1, center: [-7.02, 4.74], size: [1.63, 1.24, 2.30], yaw_deg: 85.4, color: [0.49, 0.38, 0.23], faces: {+y: fab/timber_w1_front.png, -x: fab/timber_w1_side.png}}  # 4 tiers; west and south faces seen
+  - {name: timber_w2, center: [-6.89, 6.36], size: [1.63, 1.24, 2.30], yaw_deg: 85.4, color: [0.46, 0.38, 0.31], faces: {+y: fab/timber_w2_front.png}}  # 4 tiers, behind timber_w1; north end cut by the scan
+  - {name: crates_light, center: [-6.86, 3.18], size: [1.15, 0.85, 1.20], yaw_deg: -6.0, color: [0.56, 0.46, 0.35], faces: {-y: fab/crates_light_front.png, -x: fab/crates_light_side.png}}  # 3 tiers
+  - {name: plywood_2, center: [-3.55, 3.75], size: [2.24, 1.25, 3.33], yaw_deg: -2.8, color: [0.48, 0.37, 0.26]}  # * only its east 0.55 m was seen; width as plywood_1, depth assumed
+  - {name: plywood_1, center: [-1.27, 3.64], size: [2.25, 1.25, 3.33], yaw_deg: -2.3, color: [0.48, 0.37, 0.26], faces: {-y: fab/plywood_1_front.png}}  # * 3 tiers of 1.11 m; depth assumed
+  - {name: steel_n, center: [1.05, 3.48], size: [2.26, 1.25, 3.45], yaw_deg: -5.1, color: [0.32, 0.29, 0.13], faces: {-y: fab/steel_n_front.png}}  # * 7 tiers of 0.49 m; depth assumed
+  - {name: wrapped, center: [3.24, 2.47], size: [1.52, 0.85, 1.83], yaw_deg: -18.0, color: [0.37, 0.37, 0.37], faces: {-y: fab/wrapped_front.png}}  # 2 tiers of film-wrapped goods, soft faces (+-5 cm)
+  - {name: timber_e1, center: [6.05, 1.86], size: [2.20, 1.25, 1.80], yaw_deg: -5.5, color: [0.45, 0.38, 0.21], faces: {-y: fab/timber_e1_front.png}}  # * 3 tiers of 0.6 m; depth assumed
+  - {name: timber_e2, center: [8.13, 0.75], size: [1.68, 1.24, 2.29], yaw_deg: -11.0, color: [0.56, 0.46, 0.31], faces: {-y: fab/timber_e2_front.png, -x: fab/timber_e2_side.png}}  # 4 tiers of 0.57 m; stands 1 m further into the aisle
+
+  # North-west branch, west side.
+  - {name: crates_brown, center: [-10.66, 6.27], size: [1.10, 0.95, 1.15], yaw_deg: -1.0, color: [0.48, 0.37, 0.29], faces: {-y: fab/crates_brown_front.png, +x: fab/crates_brown_side.png}}  # 3 tiers
+  - {name: crates_brown_2, center: [-10.47, 7.72], size: [1.12, 0.95, 0.72], yaw_deg: 5.1, color: [0.60, 0.53, 0.42]}  # * only its east corner was seen
+
+  # South side: steel crates along the striped walkway.
+  - {name: steel_s1, center: [-9.04, -4.46], size: [2.38, 1.25, 2.47], yaw_deg: -6.5, color: [0.40, 0.38, 0.32], faces: {+y: fab/steel_s1_front.png}}  # * 5 tiers; bags recessed up to 0.25 m behind the frame; depth assumed
+  - {name: steel_s2, center: [-6.38, -4.75], size: [2.48, 1.25, 2.47], yaw_deg: -6.0, color: [0.54, 0.51, 0.32], faces: {+y: fab/steel_s2_front.png}}  # * 5 tiers; depth assumed
+
+  # Building columns (6.2 to 6.6 m apart) with yellow guards 0.9 m high. Modelled up to the scan's top.
+  - {name: column_c1, center: [-10.86, -3.87], size: [0.24, 0.24, 3.70], yaw_deg: -5.0, color: [0.26, 0.24, 0.24]}
+  - {name: guard_c1_w, center: [-11.16, -3.50], size: [0.07, 0.07, 0.90], yaw_deg: -9.0, color: &guard [0.78, 0.68, 0.24]}
+  - {name: guard_c1_e, center: [-10.55, -3.60], size: [0.07, 0.07, 0.90], yaw_deg: -9.0, color: *guard}
+  - {name: guard_c1_top, center: [-10.86, -3.55], size: [0.54, 0.07, 0.07], yaw_deg: -9.0, z: 0.83, color: *guard}
+  - {name: guard_c1_mid, center: [-10.86, -3.55], size: [0.54, 0.07, 0.07], yaw_deg: -9.0, z: 0.34, color: *guard}
+  - {name: guard_c1_arm_e, center: [-10.60, -3.88], size: [0.07, 0.51, 0.07], yaw_deg: -9.0, z: 0.83, color: *guard}
+  - {name: guard_c1_back_e, center: [-10.64, -4.14], size: [0.07, 0.07, 0.90], yaw_deg: -9.0, color: *guard}
+  - {name: column_c2, center: [-4.62, -4.44], size: [0.20, 0.20, 3.70], yaw_deg: -5.0, color: &column [0.20, 0.34, 0.21]}
+  - {name: guard_c2_w, center: [-4.87, -4.22], size: [0.07, 0.07, 0.90], yaw_deg: -3.0, color: *guard}
+  - {name: guard_c2_e, center: [-4.27, -4.26], size: [0.07, 0.07, 0.90], yaw_deg: -3.0, color: *guard}
+  - {name: guard_c2_top, center: [-4.57, -4.24], size: [0.54, 0.07, 0.07], yaw_deg: -3.0, z: 0.83, color: *guard}
+  - {name: guard_c2_mid, center: [-4.57, -4.24], size: [0.54, 0.07, 0.07], yaw_deg: -3.0, z: 0.34, color: *guard}
+  - {name: column_c3, center: [1.92, -5.10], size: [0.20, 0.20, 3.70], yaw_deg: -5.0, color: *column}  # * inferred from its guard and the column spacing; the shaft was not scanned
+  - {name: guard_c3_w, center: [1.64, -4.81], size: [0.07, 0.07, 0.90], yaw_deg: -9.5, color: *guard}
+  - {name: guard_c3_e, center: [2.25, -4.91], size: [0.07, 0.07, 0.90], yaw_deg: -9.5, color: *guard}
+  - {name: guard_c3_top, center: [1.95, -4.86], size: [0.54, 0.07, 0.07], yaw_deg: -9.5, z: 0.83, color: *guard}
+  - {name: guard_c3_mid, center: [1.95, -4.86], size: [0.54, 0.07, 0.07], yaw_deg: -9.5, z: 0.34, color: *guard}
+  - {name: column_c4, center: [8.12, -5.53], size: [0.20, 0.20, 3.70], yaw_deg: -5.0, color: *column}
+  - {name: guard_c4_w, center: [7.82, -5.29], size: [0.07, 0.07, 0.90], yaw_deg: -3.0, color: *guard}
+  - {name: guard_c4_e, center: [8.42, -5.33], size: [0.07, 0.07, 0.90], yaw_deg: -3.0, color: *guard}
+  - {name: guard_c4_top, center: [8.12, -5.31], size: [0.54, 0.07, 0.07], yaw_deg: -3.0, z: 0.83, color: *guard}
+  - {name: guard_c4_mid, center: [8.12, -5.31], size: [0.54, 0.07, 0.07], yaw_deg: -3.0, z: 0.34, color: *guard}
+  - {name: guard_c4_arm_w, center: [7.80, -5.58], size: [0.07, 0.51, 0.07], yaw_deg: -3.0, z: 0.83, color: *guard}
+  - {name: guard_c4_back_w, center: [7.79, -5.84], size: [0.07, 0.07, 0.90], yaw_deg: -3.0, color: *guard}
+  - {name: guard_c4_arm_e, center: [8.41, -5.62], size: [0.07, 0.51, 0.07], yaw_deg: -3.0, z: 0.83, color: *guard}
+  - {name: guard_c4_back_e, center: [8.40, -5.88], size: [0.07, 0.07, 0.90], yaw_deg: -3.0, color: *guard}
+  - {name: column_c2_plate, center: [-4.72, -4.62], size: [0.55, 0.06, 0.75], yaw_deg: 32.3, z: 2.80, color: [0.24, 0.24, 0.24]}  # plate or sign fixed to the column
+
+  # Row of dollies in the middle, west to east. The space under the decks is open.
+  - {name: dolly_1, center: [-3.88, -2.54], size: [1.50, 1.12, 0.13], yaw_deg: -2.5, z: 0.48, color: [0.85, 0.76, 0.60], faces: {+z: fab/dolly_1_top.png}}  # plywood on top
+  - {name: dolly_1_wheel_sw, center: [-4.53, -2.96], size: [0.15, 0.12, 0.48], yaw_deg: -2.5, color: &wheel [0.13, 0.12, 0.10]}
+  - {name: dolly_1_wheel_nw, center: [-4.49, -2.08], size: [0.15, 0.12, 0.48], yaw_deg: -2.5, color: *wheel}
+  - {name: dolly_1_wheel_se, center: [-3.27, -3.01], size: [0.15, 0.12, 0.48], yaw_deg: -2.5, color: *wheel}
+  - {name: dolly_1_wheel_ne, center: [-3.23, -2.13], size: [0.15, 0.12, 0.48], yaw_deg: -2.5, color: *wheel}
+  - {name: dolly_1_bumper, center: [-4.69, -2.51], size: [0.12, 1.12, 0.28], yaw_deg: -2.5, z: 0.22, color: [0.57, 0.46, 0.23]}
+  - {name: dolly_1_clamp, center: [-3.05, -2.60], size: [0.20, 0.20, 0.25], z: 0.61, color: [0.68, 0.38, 0.24]}
+  - {name: handle_w, center: [-2.94, -2.20], size: [0.05, 0.08, 0.65], z: 0.40, color: *guard}
+  - {name: handle_e, center: [-2.64, -2.20], size: [0.05, 0.08, 0.65], z: 0.40, color: *guard}
+  - {name: handle_top, center: [-2.79, -2.20], size: [0.25, 0.08, 0.05], z: 1.00, color: *guard}
+  - {name: dolly_2, center: [-1.78, -2.68], size: [1.55, 1.12, 0.13], yaw_deg: -7.0, z: 0.48, color: [0.89, 0.78, 0.65], faces: {+z: fab/dolly_2_top.png}}  # * only its north half was seen; width as dolly_1
+  - {name: dolly_2_wheel_sw, center: [-2.49, -3.04], size: [0.15, 0.12, 0.48], yaw_deg: -7.0, color: *wheel}
+  - {name: dolly_2_wheel_nw, center: [-2.38, -2.16], size: [0.15, 0.12, 0.48], yaw_deg: -7.0, color: *wheel}
+  - {name: dolly_2_wheel_se, center: [-1.19, -3.20], size: [0.15, 0.12, 0.48], yaw_deg: -7.0, color: *wheel}
+  - {name: dolly_2_wheel_ne, center: [-1.08, -2.32], size: [0.15, 0.12, 0.48], yaw_deg: -7.0, color: *wheel}
+  - {name: dolly_3, center: [0.57, -2.71], size: [1.56, 1.14, 0.13], yaw_deg: -5.5, z: 0.48, color: [0.60, 0.48, 0.23], faces: {+z: fab/dolly_3_top.png}}  # open crate: 0.21 m rim
+  - {name: dolly_3_wheel_sw, center: [-0.13, -3.09], size: [0.15, 0.12, 0.48], yaw_deg: -5.5, color: *wheel}
+  - {name: dolly_3_wheel_nw, center: [-0.04, -2.20], size: [0.15, 0.12, 0.48], yaw_deg: -5.5, color: *wheel}
+  - {name: dolly_3_wheel_se, center: [1.18, -3.22], size: [0.15, 0.12, 0.48], yaw_deg: -5.5, color: *wheel}
+  - {name: dolly_3_wheel_ne, center: [1.27, -2.33], size: [0.15, 0.12, 0.48], yaw_deg: -5.5, color: *wheel}
+  - {name: dolly_3_rim_n, center: [0.62, -2.16], size: [1.56, 0.04, 0.21], yaw_deg: -5.5, z: 0.61, color: [0.60, 0.48, 0.23]}
+  - {name: dolly_3_rim_s, center: [0.52, -3.26], size: [1.56, 0.04, 0.21], yaw_deg: -5.5, z: 0.61, color: [0.46, 0.35, 0.24]}
+  - {name: dolly_3_rim_w, center: [-0.19, -2.64], size: [0.04, 1.06, 0.24], yaw_deg: -5.5, z: 0.61, color: [0.46, 0.38, 0.32]}
+  - {name: dolly_3_rim_e, center: [1.33, -2.78], size: [0.04, 1.06, 0.21], yaw_deg: -5.5, z: 0.61, color: [0.65, 0.54, 0.27]}
+  - {name: dolly_4, center: [3.07, -2.87], size: [2.18, 1.55, 0.10], yaw_deg: -6.5, z: 0.71, color: [0.32, 0.29, 0.23], faces: {+z: fab/dolly_4_top.png}}
+  - {name: dolly_4_wheel_sw, center: [1.91, -3.40], size: [0.15, 0.12, 0.45], yaw_deg: -6.5, color: *wheel}
+  - {name: dolly_4_wheel_nw, center: [2.06, -2.10], size: [0.15, 0.12, 0.45], yaw_deg: -6.5, color: *wheel}
+  - {name: dolly_4_wheel_se, center: [4.08, -3.64], size: [0.15, 0.12, 0.45], yaw_deg: -6.5, color: *wheel}
+  - {name: dolly_4_wheel_ne, center: [4.23, -2.34], size: [0.15, 0.12, 0.45], yaw_deg: -6.5, color: *wheel}
+  - {name: dolly_4_end_w, center: [1.93, -2.74], size: [0.12, 1.55, 0.40], yaw_deg: -6.5, z: 0.45, color: [0.45, 0.34, 0.16]}
+  - {name: dolly_4_end_e, center: [4.21, -3.00], size: [0.12, 1.55, 0.43], yaw_deg: -6.5, z: 0.45, color: [0.60, 0.42, 0.18]}
+  - {name: dolly_4_crate, center: [3.02, -2.84], size: [1.48, 1.13, 0.12], yaw_deg: -6.5, z: 0.81, color: [0.85, 0.81, 0.56], faces: {+z: fab/dolly_4_crate_top.png}}
+
+  # Loose items in the south-east.
+  - {name: black_crate, center: [7.29, -6.77], size: [0.95, 0.65, 0.44], yaw_deg: -8.5, z: 0.40, color: [0.24, 0.20, 0.12], faces: {+y: fab/black_crate_front.png}}  # * on a dolly; depth assumed
+  - {name: black_crate_wheel_w, center: [7.00, -6.70], size: [0.15, 0.30, 0.40], yaw_deg: -8.5, color: *wheel}
+  - {name: black_crate_wheel_e, center: [7.59, -6.79], size: [0.15, 0.30, 0.40], yaw_deg: -8.5, color: *wheel}
+  - {name: dark_item, center: [2.78, -5.14], size: [0.29, 0.57, 0.95], color: [0.21, 0.21, 0.21]}  # not identified
+  - {name: dark_item_2, center: [2.38, -5.15], size: [0.23, 0.34, 0.65], color: [0.07, 0.05, 0.04]}  # not identified
+  - {name: panel, center: [-5.28, 3.62], size: [0.62, 0.04, 0.88], yaw_deg: 114.0, z: 1.37, color: [0.87, 0.71, 0.49]}  # flat timber-coloured patch seen from afar, not identified
+
+  # People standing there during the scan. Left out because they move; uncomment to add them.
+  # - {name: person_1, center: [-5.42, -2.92], size: [0.45, 0.35, 1.70], color: [0.75, 0.85, 0.20]}
+  # - {name: person_2, center: [-4.60, -3.40], size: [0.45, 0.35, 1.70], color: [0.75, 0.85, 0.20]}
+  # - {name: person_3, center: [3.07, -5.35], size: [0.45, 0.35, 1.70], color: [0.75, 0.85, 0.20]}
+  # - {name: person_4, center: [3.70, -6.00], size: [0.45, 0.35, 1.70], color: [0.75, 0.85, 0.20]}
+  # - {name: person_5, center: [6.95, -4.50], size: [0.45, 0.35, 1.70], color: [0.75, 0.85, 0.20]}
+  # - {name: person_6, center: [9.98, -4.82], size: [0.45, 0.35, 1.70], color: [0.75, 0.85, 0.20]}
+  # - {name: person_7, center: [10.46, -4.32], size: [0.45, 0.35, 1.70], color: [0.75, 0.85, 0.20]}
+  # - {name: person_8, center: [10.86, -5.54], size: [0.45, 0.35, 1.70], color: [0.75, 0.85, 0.20]}
+  # - {name: person_9, center: [11.32, -4.72], size: [0.45, 0.35, 1.70], color: [0.75, 0.85, 0.20]}
+  # - {name: person_10, center: [11.56, -6.48], size: [0.45, 0.35, 1.70], color: [0.75, 0.85, 0.20]}

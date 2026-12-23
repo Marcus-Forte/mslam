@@ -17,6 +17,18 @@ def _floats(s: str) -> tuple[float, float, float]:
     return v  # type: ignore[return-value]
 
 
+def _size(s: str) -> tuple[int, int]:
+    try:
+        w, h = (int(x) for x in s.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected WIDTHxHEIGHT, e.g. 640x480") from None
+    return w, h
+
+
+CAMERA_OPTIONS = ("camera_size", "camera_fovy", "camera_rate", "camera_position", "camera_yaw", "camera_pitch",
+                  "camera_roll")
+
+
 def _add_serve(sub) -> None:
     p = sub.add_parser("serve", help="run the sensor server (viewer or headless)",
                        description="Serve the Mid360 + IMU streams on the msensor gRPC port. With a viewer, "
@@ -30,7 +42,7 @@ def _add_serve(sub) -> None:
     p.add_argument("--unpaced", action="store_true", help="same as --speed 0 (deterministic, lossless)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--gt-log", help="write the ground-truth pose at each scan's last point (CSV)")
-    p.add_argument("--record", help="also write a msensor .pbscan recording")
+    p.add_argument("--record", help="also write a msensor .pbscan recording (with --camera: the frames too)")
     p.add_argument("--caster", choices=["box", "mujoco"], default="box")
     p.add_argument("--pattern", default="measured", metavar="{measured,rosette,FILE}",
                    help="LiDAR scan pattern. measured (default): the real Mid360 pattern, measured from "
@@ -46,9 +58,22 @@ def _add_serve(sub) -> None:
     p.add_argument("--imu-gyro-bias-walk", type=float, default=0.0, help="rad/s/sqrt(s)")
     p.add_argument("--imu-accel-bias", type=_floats, default=(0.0, 0.0, 0.0), help="constant bias x,y,z in m/s^2")
     p.add_argument("--imu-gyro-bias", type=_floats, default=(0.0, 0.0, 0.0), help="constant bias x,y,z in rad/s")
+    p.add_argument("--camera", action="store_true",
+                   help="also serve a simulated camera (CameraService, MJPEG), rendered by MuJoCo from the sensor's pose; "
+                        "off by default. Needs an OpenGL context (see the readme)")
+    p.add_argument("--camera-size", type=_size, default=(640, 480), metavar="WxH", help="camera image size in pixels")
+    p.add_argument("--camera-fovy", type=float, default=60.0, help="camera vertical field of view, degrees")
+    p.add_argument("--camera-rate", type=float, default=10.0, help="camera frames per second (simulated time)")
+    p.add_argument("--camera-position", type=_floats, default=(0.0, 0.0, 0.0), metavar="x,y,z",
+                   help="camera position in the sensor frame (x forward, y left, z up), m")
+    p.add_argument("--camera-yaw", type=float, default=0.0, help="camera yaw in the sensor frame, degrees (left positive)")
+    p.add_argument("--camera-pitch", type=float, default=0.0, help="camera pitch up in the sensor frame, degrees")
+    p.add_argument("--camera-roll", type=float, default=0.0,
+                   help="camera roll about its viewing axis (sensor x when level), degrees, right-hand rotation")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--wait-for-clients", dest="wait_for_clients", action="store_true", default=None,
-                   help="hold the clock until both streams have a client (default with --headless)")
+                   help="hold the clock until the LiDAR and the IMU stream have a client (default with --headless); "
+                        "the camera is never waited for")
     g.add_argument("--no-wait-for-clients", dest="wait_for_clients", action="store_false")
     p.add_argument("--exit-when-done", action="store_true", help="end the streams and exit when the trajectory ends")
     p.add_argument("--backpressure", choices=["auto", "drop", "block"], default="auto",
@@ -72,9 +97,27 @@ def format_arguments(a, parser) -> str:
     return "\n".join(f"  {k:<{width}}  {v}{d}" for k, v, d in rows)
 
 
+def _camera_config(a):
+    """The CameraConfig of the camera options, None without --camera; a nonsense value ends the command."""
+    from .camera import CameraConfig
+    given = [k.replace("_", "-") for k in CAMERA_OPTIONS if getattr(a, k) != a._parser.get_default(k)]
+    if not a.camera:
+        if given:
+            a._parser.error(f"--{', --'.join(given)} given without --camera")
+        return None
+    try:
+        return CameraConfig(width=a.camera_size[0], height=a.camera_size[1], fovy_deg=a.camera_fovy,
+                            rate_hz=a.camera_rate, position=a.camera_position, yaw_deg=a.camera_yaw,
+                            pitch_deg=a.camera_pitch, roll_deg=a.camera_roll)
+    except ValueError as e:
+        a._parser.error(str(e))
+
+
 def _cmd_serve(a) -> int:
     from .app import SimOptions, Simulation
+    from .errors import StartupError
     from .launcher import ensure_mjpython
+    camera = _camera_config(a)
     ensure_mjpython(a.headless)
     print("msim serve " + " ".join(sys.argv[2:] if len(sys.argv) > 1 and sys.argv[1] == "serve" else []))
     print(format_arguments(a, a._parser), flush=True)
@@ -85,12 +128,16 @@ def _cmd_serve(a) -> int:
         imu_gyro_noise=a.imu_gyro_noise, imu_accel_bias_walk=a.imu_accel_bias_walk,
         imu_gyro_bias_walk=a.imu_gyro_bias_walk, imu_accel_bias=a.imu_accel_bias, imu_gyro_bias=a.imu_gyro_bias,
         wait_for_clients=a.wait_for_clients, exit_when_done=a.exit_when_done, backpressure=a.backpressure,
-        start_ns=a.start_ns, show_points=not a.no_points, show_ui=a.show_ui)
-    sim = Simulation(opts)
-    if a.headless:
-        sim.run_headless()
-    else:
-        sim.run_viewer()
+        start_ns=a.start_ns, show_points=not a.no_points, show_ui=a.show_ui, camera=camera)
+    try:
+        sim = Simulation(opts)
+        if a.headless:
+            sim.run_headless()
+        else:
+            sim.run_viewer()
+    except StartupError as e:   # no OpenGL context for the camera, or the port cannot be listened on
+        print(f"msim: {e}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -117,11 +164,11 @@ def _cmd_gen_traj(a) -> int:
 
 def _cmd_check(a) -> int:
     from .check import run_check
-    rep = run_check(a.target, a.seconds, a.scans, a.imu_queue, a.scan_queue)
+    rep = run_check(a.target, a.seconds, a.scans, a.imu_queue, a.scan_queue, a.camera_queue)
     print(rep.format())
     ok = (rep.imu.count > 1 and rep.scan.count > 1 and not rep.imu.error and not rep.scan.error
           and rep.imu.non_monotonic == 0 and rep.scan.non_monotonic == 0
-          and rep.imu.gaps == 0 and rep.scan.gaps == 0)
+          and rep.imu.gaps == 0 and rep.scan.gaps == 0 and rep.camera_ok())
     print("OK" if ok else "PROBLEMS FOUND")
     return 0 if ok else 1
 
@@ -182,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--scans", type=int, help="stop after this many scans")
     p.add_argument("--imu-queue", type=int, default=1000)
     p.add_argument("--scan-queue", type=int, default=5)
+    p.add_argument("--camera-queue", type=int, default=5, help="max_queued_samples for the camera stream (cap 8)")
     p = sub.add_parser("compare", help="compare a bench_slam --trajectory CSV or a TUM file with the ground-truth log")
     p.add_argument("gt")
     p.add_argument("estimate", help="bench_slam --trajectory CSV or TUM file (bench_slam --tum, mslam -t), by content")

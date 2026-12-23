@@ -31,6 +31,18 @@ Surface reflectivity (diffuse reflectance at the Mid360's 905 nm, 0..1; see `ref
     reflectivity: {wall: 0.4, floor: 0.2, ceiling: 0.45, obstacle: 0.3}   # per-kind defaults (these values)
     walls:   [{from: .., to: .., reflectivity: 0.1}]                      # per wall / room / box override
     boxes:   [{name: sign, ..., retroreflective: true}]                    # retro-reflector: intensity 151..255
+
+Appearance in the viewer (optional; the LiDAR never uses it, `reflectivity` is what sets the intensity):
+
+    colors: {floor: [0.6, 0.6, 0.55], obstacle: [0.5, 0.4, 0.3]}           # RGB 0..1, per-kind defaults
+    boxes:   [{name: crate, ..., color: [0.7, 0.5, 0.3],                   # per wall / room / box
+               faces: {-y: img/front.png, +z: img/top.png}}]               # images on faces, boxes only
+    floor_image: img/floor.png                                             # the whole floor slab, margin included
+
+`faces` are in the box's own axes; paths are relative to the scene file. Images are square PNGs, all of one
+size per box, stretched over the face; the other faces keep `color`. They are stored the way MuJoCo's cube maps
+want them, not upright: seen from outside with z up, `-y` is upright, `+y` is turned by 180 degrees, `+x` by 90
+counter-clockwise and `-x` by 90 clockwise; `+z` (and the floor) has x to the right and y up.
 """
 
 from __future__ import annotations
@@ -58,6 +70,8 @@ class Box:
     kind: str = "wall"  # wall | obstacle | floor | ceiling
     reflectivity: float = 0.4  # diffuse reflectance at 905 nm, 0..1
     retro: bool = False        # retro-reflector (Livox reports 151..255)
+    color: tuple[float, float, float] | None = None       # viewer only, RGB 0..1; None = the kind's default
+    faces: dict[str, str] = field(default_factory=dict)   # viewer only, face ("+x".."-z") -> PNG path
 
 
 KINDS = ("wall", "obstacle", "floor", "ceiling")
@@ -65,6 +79,8 @@ KINDS = ("wall", "obstacle", "floor", "ceiling")
 # `living_room_garden` recording (48); real indoor surfaces read darker than their nominal reflectance would
 # suggest (a white wall at 80 % would read 120 head-on, the recording's 99th percentile is 99).
 DEFAULT_REFLECTIVITY = {"wall": 0.4, "floor": 0.2, "ceiling": 0.45, "obstacle": 0.3}
+# Box face -> the file attribute of a MuJoCo cube texture that covers it (texuniform="false").
+FACE_FILES = {"+x": "fileright", "-x": "fileleft", "+y": "fileup", "-y": "filedown", "+z": "filefront", "-z": "fileback"}
 
 
 @dataclass
@@ -113,18 +129,33 @@ class Scene:
         """MJCF with one box geom per Box plus a mocap body `sensor` (no physics is run)."""
         colors = {"wall": "0.75 0.72 0.65 1", "obstacle": "0.55 0.40 0.30 1",
                   "floor": "0.35 0.38 0.40 1", "ceiling": "0.8 0.85 0.9 0.12"}
+        light = '    <light pos="0 0 6" dir="0 0 -1" diffuse="0.8 0.8 0.8"/>'
+        headlight = ""
+        if any(b.color or b.faces for b in self.boxes):   # even light, so that the colours read as given
+            headlight = '<headlight ambient="0.55 0.55 0.55" diffuse="0.3 0.3 0.3" specular="0 0 0"/>'
+            light = '    <light directional="true" pos="0 0 6" dir="0.3 0.5 -1" diffuse="0.3 0.3 0.3" specular="0 0 0"/>'
+        assets, geoms = [], []
+        for i, b in enumerate(self.boxes):
+            look = 'rgba="%s"' % (colors[b.kind] if b.color is None else "%.3f %.3f %.3f %s" % (*b.color, colors[b.kind].split()[3]))
+            if b.faces:
+                rgb = "%.3f %.3f %.3f" % b.color if b.color else colors[b.kind].rsplit(" ", 1)[0]
+                files = " ".join(f"{FACE_FILES[f]}={quoteattr(p)}" for f, p in b.faces.items())
+                assets += ['    <texture name="tex_%d" type="cube" rgb1="%s" %s/>' % (i, rgb, files),
+                           '    <material name="mat_%d" texture="tex_%d" texuniform="false" specular="0"/>' % (i, i)]
+                look = 'material="mat_%d"' % i
+            geoms.append(
+                '    <geom name=%s type="box" pos="%.6f %.6f %.6f" size="%.6f %.6f %.6f" '
+                'euler="0 0 %.9f" %s contype="0" conaffinity="0"/>'
+                % (quoteattr(f"{b.kind}_{i}"), *b.center, *b.half, b.yaw, look))
         lines = [
             '<mujoco model=%s>' % quoteattr(self.name),
             '  <compiler angle="radian"/>',
-            '  <visual><global offwidth="1280" offheight="720"/></visual>',
+            '  <visual><global offwidth="1280" offheight="720"/>%s</visual>' % headlight,
+            *(["  <asset>", *assets, "  </asset>"] if assets else []),
             '  <worldbody>',
-            '    <light pos="0 0 6" dir="0 0 -1" diffuse="0.8 0.8 0.8"/>',
+            light,
+            *geoms,
         ]
-        for i, b in enumerate(self.boxes):
-            lines.append(
-                '    <geom name=%s type="box" pos="%.6f %.6f %.6f" size="%.6f %.6f %.6f" '
-                'euler="0 0 %.9f" rgba="%s" contype="0" conaffinity="0"/>'
-                % (quoteattr(f"{b.kind}_{i}"), *b.center, *b.half, b.yaw, colors[b.kind]))
         x, y, z = self.start_position
         lines += [
             '    <body name="sensor" mocap="true" pos="%.6f %.6f %.6f">' % (x, y, z),
@@ -155,8 +186,28 @@ def _reflectivity(v: Any, where: str) -> float:
     return r
 
 
+def _color(v: Any, where: str) -> tuple[float, float, float]:
+    if not isinstance(v, (list, tuple)) or len(v) != 3 or not all(0.0 <= float(c) <= 1.0 for c in v):
+        raise ValueError(f"{where}: color must be [red, green, blue] in 0..1, got {v}")
+    return (float(v[0]), float(v[1]), float(v[2]))
+
+
+def _image(v: Any, base: Path, where: str) -> str:
+    p = (base / str(v)).resolve()
+    if not p.is_file():
+        raise ValueError(f"{where}: image not found: {p}")
+    return str(p)
+
+
+def _faces(v: Any, base: Path, where: str) -> dict[str, str]:
+    if not isinstance(v, dict) or set(v) - set(FACE_FILES):
+        raise ValueError(f"{where}: faces must map some of {tuple(FACE_FILES)} to an image, got {v}")
+    return {f: _image(p, base, f"{where}.faces.{f}") for f, p in v.items()}
+
+
 def _wall_boxes(p0, p1, thickness: float, height: float, openings: list[dict], prefix: str,
-                reflectivity: float = DEFAULT_REFLECTIVITY["wall"], retro: bool = False) -> list[Box]:
+                reflectivity: float = DEFAULT_REFLECTIVITY["wall"], retro: bool = False,
+                color: tuple[float, float, float] | None = None) -> list[Box]:
     p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
     seg = p1 - p0
     length = float(np.hypot(*seg))
@@ -199,11 +250,13 @@ def _wall_boxes(p0, p1, thickness: float, height: float, openings: list[dict], p
         e1 = s1 + (thickness / 2.0 if s1 == length else 0.0)
         mid = p0 + u * (e0 + e1) / 2.0
         boxes.append(Box(f"{prefix}_{k}", (float(mid[0]), float(mid[1]), (z0 + z1) / 2.0),
-                         ((e1 - e0) / 2.0, thickness / 2.0, (z1 - z0) / 2.0), yaw, "wall", reflectivity, retro))
+                         ((e1 - e0) / 2.0, thickness / 2.0, (z1 - z0) / 2.0), yaw, "wall", reflectivity, retro, color))
     return boxes
 
 
-def scene_from_dict(d: dict[str, Any]) -> Scene:
+def scene_from_dict(d: dict[str, Any], base: str | Path = ".") -> Scene:
+    """`base` is the folder that image paths are relative to."""
+    base = Path(base)
     name = str(d.get("name", "scene"))
     height = float(d.get("wall_height", 2.8))
     thick = float(d.get("wall_thickness", 0.2))
@@ -213,9 +266,15 @@ def scene_from_dict(d: dict[str, Any]) -> Scene:
         raise ValueError(f"'reflectivity' must map some of {KINDS} to a value in [0, 1], got {refl_cfg}")
     refl = {k: _reflectivity(refl_cfg.get(k, v), f"reflectivity.{k}") for k, v in DEFAULT_REFLECTIVITY.items()}
 
-    def surface(item: dict, kind: str, where: str) -> tuple[float, bool]:
+    col_cfg = d.get("colors", {}) or {}
+    if not isinstance(col_cfg, dict) or set(col_cfg) - set(KINDS):
+        raise ValueError(f"'colors' must map some of {KINDS} to [red, green, blue], got {col_cfg}")
+    cols = {k: _color(v, f"colors.{k}") for k, v in col_cfg.items()}
+
+    def surface(item: dict, kind: str, where: str) -> tuple[float, bool, tuple[float, float, float] | None]:
         return (_reflectivity(item.get("reflectivity", refl[kind]), where),
-                bool(item.get("retroreflective", False)))
+                bool(item.get("retroreflective", False)),
+                _color(item["color"], where) if "color" in item else cols.get(kind))
 
     for i, w in enumerate(d.get("walls", []) or []):
         boxes += _wall_boxes(w["from"], w["to"], float(w.get("thickness", thick)),
@@ -233,11 +292,11 @@ def scene_from_dict(d: dict[str, Any]) -> Scene:
                 raise ValueError(f"opening edge {e} out of range for room {r.get('name', r_i)}")
             per_edge.setdefault(e, []).append(o)
         rname = r.get("name", f"room{r_i}")
-        r_refl, r_retro = surface(r, "wall", f"rooms[{r_i}]")
+        r_surface = surface(r, "wall", f"rooms[{r_i}]")
         for e in range(n):
             boxes += _wall_boxes(poly[e], poly[(e + 1) % n], float(r.get("thickness", thick)),
                                  float(r.get("height", height)), per_edge.get(e, []), f"{rname}_e{e}",
-                                 r_refl, r_retro)
+                                 *r_surface)
     for i, b in enumerate(d.get("boxes", []) or []):
         sx, sy, sz = (float(v) for v in b["size"])
         if min(sx, sy, sz) <= 0:
@@ -246,7 +305,7 @@ def scene_from_dict(d: dict[str, Any]) -> Scene:
         boxes.append(Box(str(b.get("name", f"box{i}")),
                          (float(b["center"][0]), float(b["center"][1]), z0 + sz / 2.0),
                          (sx / 2.0, sy / 2.0, sz / 2.0), math.radians(float(b.get("yaw_deg", 0.0))), "obstacle",
-                         *surface(b, "obstacle", f"boxes[{i}]")))
+                         *surface(b, "obstacle", f"boxes[{i}]"), _faces(b.get("faces", {}), base, f"boxes[{i}]")))
     if not boxes:
         raise ValueError("scene has no walls, rooms or boxes")
 
@@ -257,10 +316,11 @@ def scene_from_dict(d: dict[str, Any]) -> Scene:
     half = (hi - lo) / 2.0 + margin
     if d.get("floor", True):
         scene.boxes.append(Box("floor", (c[0], c[1], -SLAB / 2.0), (half[0], half[1], SLAB / 2.0), 0.0, "floor",
-                               refl["floor"]))
+                               refl["floor"], False, cols.get("floor"),
+                               {"+z": _image(d["floor_image"], base, "floor_image")} if "floor_image" in d else {}))
     if d.get("ceiling", True):
         scene.boxes.append(Box("ceiling", (c[0], c[1], height + SLAB / 2.0), (half[0], half[1], SLAB / 2.0), 0.0,
-                               "ceiling", refl["ceiling"]))
+                               "ceiling", refl["ceiling"], False, cols.get("ceiling")))
     st = d.get("start", {}) or {}
     pos = st.get("position", [float(c[0]), float(c[1]), 1.0])
     scene.start_position = (float(pos[0]), float(pos[1]), float(pos[2]))
@@ -273,7 +333,7 @@ def load_scene(path: str | Path) -> Scene:
         d = yaml.safe_load(f)
     if not isinstance(d, dict):
         raise ValueError(f"{path}: expected a mapping at the top level")
-    return scene_from_dict(d)
+    return scene_from_dict(d, Path(path).parent)
 
 
 def write_mjcf(scene: Scene, path: str | Path) -> None:

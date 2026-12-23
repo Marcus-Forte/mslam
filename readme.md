@@ -265,6 +265,10 @@ docker build -f deployment/DockerfileViewer -t mslam-viewer .
 docker run --rm -it mslam-viewer --server-addr <address>
 ```
 
+With `--camera <host:port>`, the address of the sensor server, the viewer also
+shows its camera image (`client/README.md`, "Camera"). With `"remote_scanner":
+"local"` there is no sensor server to read it from.
+
 ## Running playback
 
 Replay a recording by running the replay server (from `msensor`) and pointing

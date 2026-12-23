@@ -52,11 +52,45 @@ uv run python -m grpc_tools.protoc -I../grpc -I../third_party/msensor/proto --py
 
 (`lidar.proto` imports `header.proto`, so all three are generated.)
 
+The camera stubs, when `camera.proto` changed (it needs the `header_pb2*` above):
+
+```bash
+uv run python -m grpc_tools.protoc -I../third_party/msensor/proto --python_out=proto_gen --grpc_python_out=proto_gen --pyi_out=proto_gen ../third_party/msensor/proto/camera.proto
+```
+
 Run the viewer:
 
 ```bash
 uv run slam_client.py --server-addr 127.0.0.1:50052
 ```
+
+## Camera
+
+```bash
+uv run slam_client.py --server-addr 127.0.0.1:50052 --camera 127.0.0.1:50051
+```
+
+`--camera host:port` is the **sensor server** (`CameraService.getCameraFrame`), not the SLAM server: msim with `serve
+--camera`, `playback_publisher` on a recording with frames, or `sensor_publisher`. Without the option there is no camera
+folder, thread or connection. With `"remote_scanner": "local"` in mslam there is no sensor server to read from.
+
+The **Camera** folder, below the Start, Stop and Reset buttons, has an LED, the image and one line of text:
+
+- **green, streaming**: frames are arriving;
+- **amber, connecting** or **connected, no frames**: no answer yet, or the call is open and nothing newer than 2 s can be
+  shown (a paused playback server, frames that cannot be decoded);
+- **grey, server without a camera**: it answers `UNAVAILABLE` "Camera not available", or is too old to have the service;
+- **red, unreachable** or **error**: no connection, or another gRPC error (its code is in the line).
+
+The line gives the size, the rate and the age, both on **this computer's clock**: the rate is that of arrival, and the
+age is the time since the frame on screen arrived, not since it was captured (the header stamp is on the sensor's clock:
+simulated time or a device clock). An image that is no longer live turns grey with `STALE` across it. The stream is
+retried every 5 s.
+
+Only the newest frame is decoded and shown, at most 15 times a second, and viser drops pending updates for a slow
+browser, so the image never falls behind. Only MJPEG is shown; other or broken frames are skipped and counted. viser
+takes pixels rather than JPEG bytes, so each shown frame is encoded once more (quality 85). `camera_stream.py` is the
+gRPC side, `camera_view.py` what is shown (no viser in either), `camera_panel.py` the viser glue.
 
 ## Localization controls
 
@@ -229,7 +263,7 @@ Resume and reset:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (standard library `unittest`, no server or browser needed; 158 on 2026-12-16), from this directory:
+Tests (standard library `unittest`, no server or browser needed; 183 on 2026-12-22), from this directory:
 
 ```bash
 uv run python -m unittest

@@ -10,10 +10,11 @@ from ._proto import ensure_generated
 ensure_generated()
 import recording_pb2  # noqa: E402
 
+from .camera import CameraFrame  # noqa: E402
 from .engine import GroundTruth  # noqa: E402
 from .geometry import rpy_from_rot  # noqa: E402
 from .sensors import ImuSample, ScanData  # noqa: E402
-from .streams import imu_to_proto, scan_to_proto  # noqa: E402
+from .streams import camera_to_proto, encoded, imu_to_proto, scan_to_proto  # noqa: E402
 
 GT_HEADER = "timestamp_ns,seq,x,y,z,qw,qx,qy,qz,roll,pitch,yaw"
 
@@ -75,6 +76,11 @@ class PbscanWriter:
     def on_scan(self, scan: ScanData, gt: GroundTruth) -> None:
         e = recording_pb2.RecordingEntry()
         e.scan.CopyFrom(scan_to_proto(scan))
+        self._write(e)
+
+    def on_camera(self, frame: CameraFrame) -> None:
+        e = recording_pb2.RecordingEntry()
+        e.camera.CopyFrom(camera_to_proto(encoded(frame)))   # the message a client gets
         self._write(e)
 
     def close(self) -> None:

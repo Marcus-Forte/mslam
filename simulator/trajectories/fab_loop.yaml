@@ -1,0 +1,27 @@
+# Fork-lift style drive in the fab scene: east along the main aisle, round the end of the dolly row through
+# the open floor in the south-east, back west past the mouth of the north-west branch, and to the start pose.
+# At least 0.9 m from every surface. The sensor height (1.2 m) is a placeholder for the real mounting.
+# Speeds are nominal: segment times are 1.5 * length / speed (quintic ease in/out).
+speed: 1.0
+lead_in: 1.0
+lead_out: 1.0
+waypoints:
+  - {p: [-9.0, -1.0, 1.2], yaw_deg: 0}
+  - {p: [-6.0, -0.6, 1.2]}
+  - {p: [-2.5, 0.2, 1.2]}
+  - {p: [1.5, 0.2, 1.2]}
+  - {p: [5.0, -0.5, 1.2]}
+  - {p: [8.0, -1.2, 1.2]}
+  - {p: [9.8, -2.0, 1.2]}          # turn right, past the last crate stack
+  - {p: [9.8, -3.3, 1.2]}
+  - {p: [8.3, -4.0, 1.2]}          # in front of column c4
+  - {p: [6.6, -3.6, 1.2]}
+  - {p: [5.6, -2.3, 1.2]}          # back into the aisle, round dolly_4
+  - {p: [4.0, -0.8, 1.2]}
+  - {p: [0.5, -0.4, 1.2]}
+  - {p: [-3.5, -0.4, 1.2]}
+  - {p: [-6.8, 0.6, 1.2]}
+  - {p: [-8.7, 1.6, 1.2]}          # mouth of the north-west branch
+  - {p: [-10.1, 1.0, 1.2]}
+  - {p: [-10.4, -0.4, 1.2]}
+  - {p: [-9.0, -1.0, 1.2], yaw_deg: 0}

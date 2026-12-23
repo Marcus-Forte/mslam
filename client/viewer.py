@@ -9,6 +9,7 @@ from typing import Any
 import grpc
 import numpy as np
 
+from camera_panel import CameraPanel
 from confidence_panel import ConfidencePanel
 from confidence_status import ConfidenceView
 from connection import ConnectionMonitor, ConnectionState, led_html
@@ -67,7 +68,7 @@ RESET_CAMERA_KEY_HTML = (
 
 
 class SlamViewerClient:
-    def __init__(self, server_addr: str, viser_port: int, point_size: float) -> None:
+    def __init__(self, server_addr: str, viser_port: int, point_size: float, camera_addr: str | None = None) -> None:
         try:
             import viser
         except ModuleNotFoundError as exc:
@@ -168,6 +169,9 @@ class SlamViewerClient:
         start_button = self._viser_server.gui.add_button("Start")
         stop_button = self._viser_server.gui.add_button("Stop")
         reset_button = self._viser_server.gui.add_button("Reset")
+        # The sensor server's camera (not the SLAM server's): only with --camera. Created here because the panel keeps
+        # creation order: the image stays in view above the folders that appear later (Set pose, Confidence).
+        self._camera_panel = CameraPanel(self._viser_server, camera_addr) if camera_addr else None
         # Mode switch and set-pose tool, next to the buttons above; hidden until the server reports localization.
         self._localization_panel = LocalizationPanel(
             self._viser_server,
@@ -237,6 +241,8 @@ class SlamViewerClient:
         correspondence_thread.start()
         pose_thread.start()
         pose_render_thread.start()
+        if self._camera_panel is not None:
+            self._camera_panel.start()
 
         try:
             while not self._shutdown_event.is_set():
@@ -244,6 +250,8 @@ class SlamViewerClient:
         except KeyboardInterrupt:
             logger.info("Shutting down...")
             self._shutdown_event.set()
+        if self._camera_panel is not None:
+            self._camera_panel.close()
         self._connection_monitor.close()
 
     def _show_connection(self, state: ConnectionState) -> None:

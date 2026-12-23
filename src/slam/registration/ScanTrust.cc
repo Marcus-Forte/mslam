@@ -7,8 +7,6 @@ namespace mslam {
 
 namespace {
 
-using Matrix6d = Eigen::Matrix<double, 6, 6>;
-
 /// An eigenvalue at or below this fraction of the largest is a null direction.
 constexpr double kNullTolerance = 1e-12;
 /// A null direction with a component above this in the position (rotation)
@@ -57,12 +55,14 @@ double largestSigma(const Eigen::Matrix3d &covariance,
   return std::sqrt(std::max(eigenvalues(covariance)(2), 0.0));
 }
 
-double smallestPerConstraint(const Eigen::Matrix3d &block, std::size_t count) {
-  // A PSD block's smallest eigenvalue can come out at -1e-17: clamp at 0.
-  return std::max(eigenvalues(block)(0), 0.0) / static_cast<double>(count);
-}
-
 } // namespace
+
+InformationPerConstraint informationPerConstraint(const Matrix6d &information,
+                                                  std::size_t count) {
+  const double constraints = static_cast<double>(count);
+  return {eigenvalues(information.topLeftCorner<3, 3>())(0) / constraints,
+          eigenvalues(information.bottomRightCorner<3, 3>())(0) / constraints};
+}
 
 ScanTrust scanTrust(const PlaneInformation &lidar) {
   const Matrix6d &H = lidar.information;
@@ -72,10 +72,11 @@ ScanTrust scanTrust(const PlaneInformation &lidar) {
   }
   // The blocks stay in the map's axes: a rotation into the sensor's would not
   // change their eigenvalues.
-  out.translation_information =
-      smallestPerConstraint(H.topLeftCorner<3, 3>(), lidar.count);
-  out.rotation_information =
-      smallestPerConstraint(H.bottomRightCorner<3, 3>(), lidar.count);
+  // A PSD block's smallest eigenvalue can come out at -1e-17: clamp at 0.
+  const InformationPerConstraint structure =
+      informationPerConstraint(H, lidar.count);
+  out.translation_information = std::max(structure.translation, 0.0);
+  out.rotation_information = std::max(structure.rotation, 0.0);
 
   const Inverted inverted = invert(H);
   const auto rank = static_cast<std::size_t>(inverted.rank);

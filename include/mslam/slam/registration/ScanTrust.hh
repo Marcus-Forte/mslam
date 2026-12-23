@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mslam/slam/SE3.hh"
+
 #include <Eigen/Dense>
 #include <cstddef>
 #include <limits>
@@ -19,10 +21,24 @@ namespace mslam {
 /// [u, omega], u = rho + omega x t (the sensor position's change), in the map's
 /// axes.
 struct PlaneInformation {
-  Eigen::Matrix<double, 6, 6> information = Eigen::Matrix<double, 6, 6>::Zero();
+  Matrix6d information = Matrix6d::Zero();
   double chi2 = 0.0;
   std::size_t count = 0;
 };
+
+/// The structure a set of point-to-plane constraints gives: the smallest
+/// eigenvalue of the translation block of its information and of the rotation
+/// block, each over the number of constraints.
+struct InformationPerConstraint {
+  double translation = 0.0; ///< dimensionless, at most 1/3 for unit normals
+  double rotation = 0.0;    ///< m^2
+};
+
+/// The one definition of both figures: the localization start (its
+/// `init_min_*_information` gates) and the scan trust use it. Not clamped, so
+/// rounding can leave a free direction slightly below 0. @p count is above 0.
+InformationPerConstraint informationPerConstraint(const Matrix6d &information,
+                                                  std::size_t count);
 
 /**
  * @brief How tightly one scan match fixes the sensor pose, from the scan's
@@ -42,9 +58,8 @@ struct PlaneInformation {
 struct ScanTrust {
   double position_sigma_m = std::numeric_limits<double>::infinity();
   double rotation_sigma_rad = std::numeric_limits<double>::infinity();
-  /// The structure per constraint: the smallest eigenvalue of the position
-  /// block of H over m (dimensionless, at most 1/3 for unit normals) and of
-  /// the rotation block (m^2), as InitialAlignment's *_information.
+  /// informationPerConstraint() of H over m, clamped at 0; the figures
+  /// InitialAlignment's *_information hold.
   double translation_information = 0.0;
   double rotation_information = 0.0;
   /// m > rank H: there are residuals left to estimate the noise from. False

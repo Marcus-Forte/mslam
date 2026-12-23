@@ -24,24 +24,6 @@ double elapsedMs(Clock::time_point start) {
       .count();
 }
 
-// H = sum [n; r x n][n; r x n]^T over the constraints [q, n] of a fresh fit,
-// with r = q - centre (sensor-centred, so the figures do not depend on where
-// the map's origin is). In constraint order.
-Matrix6d pointToPlaneInformation(
-    std::span<const Eigen::Matrix<double, 6, 1>> constraints,
-    const Eigen::Vector3d &centre) {
-  Matrix6d information = Matrix6d::Zero();
-  for (const auto &constraint : constraints) {
-    const Eigen::Vector3d r = constraint.head<3>() - centre;
-    const Eigen::Vector3d n = constraint.tail<3>();
-    Eigen::Matrix<double, 6, 1> row;
-    row.head<3>() = n;
-    row.tail<3>() = r.cross(n);
-    information += row * row.transpose();
-  }
-  return information;
-}
-
 // How many of the points, moved by the pose, fall into an occupied voxel.
 std::size_t occupancyScore(const VoxelHashMap &map, const Eigen::Affine3d &pose,
                            const PointCloud &points) {
@@ -421,8 +403,11 @@ void InitialAligner::refineFine(const IMap &fine, InitialAlignment &out) {
     result.fine.pose = toAffine(fine_registration_.Align(
         toSlamState(result.coarse_pose), fine, fine_window_));
     result.fine.fit = measureFit(fit_, fine, fine_window_, result.fine.pose);
-    result.information = pointToPlaneInformation(
-        fit_.planeInputs(), result.fine.pose.translation());
+    // measureFit() built fit_'s constraints at the pose, so no delta; centred
+    // on the sensor, the figures do not depend on the map's origin.
+    result.information = fit_.informationAfter(Eigen::Affine3d::Identity(),
+                                               result.fine.pose.translation())
+                             .information;
     result.plausible =
         result.fine.fit.matched >= parameters_.min_matches &&
         result.fine.fit.matchedFraction() >= parameters_.min_matched_fraction;

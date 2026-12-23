@@ -158,6 +158,8 @@ private:
   static LocalizationMap
   build(std::vector<std::shared_ptr<const PointCloud>> clouds,
         const LocalizationMapParameters &parameters, bool publish);
+  /// map_. \throws std::logic_error naming @p method when it was released.
+  const std::shared_ptr<VoxelHashMap> &heldMap(const char *method) const;
 
   std::shared_ptr<VoxelHashMap> map_;
   std::shared_ptr<VoxelHashMap> coarse_map_;

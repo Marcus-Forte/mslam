@@ -26,36 +26,31 @@ ImuPreintegrator::rightJacobianSO3(const Eigen::Vector3d &omega) {
 ImuPreintegrator::ImuPreintegrator(const ImuNoiseParams &noise,
                                    const Eigen::Vector3d &initial_gyro_bias,
                                    const Eigen::Vector3d &initial_accel_bias)
-    : noise_(noise), bias_gyro_(initial_gyro_bias),
-      bias_accel_(initial_accel_bias) {}
+    : noise_(noise) {
+  reset(initial_gyro_bias, initial_accel_bias);
+}
 
 void ImuPreintegrator::reset(const Eigen::Vector3d &gyro_bias,
                              const Eigen::Vector3d &accel_bias) {
-  bias_gyro_ = gyro_bias;
-  bias_accel_ = accel_bias;
-  delta_R_ = Eigen::Matrix3d::Identity();
-  delta_v_ = Eigen::Vector3d::Zero();
-  delta_p_ = Eigen::Vector3d::Zero();
-  dt_sum_ = 0.0;
-  J_R_bg_.setZero();
-  J_v_bg_.setZero();
-  J_v_ba_.setZero();
-  J_p_bg_.setZero();
-  J_p_ba_.setZero();
+  preintegrated_ = {};
+  preintegrated_.bias_gyro = gyro_bias;
+  preintegrated_.bias_accel = accel_bias;
   covariance_.setZero();
 }
 
 void ImuPreintegrator::integrate(const Eigen::Vector3d &gyro,
                                  const Eigen::Vector3d &accel, double dt) {
+  PreintegratedImu &pre = preintegrated_;
   // Bias-corrected measurements
-  const Eigen::Vector3d omega = gyro - bias_gyro_;
-  const Eigen::Vector3d acc = accel - bias_accel_;
+  const Eigen::Vector3d omega = gyro - pre.bias_gyro;
+  const Eigen::Vector3d acc = accel - pre.bias_accel;
 
   // Incremental rotation
   const Eigen::Vector3d omega_dt = omega * dt;
   const Eigen::Matrix3d dR = expSO3(omega_dt);
   const Eigen::Matrix3d Jr = rightJacobianSO3(omega_dt);
 
+  const Eigen::Matrix3d &delta_R = pre.delta_R; // of before this step
   // ── Covariance propagation ──────────────────────────────────────────────
   // State order in covariance: [dR(3), dv(3), dp(3), bg(3), ba(3)]
   // Discrete-time noise covariance
@@ -64,12 +59,12 @@ void ImuPreintegrator::integrate(const Eigen::Vector3d &gyro,
   F.block<3, 3>(0, 0) = dR.transpose();
   F.block<3, 3>(0, 9) = -Jr * dt;
   // dv row
-  F.block<3, 3>(3, 0) = -delta_R_ * hat(acc) * dt;
-  F.block<3, 3>(3, 12) = -delta_R_ * dt;
+  F.block<3, 3>(3, 0) = -delta_R * hat(acc) * dt;
+  F.block<3, 3>(3, 12) = -delta_R * dt;
   // dp row
-  F.block<3, 3>(6, 0) = -0.5 * delta_R_ * hat(acc) * dt * dt;
+  F.block<3, 3>(6, 0) = -0.5 * delta_R * hat(acc) * dt * dt;
   F.block<3, 3>(6, 3) = Eigen::Matrix3d::Identity() * dt;
-  F.block<3, 3>(6, 12) = -0.5 * delta_R_ * dt * dt;
+  F.block<3, 3>(6, 12) = -0.5 * delta_R * dt * dt;
 
   Eigen::Matrix<double, 15, 15> Q = Eigen::Matrix<double, 15, 15>::Zero();
   const double ng2 = noise_.gyro_noise_density * noise_.gyro_noise_density;
@@ -94,17 +89,18 @@ void ImuPreintegrator::integrate(const Eigen::Vector3d &gyro,
 
   // ── Bias-correction Jacobians ───────────────────────────────────────────
   // J_p_bg update must use pre-update J_v_bg
-  J_p_bg_ += J_v_bg_ * dt - 0.5 * delta_R_ * hat(acc) * J_R_bg_ * dt * dt;
-  J_p_ba_ += J_v_ba_ * dt - 0.5 * delta_R_ * dt * dt;
-  J_v_bg_ -= delta_R_ * hat(acc) * J_R_bg_ * dt;
-  J_v_ba_ -= delta_R_ * dt;
-  J_R_bg_ = dR.transpose() * J_R_bg_ - Jr * dt;
+  pre.J_p_bg +=
+      pre.J_v_bg * dt - 0.5 * pre.delta_R * hat(acc) * pre.J_R_bg * dt * dt;
+  pre.J_p_ba += pre.J_v_ba * dt - 0.5 * pre.delta_R * dt * dt;
+  pre.J_v_bg -= pre.delta_R * hat(acc) * pre.J_R_bg * dt;
+  pre.J_v_ba -= pre.delta_R * dt;
+  pre.J_R_bg = dR.transpose() * pre.J_R_bg - Jr * dt;
 
   // ── Preintegrated deltas ────────────────────────────────────────────────
-  delta_p_ += delta_v_ * dt + 0.5 * delta_R_ * acc * dt * dt;
-  delta_v_ += delta_R_ * acc * dt;
-  delta_R_ = delta_R_ * dR;
-  dt_sum_ += dt;
+  pre.delta_p += pre.delta_v * dt + 0.5 * pre.delta_R * acc * dt * dt;
+  pre.delta_v += pre.delta_R * acc * dt;
+  pre.delta_R = pre.delta_R * dR;
+  pre.dt += dt;
 }
 
 Eigen::Matrix<double, 15, 15> ImuPreintegrator::sqrtInformation() const {

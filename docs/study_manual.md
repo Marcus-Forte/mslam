@@ -58,7 +58,7 @@ src/map/                  the voxel hash map and the frozen localization map
 src/config/               JSON configuration and its validation
 src/utils/                threads (oneTBB), timing
 include/mslam/...         headers, same folders; much of the math is inline here: SE3.hh, SO3.hh,
-                          SE3Manifold.hh, PointDistance.hh, NormalMath.hh, DeskewMath.hh
+                          SE3Manifold.hh, PointDistance.hh, DeskewMath.hh
 src/register_scans.cc     offline whole-cloud registration
 src/dense_cloud.cc        offline dense cloud from recording + trajectory
 grpc/slam.proto           the SLAM service
@@ -174,7 +174,7 @@ standard deviations (`docs/arch.md`, "Trust in the pose").
 
 Take the 5 nearest map neighbours of a map point and form their covariance
 `C = (1/k) Σ (p − μ)(p − μ)ᵀ`. The normal is the eigenvector of the smallest
-eigenvalue (`NormalMath.hh`). There is **no planarity check** on the eigenvalue
+eigenvalue (`NormalEstimator::fromNeighbors()`). There is **no planarity check** on the eigenvalue
 ratio.
 
 ## 4. Sensor data model (msensor)

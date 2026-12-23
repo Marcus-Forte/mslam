@@ -171,6 +171,30 @@ bool Slam::TryInitializeGravityAlignment(const msensor::IMUData &imuData) {
   return true;
 }
 
+std::optional<double> Slam::advanceImuClock(std::uint64_t timestamp_ns) {
+  const auto previous_ns = std::exchange(last_imu_timestamp_ns_, timestamp_ns);
+  if (!previous_ns.has_value()) {
+    return std::nullopt;
+  }
+
+  const auto delta_between_imu_samples =
+      (static_cast<double>(timestamp_ns) - static_cast<double>(*previous_ns)) *
+      1e-9;
+
+  if (delta_between_imu_samples < 0) {
+    logger_->warn("IMU Loopback detected.");
+  } else if (delta_between_imu_samples > 1.0) {
+    logger_->warn(
+        "Large IMU delta detected: {} seconds. Possible timestamp issue.",
+        delta_between_imu_samples);
+  } else {
+    return delta_between_imu_samples;
+  }
+  ResetImuPreintegration();
+  last_imu_timestamp_ns_ = timestamp_ns;
+  return std::nullopt;
+}
+
 void Slam::Predict(const msensor::IMUData &imuData) {
   // Called at the IMU rate: timed and logged at debug level only.
   const ScopedElapsedLogger elapsed_logger(logger_, "Slam::Predict",
@@ -178,31 +202,8 @@ void Slam::Predict(const msensor::IMUData &imuData) {
 
   const bool just_initialized_gravity = TryInitializeGravityAlignment(imuData);
 
-  if (!last_imu_timestamp_ns_.has_value()) {
-    last_imu_timestamp_ns_ = imuData.header.timestamp;
-    return;
-  }
-
-  const auto delta_between_imu_samples =
-      (static_cast<double>(imuData.header.timestamp) -
-       static_cast<double>(*last_imu_timestamp_ns_)) *
-      1e-9;
-
-  last_imu_timestamp_ns_ = imuData.header.timestamp;
-
-  if (delta_between_imu_samples < 0) {
-    logger_->warn("IMU Loopback detected.");
-    ResetImuPreintegration();
-    last_imu_timestamp_ns_ = imuData.header.timestamp;
-    return;
-  }
-
-  if (delta_between_imu_samples > 1.0) {
-    logger_->warn(
-        "Large IMU delta detected: {} seconds. Possible timestamp issue.",
-        delta_between_imu_samples);
-    ResetImuPreintegration();
-    last_imu_timestamp_ns_ = imuData.header.timestamp;
+  const std::optional<double> dt = advanceImuClock(imuData.header.timestamp);
+  if (!dt.has_value()) {
     return;
   }
 
@@ -212,18 +213,22 @@ void Slam::Predict(const msensor::IMUData &imuData) {
   }
 
   if (!imu_gravity_aligned_) {
-    state_.rotation.x() += delta_between_imu_samples * imuData.gx;
-    state_.rotation.y() += delta_between_imu_samples * imuData.gy;
-    state_.rotation.z() += delta_between_imu_samples * imuData.gz;
+    state_.rotation.x() += *dt * imuData.gx;
+    state_.rotation.y() += *dt * imuData.gy;
+    state_.rotation.z() += *dt * imuData.gz;
     return;
   }
 
+  integrateImu(imuData, *dt);
+}
+
+void Slam::integrateImu(const msensor::IMUData &imuData, double dt) {
   // Feed the preintegrator (bias-corrected, body-frame)
   const Eigen::Vector3d gyro(imuData.gx, imuData.gy, imuData.gz);
   const Eigen::Vector3d accel(config_.imu_acceleration_scale * imuData.ax,
                               config_.imu_acceleration_scale * imuData.ay,
                               config_.imu_acceleration_scale * imuData.az);
-  preintegrator_.integrate(gyro, accel, delta_between_imu_samples);
+  preintegrator_.integrate(gyro, accel, dt);
 
   const Eigen::Matrix3d R = eulerToRotation(state_.rotation);
 
@@ -235,14 +240,12 @@ void Slam::Predict(const msensor::IMUData &imuData) {
                                           config_.imu_acceleration_scale) -
       R * state_.accel_bias;
 
-  state_.position += delta_between_imu_samples * state_.velocity +
-                     0.5 * delta_between_imu_samples *
-                         delta_between_imu_samples * world_acceleration;
+  state_.position += dt * state_.velocity + 0.5 * dt * dt * world_acceleration;
 
-  state_.velocity += delta_between_imu_samples * world_acceleration;
+  state_.velocity += dt * world_acceleration;
 
   const Eigen::Vector3d unbiased_gyro = gyro - state_.gyro_bias;
-  const double angle = unbiased_gyro.norm() * delta_between_imu_samples;
+  const double angle = unbiased_gyro.norm() * dt;
   if (angle > 0.0) {
     const Eigen::Matrix3d dR =
         Eigen::AngleAxisd(angle, unbiased_gyro.normalized()).toRotationMatrix();
@@ -253,7 +256,7 @@ void Slam::Predict(const msensor::IMUData &imuData) {
   logger_->debug(
       "Predict stage: IMU preintegration dt: {} s, acc_w: [{}, {}, {}], vel_w: "
       "[{}, {}, {}]",
-      delta_between_imu_samples, world_acceleration.x(), world_acceleration.y(),
+      dt, world_acceleration.x(), world_acceleration.y(),
       world_acceleration.z(), state_.velocity.x(), state_.velocity.y(),
       state_.velocity.z());
   if (logger_->should_log(spdlog::level::debug)) {
@@ -261,105 +264,106 @@ void Slam::Predict(const msensor::IMUData &imuData) {
   }
 }
 
-void Slam::recordFit(const RegistrationFit &fit) {
-  last_fit_ = fit;
-  if (fit.valid) {
+void Slam::record(const RegistrationReport &report) {
+  last_report_ = report;
+  if (const RegistrationFit &fit = report.fit; fit.valid) {
     ++stats_.fit_scans;
     stats_.fit_rms_sum_m += fit.rms_m;
     stats_.fit_matched_fraction_sum += fit.matchedFraction();
   }
 }
 
+void Slam::countFirstRound(const FirstRoundIncrement &first_round) {
+  if (first_round.valid) {
+    ++stats_.first_round_scans;
+    stats_.first_round_translation_sum_m += first_round.translation_m;
+    stats_.first_round_rotation_sum_rad += first_round.rotation_rad;
+  }
+}
+
 void Slam::Update(const Scan &lidarData) {
   const ScopedElapsedLogger elapsed_logger(logger_, "Slam::Update");
 
-  if (config_.with_imu && preintegrator_.deltaTime() > 0.0 &&
-      config_.parameters.imu_fusion == ImuFusion::DeadReckoning) {
-    // Dead reckoning: the IMU only moved state_ forward (Predict); that pose
-    // seeds a plain pose-only registration, with no IMU term in the cost.
-    const SlamState predicted = state_;
-    const double dt = preintegrator_.deltaTime();
-    stats_.preintegrated_seconds += dt;
+  if (!config_.with_imu || !(preintegrator_.deltaTime() > 0.0)) {
+    updateWithLidarOnly(lidarData);
+  } else if (config_.parameters.imu_fusion == ImuFusion::DeadReckoning) {
+    updateWithDeadReckoning(lidarData);
+  } else {
+    updateWithPreintegration(lidarData);
+  }
+}
 
-    state_ = registration_->Align(predicted, *map_, lidarData.points);
-    last_first_round_ = registration_->lastFirstRound();
-    recordFit(registration_->lastFit());
-    last_trust_ = registration_->lastTrust();
+void Slam::updateWithDeadReckoning(const Scan &lidarData) {
+  // Dead reckoning: the IMU only moved state_ forward (Predict); that pose
+  // seeds a plain pose-only registration, with no IMU term in the cost.
+  const SlamState predicted = state_;
+  const double dt = preintegrator_.deltaTime();
+  stats_.preintegrated_seconds += dt;
 
-    // toSlamState returns zero velocity and biases. One pose does not observe
-    // velocity, so take it from consecutive registered poses; without a
-    // previous scan keep the dead-reckoned one. Nothing estimates the biases:
-    // they stay what they were.
-    state_.velocity =
-        has_previous_state_
-            ? Eigen::Vector3d((state_.position - previous_state_.position) / dt)
-            : predicted.velocity;
-    state_.gyro_bias = predicted.gyro_bias;
-    state_.accel_bias = predicted.accel_bias;
+  state_ = registration_->Align(predicted, *map_, lidarData.points);
+  record(registration_->lastReport());
+
+  // toSlamState returns zero velocity and biases. One pose does not observe
+  // velocity, so take it from consecutive registered poses; without a previous
+  // scan keep the dead-reckoned one. Nothing estimates the biases: they stay
+  // what they were.
+  state_.velocity =
+      has_previous_state_
+          ? Eigen::Vector3d((state_.position - previous_state_.position) / dt)
+          : predicted.velocity;
+  state_.gyro_bias = predicted.gyro_bias;
+  state_.accel_bias = predicted.accel_bias;
+  previous_state_ = state_;
+  has_previous_state_ = true;
+
+  ++stats_.dead_reckoning_scans;
+  countFirstRound(last_report_.first_round);
+
+  // As on the preintegration path, only the preintegrator restarts: the IMU
+  // clock must keep running across the scan, and ResetImuPreintegration()
+  // would also zero the velocity.
+  preintegrator_.reset(state_.gyro_bias, state_.accel_bias);
+
+  logState(logger_, state_);
+}
+
+void Slam::updateWithPreintegration(const Scan &lidarData) {
+  // Initialize previous state on first call
+  if (!has_previous_state_) {
     previous_state_ = state_;
     has_previous_state_ = true;
-
-    ++stats_.dead_reckoning_scans;
-    if (last_first_round_.valid) {
-      ++stats_.first_round_scans;
-      stats_.first_round_translation_sum_m += last_first_round_.translation_m;
-      stats_.first_round_rotation_sum_rad += last_first_round_.rotation_rad;
-    }
-
-    // As on the preintegration path, only the preintegrator restarts: the IMU
-    // clock must keep running across the scan, and ResetImuPreintegration()
-    // would also zero the velocity.
-    preintegrator_.reset(state_.gyro_bias, state_.accel_bias);
-
-    logState(logger_, state_);
-    return;
   }
 
-  if (config_.with_imu && preintegrator_.deltaTime() > 0.0) {
-    // Initialize previous state on first call
-    if (!has_previous_state_) {
-      previous_state_ = state_;
-      has_previous_state_ = true;
-    }
+  // Use current dead-reckoned state as initial guess, carry previous biases
+  SlamState current_state = state_;
+  current_state.velocity = previous_state_.velocity;
+  current_state.gyro_bias = previous_state_.gyro_bias;
+  current_state.accel_bias = previous_state_.accel_bias;
 
-    // Use current dead-reckoned state as initial guess, carry previous biases
-    SlamState current_state = state_;
-    current_state.velocity = previous_state_.velocity;
-    current_state.gyro_bias = previous_state_.gyro_bias;
-    current_state.accel_bias = previous_state_.accel_bias;
+  stats_.preintegrated_seconds += preintegrator_.deltaTime();
 
-    stats_.preintegrated_seconds += preintegrator_.deltaTime();
+  // Joint 15-DOF optimization: pose + velocity + biases
+  state_ = imu_registration_->Align(current_state, *map_, lidarData.points,
+                                    previous_state_, preintegrator_);
+  previous_state_ = state_;
 
-    // Joint 15-DOF optimization: pose + velocity + biases
-    state_ = imu_registration_->Align(current_state, *map_, lidarData.points,
-                                      previous_state_, preintegrator_);
-    previous_state_ = state_;
+  ++stats_.imu_scans;
+  record(imu_registration_->lastReport());
+  countFirstRound(last_report_.first_round);
 
-    ++stats_.imu_scans;
-    last_first_round_ = imu_registration_->lastFirstRound();
-    recordFit(imu_registration_->lastFit());
-    last_trust_ = imu_registration_->lastTrust();
-    if (const auto &first = last_first_round_; first.valid) {
-      ++stats_.first_round_scans;
-      stats_.first_round_translation_sum_m += first.translation_m;
-      stats_.first_round_rotation_sum_rad += first.rotation_rad;
-    }
+  // Only the preintegrator restarts at the scan. The IMU clock keeps running:
+  // the interval between the last sample before this scan and the first one
+  // after it belongs to the next scan and must be integrated. (The LiDAR-only
+  // path does reset the clock: there the state was re-anchored on the map and
+  // the velocity dropped on purpose.)
+  preintegrator_.reset(state_.gyro_bias, state_.accel_bias);
 
-    // Only the preintegrator restarts at the scan. The IMU clock keeps
-    // running: the interval between the last sample before this scan and the
-    // first one after it belongs to the next scan and must be integrated.
-    // (The LiDAR-only path below does reset the clock: there the state was
-    // re-anchored on the map and the velocity dropped on purpose.)
-    preintegrator_.reset(state_.gyro_bias, state_.accel_bias);
+  logState(logger_, state_);
+}
 
-    logState(logger_, state_);
-    return;
-  }
-
+void Slam::updateWithLidarOnly(const Scan &lidarData) {
   state_ = registration_->Align(state_, *map_, lidarData.points);
-  last_first_round_ = registration_->lastFirstRound();
-  recordFit(registration_->lastFit());
-  last_trust_ = registration_->lastTrust();
+  record(registration_->lastReport());
   ++stats_.lidar_only_scans;
   ResetImuPreintegration();
   logger_->debug("Update");

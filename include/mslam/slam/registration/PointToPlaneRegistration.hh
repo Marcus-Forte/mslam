@@ -4,6 +4,7 @@
 #include "mslam/common/State.hh"
 #include "mslam/map/IMap.hh"
 #include "mslam/slam/SE3Manifold.hh"
+#include "mslam/slam/registration/IcpRounds.hh"
 #include "mslam/slam/registration/IcpWorkspace.hh"
 
 #include "moptim/LossFunction.hh"
@@ -47,17 +48,22 @@ public:
   /// \throws std::invalid_argument for a scale that is not finite and > 0.
   void setRobustLoss(RobustLossKind kind, double scale_m);
 
+  /// What the last Align() reported; the three accessors below are its parts.
+  const RegistrationReport &lastReport() const { return report_; }
+
   /// The pose change the first round of the last Align() applied (invalid if
   /// that round found no correspondences).
-  const FirstRoundIncrement &lastFirstRound() const { return first_round_; }
+  const FirstRoundIncrement &lastFirstRound() const {
+    return report_.first_round;
+  }
 
   /// The fit of the last Align()'s final pose to its last round's constraints.
-  const RegistrationFit &lastFit() const { return fit_; }
+  const RegistrationFit &lastFit() const { return report_.fit; }
 
   /// How tightly the last Align()'s last round of constraints fixes the final
   /// pose (ScanTrust). The default (infinite sigmas) when lastFit() is
   /// invalid.
-  const ScanTrust &lastTrust() const { return trust_; }
+  const ScanTrust &lastTrust() const { return report_.trust; }
 
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
@@ -80,9 +86,7 @@ private:
   /// Shared with the optimizer and its costs (they must use the same object).
   std::shared_ptr<const SE3Manifold> manifold_ =
       std::make_shared<SE3Manifold>();
-  FirstRoundIncrement first_round_;
-  RegistrationFit fit_;
-  ScanTrust trust_;
+  RegistrationReport report_;
   std::shared_ptr<moptim::LossFunction<double>> loss_; ///< null: none
 };
 

@@ -24,12 +24,8 @@ inline float squaredDistance(const mslam::Point &lhs, const mslam::Point &rhs) {
   return dx * dx + dy * dy + dz * dz;
 }
 
-} // namespace
-
-namespace mslam {
-
-static std::vector<Voxel3> buildVoxelShifts(int adjacent_voxels) {
-  std::vector<Voxel3> shifts;
+std::vector<mslam::Voxel3> buildVoxelShifts(int adjacent_voxels) {
+  std::vector<mslam::Voxel3> shifts;
   const auto side_length = static_cast<size_t>(2 * adjacent_voxels + 1);
   shifts.reserve(side_length * side_length * side_length);
   for (int dx = -adjacent_voxels; dx <= adjacent_voxels; ++dx)
@@ -38,6 +34,10 @@ static std::vector<Voxel3> buildVoxelShifts(int adjacent_voxels) {
         shifts.emplace_back(dx, dy, dz);
   return shifts;
 }
+
+} // namespace
+
+namespace mslam {
 
 VoxelHashMap::VoxelHashMap(float voxel_size, size_t max_points_per_voxel)
     : voxel_size_(voxel_size), inverse_voxel_size_(1.0F / voxel_size),
@@ -132,37 +132,25 @@ VoxelHashMap::computeAxisGaps(const Point &query, const Voxel3 &voxel) const {
   return gaps;
 }
 
-IMap::Neighbor VoxelHashMap::getClosestNeighbor(const Point &query) const {
+template <class Limit, class Visit>
+void VoxelHashMap::searchNeighborhood(const Point &query, Limit limit,
+                                      Visit visit) const {
   const auto voxel = PointToVoxel(query, inverse_voxel_size_);
   const auto gaps = computeAxisGaps(query, voxel);
 
-  IMap::Neighbor best_neighbor{{0, 0, 0}, std::numeric_limits<float>::max()};
-  // Ties between equal distances resolve to the lowest shift index, which is
-  // what an exhaustive scan of voxel_shifts_ in order returns, even though the
-  // home voxel is visited first.
-  size_t best_shift = std::numeric_limits<size_t>::max();
-
-  const auto visit = [&](size_t shift_index) {
-    const Voxel3 &shift = voxel_shifts_[shift_index];
-    const auto search = map_.find(voxel + shift);
+  const auto visitVoxel = [&](size_t shift_index) {
+    const auto search = map_.find(voxel + voxel_shifts_[shift_index]);
     if (search == map_.end()) {
       return;
     }
     const Bucket bucket = search->second;
     const Point *points = pool_.data() + bucket.offset;
     for (std::uint32_t i = 0; i < bucket.count; ++i) {
-      const float squared_distance = squaredDistance(points[i], query);
-      if (squared_distance < best_neighbor.second ||
-          (squared_distance == best_neighbor.second &&
-           shift_index < best_shift)) {
-        best_neighbor = {Point{points[i].x, points[i].y, points[i].z},
-                         squared_distance};
-        best_shift = shift_index;
-      }
+      visit(shift_index, points[i]);
     }
   };
 
-  visit(home_shift_index_);
+  visitVoxel(home_shift_index_);
 
   for (size_t index = 0; index < voxel_shifts_.size(); ++index) {
     if (index == home_shift_index_) {
@@ -172,11 +160,31 @@ IMap::Neighbor VoxelHashMap::getClosestNeighbor(const Point &query) const {
     const float lower_bound = gaps.gap[shift.x() + adjacent_voxels_][0] +
                               gaps.gap[shift.y() + adjacent_voxels_][1] +
                               gaps.gap[shift.z() + adjacent_voxels_][2];
-    if (lower_bound > best_neighbor.second) {
+    if (lower_bound > limit()) {
       continue;
     }
-    visit(index);
+    visitVoxel(index);
   }
+}
+
+IMap::Neighbor VoxelHashMap::getClosestNeighbor(const Point &query) const {
+  IMap::Neighbor best_neighbor{{0, 0, 0}, std::numeric_limits<float>::max()};
+  // Ties between equal distances resolve to the lowest shift index, which is
+  // what an exhaustive scan of voxel_shifts_ in order returns, even though the
+  // home voxel is visited first.
+  size_t best_shift = std::numeric_limits<size_t>::max();
+
+  searchNeighborhood(
+      query, [&] { return best_neighbor.second; },
+      [&](size_t shift_index, const Point &point) {
+        const float squared_distance = squaredDistance(point, query);
+        if (squared_distance < best_neighbor.second ||
+            (squared_distance == best_neighbor.second &&
+             shift_index < best_shift)) {
+          best_neighbor = {Point{point.x, point.y, point.z}, squared_distance};
+          best_shift = shift_index;
+        }
+      });
 
   return best_neighbor;
 }
@@ -188,55 +196,32 @@ std::size_t VoxelHashMap::findClosestNeighbors(const Point &query,
     return 0;
   }
 
-  const auto voxel = PointToVoxel(query, inverse_voxel_size_);
-  const auto gaps = computeAxisGaps(query, voxel);
-
   // `out` is kept sorted by distance; a candidate is inserted by shifting the
   // farther entries up. Equal distances keep their visiting order.
   std::size_t count = 0;
 
-  const auto visit = [&](size_t shift_index) {
-    const auto search = map_.find(voxel + voxel_shifts_[shift_index]);
-    if (search == map_.end()) {
-      return;
-    }
-    const Bucket bucket = search->second;
-    const Point *points = pool_.data() + bucket.offset;
-    for (std::uint32_t i = 0; i < bucket.count; ++i) {
-      const float squared_distance = squaredDistance(points[i], query);
-      if (count == capacity && squared_distance >= out[count - 1].second) {
-        continue;
-      }
-      std::size_t position = count < capacity ? count : capacity - 1;
-      while (position > 0 && out[position - 1].second > squared_distance) {
-        out[position] = out[position - 1];
-        --position;
-      }
-      out[position] = {Point{points[i].x, points[i].y, points[i].z},
-                       squared_distance};
-      if (count < capacity) {
-        ++count;
-      }
-    }
-  };
-
-  visit(home_shift_index_);
-
-  for (size_t index = 0; index < voxel_shifts_.size(); ++index) {
-    if (index == home_shift_index_) {
-      continue;
-    }
-    if (count == capacity) {
-      const Voxel3 &shift = voxel_shifts_[index];
-      const float lower_bound = gaps.gap[shift.x() + adjacent_voxels_][0] +
-                                gaps.gap[shift.y() + adjacent_voxels_][1] +
-                                gaps.gap[shift.z() + adjacent_voxels_][2];
-      if (lower_bound > out[count - 1].second) {
-        continue;
-      }
-    }
-    visit(index);
-  }
+  searchNeighborhood(
+      query,
+      // Every voxel counts until the buffer is full.
+      [&] {
+        return count == capacity ? out[count - 1].second
+                                 : std::numeric_limits<float>::infinity();
+      },
+      [&](size_t /*shift_index*/, const Point &point) {
+        const float squared_distance = squaredDistance(point, query);
+        if (count == capacity && squared_distance >= out[count - 1].second) {
+          return;
+        }
+        std::size_t position = count < capacity ? count : capacity - 1;
+        while (position > 0 && out[position - 1].second > squared_distance) {
+          out[position] = out[position - 1];
+          --position;
+        }
+        out[position] = {Point{point.x, point.y, point.z}, squared_distance};
+        if (count < capacity) {
+          ++count;
+        }
+      });
 
   return count;
 }
@@ -273,6 +258,17 @@ void VoxelHashMap::prune(const Point &center, float max_range,
     return static_cast<float>((voxel_center - center_vec).squaredNorm());
   };
 
+  const auto erase_voxels_beyond = [&](float limit) {
+    for (auto it = map_.begin(); it != map_.end();) {
+      if (voxel_center_squared_distance(it->first) > limit) {
+        releaseChunk(it->second.offset);
+        it = map_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  };
+
   if (over_budget) {
     // Keep the nearest voxels, with some headroom below the budget so that a
     // stationary sensor does not trigger an O(n) eviction on every scan.
@@ -286,27 +282,11 @@ void VoxelHashMap::prune(const Point &center, float max_range,
     std::nth_element(prune_distances_.begin(),
                      prune_distances_.begin() + (target - 1),
                      prune_distances_.end());
-    const float threshold = prune_distances_[target - 1];
-
-    for (auto it = map_.begin(); it != map_.end();) {
-      if (voxel_center_squared_distance(it->first) > threshold) {
-        releaseChunk(it->second.offset);
-        it = map_.erase(it);
-      } else {
-        ++it;
-      }
-    }
+    erase_voxels_beyond(prune_distances_[target - 1]);
   }
 
   if (bounded_by_range) {
-    for (auto it = map_.begin(); it != map_.end();) {
-      if (voxel_center_squared_distance(it->first) > max_range_squared) {
-        releaseChunk(it->second.offset);
-        it = map_.erase(it);
-      } else {
-        ++it;
-      }
-    }
+    erase_voxels_beyond(max_range_squared);
   }
 
   map_rep_dirty_ = true;

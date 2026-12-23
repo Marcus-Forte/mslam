@@ -1,5 +1,4 @@
 #include "mslam/slam/NormalEstimator.hh"
-#include "mslam/slam/NormalMath.hh"
 #include <Eigen/Eigenvalues>
 #include <algorithm>
 #include <bit>
@@ -107,16 +106,40 @@ void NormalEstimator::estimateAll(const Correspondences &correspondences,
   }
 }
 
+// PCA: the eigenvector of the smallest eigenvalue of the covariance.
 std::optional<Eigen::Vector3d>
 NormalEstimator::fromNeighbors(std::span<const IMap::Neighbor> neighbors) {
-  Eigen::Vector3d normal;
-  if (!normalFromPoints(
-          neighbors.size(),
-          [&](std::size_t i) -> const Point & { return neighbors[i].first; },
-          normal)) {
+  const std::size_t count = neighbors.size();
+  if (count < 3) {
     return std::nullopt;
   }
-  return normal;
+
+  Eigen::Vector3d centroid = Eigen::Vector3d::Zero();
+  for (std::size_t i = 0; i < count; ++i) {
+    const Point &p = neighbors[i].first;
+    centroid += Eigen::Vector3d{p.x, p.y, p.z};
+  }
+  centroid /= static_cast<double>(count);
+
+  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
+  for (std::size_t i = 0; i < count; ++i) {
+    const Point &p = neighbors[i].first;
+    const Eigen::Vector3d centered = Eigen::Vector3d{p.x, p.y, p.z} - centroid;
+    covariance.noalias() += centered * centered.transpose();
+  }
+
+  Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver;
+  solver.computeDirect(covariance, Eigen::ComputeEigenvectors);
+  if (solver.info() != Eigen::Success) {
+    return std::nullopt;
+  }
+
+  const Eigen::Vector3d first = solver.eigenvectors().col(0);
+  const double norm = first.norm();
+  if (norm <= std::numeric_limits<double>::epsilon()) {
+    return std::nullopt;
+  }
+  return Eigen::Vector3d(first / norm);
 }
 
 } // namespace mslam

@@ -239,6 +239,42 @@ TEST(IcpWorkspace, FitAfterEvaluatesTheCurrentConstraintsAtAMovedSource) {
   EXPECT_NEAR(workspace.source()[0].z, 0.52F, 1e-6F);
 }
 
+// measureFit() evaluates the constraints it builds with fitAfter(identity): the
+// RMS of `offset - normal . source_point` over them. Not compared bit for bit:
+// the compiler may fuse the two loops' multiply-adds differently.
+TEST(IcpWorkspace, MeasureFitIsTheRmsOfTheFreshConstraints) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  map.addScan(test::sampleRoom(400.0F, 1));
+  mslam::IcpWorkspace workspace(
+      mslam::IcpParameters{3, 3, 0.3F}, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+
+  std::mt19937 rng(9);
+  std::uniform_real_distribution<double> small(-0.05, 0.05);
+  for (unsigned trial = 0; trial < 20; ++trial) {
+    const mslam::PointCloud scan = test::sampleRoom(100.0F, 2 + trial, 2.5F);
+    const Eigen::Affine3d pose = mslam::toAffine(
+        small(rng), small(rng), small(rng), small(rng), small(rng), small(rng));
+    const auto fit = mslam::measureFit(workspace, map, scan, pose);
+
+    double sum_squares = 0.0;
+    const auto inputs = workspace.planeInputs();
+    const auto offsets = workspace.planeOffsets();
+    for (std::size_t i = 0; i < offsets.size(); ++i) {
+      const double residual =
+          offsets[i] - inputs[i].tail<3>().dot(inputs[i].head<3>());
+      sum_squares += residual * residual;
+    }
+    ASSERT_GT(offsets.size(), 500U);
+    EXPECT_TRUE(fit.valid);
+    EXPECT_EQ(fit.points, scan.size());
+    EXPECT_EQ(fit.matched, offsets.size());
+    const double rms =
+        std::sqrt(sum_squares / static_cast<double>(offsets.size()));
+    EXPECT_NEAR(fit.rms_m, rms, 1e-12 * rms);
+  }
+}
+
 // The fit of the final pose, found by the registration itself.
 TEST(PointToPlaneRegistration, ReportsTheFitOfItsFinalPose) {
   const Eigen::Affine3d truth =

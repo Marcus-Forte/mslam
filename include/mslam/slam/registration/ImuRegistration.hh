@@ -2,6 +2,7 @@
 
 #include "mslam/common/State.hh"
 #include "mslam/slam/ImuPreintegration.hh"
+#include "mslam/slam/registration/IcpRounds.hh"
 #include "mslam/slam/registration/IcpWorkspace.hh"
 
 #include "moptim/Manifold.hh"
@@ -42,15 +43,20 @@ public:
                   const PointCloud &scan, const SlamState &prev_state,
                   const ImuPreintegrator &preintegrator);
 
-  const FirstRoundIncrement &lastFirstRound() const { return first_round_; }
+  /// What the last Align() reported; the three accessors below are its parts.
+  const RegistrationReport &lastReport() const { return report_; }
+
+  const FirstRoundIncrement &lastFirstRound() const {
+    return report_.first_round;
+  }
 
   /// The fit of the last Align()'s final pose to its last round's constraints.
-  const RegistrationFit &lastFit() const { return fit_; }
+  const RegistrationFit &lastFit() const { return report_.fit; }
 
   /// How tightly the scan alone (no IMU term) fixes the last Align()'s final
   /// pose (ScanTrust). The default (infinite sigmas) when lastFit() is
   /// invalid.
-  const ScanTrust &lastTrust() const { return trust_; }
+  const ScanTrust &lastTrust() const { return report_.trust; }
 
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
@@ -71,9 +77,7 @@ private:
   std::unique_ptr<Solver> solver_;
   /// SE3Manifold x Euclidean(18), shared with the optimizer and its costs.
   std::shared_ptr<const moptim::IManifold<double>> manifold_;
-  FirstRoundIncrement first_round_;
-  RegistrationFit fit_;
-  ScanTrust trust_;
+  RegistrationReport report_;
 };
 
 } // namespace mslam

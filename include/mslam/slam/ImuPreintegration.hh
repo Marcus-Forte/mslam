@@ -129,24 +129,10 @@ public:
 
   /// The preintegrated measurement as a value (what preintegrationResidual()
   /// reads).
-  PreintegratedImu preintegrated() const {
-    PreintegratedImu pre;
-    pre.bias_gyro = bias_gyro_;
-    pre.bias_accel = bias_accel_;
-    pre.delta_R = delta_R_;
-    pre.delta_v = delta_v_;
-    pre.delta_p = delta_p_;
-    pre.dt = dt_sum_;
-    pre.J_R_bg = J_R_bg_;
-    pre.J_v_bg = J_v_bg_;
-    pre.J_v_ba = J_v_ba_;
-    pre.J_p_bg = J_p_bg_;
-    pre.J_p_ba = J_p_ba_;
-    return pre;
-  }
+  PreintegratedImu preintegrated() const { return preintegrated_; }
 
   /// Total integration time.
-  double deltaTime() const { return dt_sum_; }
+  double deltaTime() const { return preintegrated_.dt; }
 
   /// Covariance of the preintegrated measurement (15x15).
   const Eigen::Matrix<double, 15, 15> &covariance() const {
@@ -163,21 +149,8 @@ private:
   static Eigen::Matrix3d rightJacobianSO3(const Eigen::Vector3d &omega);
 
   ImuNoiseParams noise_;
-  Eigen::Vector3d bias_gyro_;
-  Eigen::Vector3d bias_accel_;
-
-  // Preintegrated deltas
-  Eigen::Matrix3d delta_R_ = Eigen::Matrix3d::Identity();
-  Eigen::Vector3d delta_v_ = Eigen::Vector3d::Zero();
-  Eigen::Vector3d delta_p_ = Eigen::Vector3d::Zero();
-  double dt_sum_ = 0.0;
-
-  // Bias-correction Jacobians
-  Eigen::Matrix3d J_R_bg_ = Eigen::Matrix3d::Zero();
-  Eigen::Matrix3d J_v_bg_ = Eigen::Matrix3d::Zero();
-  Eigen::Matrix3d J_v_ba_ = Eigen::Matrix3d::Zero();
-  Eigen::Matrix3d J_p_bg_ = Eigen::Matrix3d::Zero();
-  Eigen::Matrix3d J_p_ba_ = Eigen::Matrix3d::Zero();
+  /// The bias linearization point, the deltas and their bias Jacobians.
+  PreintegratedImu preintegrated_;
 
   // Covariance (order: rotation, velocity, position, bias_gyro, bias_accel)
   Eigen::Matrix<double, 15, 15> covariance_ =

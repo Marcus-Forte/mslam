@@ -37,35 +37,6 @@ inline PlanePoint transformPoint(const State &state, const double *p) {
 } // namespace detail
 
 /**
- * @brief State and conventions of the 3D point model.
- *
- * The optimizer variable is the absolute pose T (the first 12 entries of x,
- * SE3Manifold storage). The inputs are source points that were ALREADY moved
- * by `source_pose` (the pose of the current registration round), so the model
- * applies the relative transform T * source_pose^-1 to them. With the default
- * identity `source_pose` the inputs are the raw points. The relative transform
- * is computed once per evaluation point, in setState().
- */
-struct SE3PointState {
-  SE3PointState() = default;
-  explicit SE3PointState(const Eigen::Affine3d &source_pose)
-      : source_pose_inverse_(source_pose.inverse()) {}
-
-  void setState(const double *x) {
-    const Eigen::Affine3d relative = poseFromStorage(x) * source_pose_inverse_;
-    rotation_ = relative.linear();
-    translation_ = relative.translation();
-  }
-
-  /// T * source_pose^-1 of the last setState().
-  Eigen::Matrix3d rotation_ = Eigen::Matrix3d::Identity();
-  Eigen::Vector3d translation_ = Eigen::Vector3d::Zero();
-
-private:
-  Eigen::Affine3d source_pose_inverse_ = Eigen::Affine3d::Identity();
-};
-
-/**
  * @brief 3D point-to-plane distance model on SE(3), with an analytical
  * jacobian.
  *
@@ -80,14 +51,31 @@ private:
  * Input layout: [source_xyz, normal_xyz]  (input_dim = 6)
  * Observation:  [normal . target_xyz]     (observation_dim = 1)
  *
- * The state is the pose itself and the optimizer steps it with SE3Manifold, so
- * only the jacobian with respect to the left increment at zero is needed:
- * dq = rho + omega x q gives d r / d rho = -n and d r / d omega = -(q x n).
+ * The optimizer variable is the absolute pose T (the first 12 entries of x,
+ * SE3Manifold storage). The inputs are source points that were ALREADY moved
+ * by `source_pose` (the pose of the current registration round), so the model
+ * applies the relative transform T * source_pose^-1 to them. With the default
+ * identity `source_pose` the inputs are the raw points. The relative transform
+ * is computed once per evaluation point, in setState().
+ *
+ * The optimizer steps T with SE3Manifold, so only the jacobian with respect to
+ * the left increment at zero is needed: dq = rho + omega x q gives
+ * d r / d rho = -n and d r / d omega = -(q x n).
  */
-struct Point3PlaneDistance : SE3PointState {
+struct Point3PlaneDistance {
   Point3PlaneDistance() = default;
   explicit Point3PlaneDistance(const Eigen::Affine3d &source_pose)
-      : SE3PointState(source_pose) {}
+      : source_pose_inverse_(source_pose.inverse()) {}
+
+  void setState(const double *x) {
+    const Eigen::Affine3d relative = poseFromStorage(x) * source_pose_inverse_;
+    rotation_ = relative.linear();
+    translation_ = relative.translation();
+  }
+
+  /// T * source_pose^-1 of the last setState().
+  Eigen::Matrix3d rotation_ = Eigen::Matrix3d::Identity();
+  Eigen::Vector3d translation_ = Eigen::Vector3d::Zero();
 
 #if defined(__AVX__) && defined(__FMA__)
   // Scalar version for AVX+FMA builds. The Eigen version below compiles, with
@@ -146,6 +134,9 @@ struct Point3PlaneDistance : SE3PointState {
     gradient.tail<3>() = -q.cross(normal);
   }
 #endif
+
+private:
+  Eigen::Affine3d source_pose_inverse_ = Eigen::Affine3d::Identity();
 };
 
 } // namespace mslam

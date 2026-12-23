@@ -46,7 +46,7 @@ using mslam::bench::SlamBenchOptions;
 using mslam::bench::toMs;
 
 /// The run's output: the published map increments, in order (only with
-/// --save-map; what SlamServer::map_history_ holds). The chunks are moved in,
+/// --save-map; what the history of MapStream holds). The chunks are moved in,
 /// so the per-scan cost does not depend on the map size.
 class BenchOutput final : public mslam::replay::SilentOutput {
 public:

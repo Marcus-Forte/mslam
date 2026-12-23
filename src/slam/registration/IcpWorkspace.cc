@@ -21,17 +21,24 @@ bool speculativeLinearSystems() {
   }();
   return enabled;
 }
-} // namespace
 
-bool isNegligibleRoundStep(const Eigen::Affine3d &before,
-                           const Eigen::Affine3d &after) {
-  constexpr double kMaxTranslation = 1e-4; // m
-  constexpr double kMaxRotation = 1e-4;    // rad
-  const Eigen::Matrix<double, 6, 1> step =
-      se3Log(Eigen::Affine3d(after * before.inverse()));
-  return step.head<3>().norm() < kMaxTranslation &&
-         step.tail<3>().norm() < kMaxRotation;
+/// A source point moved by a round's motion, and the point-to-plane residual of
+/// its constraint there.
+struct MovedConstraint {
+  Eigen::Vector3d point;
+  double residual;
+};
+
+// @p input is [source_xyz, normal_xyz], @p offset normal . map_point.
+inline MovedConstraint moveConstraint(const Eigen::Matrix3d &rotation,
+                                      const Eigen::Vector3d &translation,
+                                      const Vector6d &input, double offset) {
+  MovedConstraint moved;
+  moved.point = rotation * input.head<3>().eval() + translation;
+  moved.residual = offset - input.tail<3>().dot(moved.point);
+  return moved;
 }
+} // namespace
 
 IcpWorkspace::IcpWorkspace(
     const IcpParameters &parameters, std::shared_ptr<spdlog::logger> logger,
@@ -128,10 +135,9 @@ RegistrationFit IcpWorkspace::fitAfter(const Eigen::Affine3d &delta) const {
   const Eigen::Vector3d translation = delta.translation();
   double sum_squares = 0.0;
   for (std::size_t i = 0; i < fit.matched; ++i) {
-    const auto &input = plane_inputs_[i]; // [source_xyz, normal_xyz]
-    const Eigen::Vector3d moved =
-        rotation * input.head<3>().eval() + translation;
-    const double residual = plane_offsets_[i] - input.tail<3>().dot(moved);
+    const double residual = moveConstraint(rotation, translation,
+                                           plane_inputs_[i], plane_offsets_[i])
+                                .residual;
     sum_squares += residual * residual;
   }
   fit.valid = true;
@@ -152,19 +158,16 @@ IcpWorkspace::informationAfter(const Eigen::Affine3d &delta,
   // The full fixed-size outer product (36 multiply-adds per constraint, which
   // the compiler vectorizes) measured faster than a rankUpdate of the lower
   // triangle. The sign of J's row does not matter in J^T J.
-  Eigen::Matrix<double, 6, 6> information = Eigen::Matrix<double, 6, 6>::Zero();
+  Matrix6d information = Matrix6d::Zero();
   double chi2 = 0.0;
-  Eigen::Matrix<double, 6, 1> row;
+  Vector6d row;
   for (std::size_t i = 0; i < out.count; ++i) {
-    const auto &input = plane_inputs_[i]; // [source_xyz, normal_xyz]
-    // The moved point and residual of fitAfter().
-    const Eigen::Vector3d moved =
-        rotation * input.head<3>().eval() + translation;
-    const double residual = plane_offsets_[i] - input.tail<3>().dot(moved);
-    chi2 += residual * residual;
-    const Eigen::Vector3d normal = input.tail<3>();
+    const MovedConstraint moved = moveConstraint(
+        rotation, translation, plane_inputs_[i], plane_offsets_[i]);
+    chi2 += moved.residual * moved.residual;
+    const Eigen::Vector3d normal = plane_inputs_[i].tail<3>();
     row.head<3>() = normal;
-    row.tail<3>() = (moved - centre).cross(normal);
+    row.tail<3>() = (moved.point - centre).cross(normal);
     information.noalias() += row * row.transpose();
   }
   out.information = information;
@@ -189,22 +192,9 @@ RegistrationFit measureFit(IcpWorkspace &workspace, const IMap &map,
                            const PointCloud &cloud,
                            const Eigen::Affine3d &pose) {
   workspace.begin(map, cloud, pose);
-  RegistrationFit fit;
-  fit.points = cloud.size();
-  fit.matched = workspace.findPlaneConstraints(map);
-  double sum_squares = 0.0;
-  const auto inputs = workspace.planeInputs();
-  const auto offsets = workspace.planeOffsets();
-  for (std::size_t i = 0; i < fit.matched; ++i) {
-    const double residual =
-        offsets[i] - inputs[i].tail<3>().dot(inputs[i].head<3>());
-    sum_squares += residual * residual;
-  }
-  if (fit.matched > 0) {
-    fit.valid = true;
-    fit.rms_m = std::sqrt(sum_squares / static_cast<double>(fit.matched));
-  }
-  return fit;
+  workspace.findPlaneConstraints(map);
+  // The constraints were just built at this pose: no motion left to apply.
+  return workspace.fitAfter(Eigen::Affine3d::Identity());
 }
 
 } // namespace mslam

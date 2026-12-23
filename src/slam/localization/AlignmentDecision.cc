@@ -1,5 +1,7 @@
 #include "mslam/slam/localization/AlignmentDecision.hh"
 
+#include "mslam/slam/registration/ScanTrust.hh"
+
 #include <algorithm>
 
 namespace mslam {
@@ -67,21 +69,14 @@ double uniquenessRatio(double best_rms, double runner_rms) {
 AlignmentDegeneracy alignmentDegeneracy(const Matrix6d &information,
                                         std::size_t matched) {
   AlignmentDegeneracy out;
-  const double count = static_cast<double>(matched);
   const Eigen::SelfAdjointEigenSolver<Matrix6d> all(information);
   for (int i = 0; i < 6; ++i) {
     out.eigenvalues[static_cast<std::size_t>(i)] = all.eigenvalues()(i);
   }
-  const Eigen::Matrix3d translation_block = information.topLeftCorner<3, 3>();
-  const Eigen::Matrix3d rotation_block = information.bottomRightCorner<3, 3>();
-  out.translation_information =
-      Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(translation_block)
-          .eigenvalues()(0) /
-      count;
-  out.rotation_information =
-      Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(rotation_block)
-          .eigenvalues()(0) /
-      count;
+  const InformationPerConstraint structure =
+      informationPerConstraint(information, matched);
+  out.translation_information = structure.translation;
+  out.rotation_information = structure.rotation;
   return out;
 }
 

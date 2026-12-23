@@ -28,18 +28,12 @@
 
 namespace {
 
-using Matrix6d = Eigen::Matrix<double, 6, 6>;
+using mslam::Matrix6d;
 
 std::shared_ptr<spdlog::logger> silentLogger() {
   auto logger = spdlog::default_logger();
   logger->set_level(spdlog::level::off);
   return logger;
-}
-
-Eigen::Matrix3d skew(const Eigen::Vector3d &v) {
-  Eigen::Matrix3d m;
-  m << 0.0, -v.z(), v.y(), v.z(), 0.0, -v.x(), -v.y(), v.x(), 0.0;
-  return m;
 }
 
 double relativeError(const Eigen::MatrixXd &a, const Eigen::MatrixXd &b) {
@@ -233,12 +227,51 @@ TEST(IcpWorkspaceInformation, MatchesCentralDifferencesOfThePlaneResiduals) {
   // Centred on c: H_c = A^-T H A^-1, A^-1 = [[I, [c]x], [0, I]].
   const Eigen::Vector3d centre(0.7, -0.3, 0.25);
   Matrix6d A_inverse = Matrix6d::Identity();
-  A_inverse.topRightCorner<3, 3>() = skew(centre);
+  A_inverse.topRightCorner<3, 3>() = mslam::hat(centre);
   const Matrix6d expected =
       A_inverse.transpose() * info.information * A_inverse;
   EXPECT_LT(relativeError(workspace.informationAfter(delta, centre).information,
                           expected),
             1e-12);
+}
+
+// What the localization start takes from a workspace whose constraints were
+// built at the pose: H = sum [n; r x n][n; r x n]^T with r = q - t.
+TEST(IcpWorkspaceInformation, AtTheIdentityIsTheSumOverTheConstraints) {
+  mslam::VoxelHashMap map(0.1F, 5);
+  map.addScan(test::sampleRoom(400.0F, 1));
+  const mslam::PointCloud scan = test::sampleRoom(100.0F, 2, 2.5F);
+  mslam::IcpWorkspace workspace(
+      mslam::IcpParameters{3, 3, 0.3F}, silentLogger(),
+      std::make_shared<mslam::CorrespondenceFinder>());
+  workspace.begin(map, scan, Eigen::Affine3d::Identity());
+  ASSERT_GT(workspace.findPlaneConstraints(map), 500U);
+
+  const Eigen::Vector3d centre(0.7, -0.3, 0.25);
+  Matrix6d expected = Matrix6d::Zero();
+  for (const auto &constraint : workspace.planeInputs()) {
+    const Eigen::Vector3d r = constraint.head<3>() - centre;
+    const Eigen::Vector3d n = constraint.tail<3>();
+    Eigen::Matrix<double, 6, 1> row;
+    row.head<3>() = n;
+    row.tail<3>() = r.cross(n);
+    expected += row * row.transpose();
+  }
+  const mslam::PlaneInformation info =
+      workspace.informationAfter(Eigen::Affine3d::Identity(), centre);
+  EXPECT_EQ(info.count, workspace.planeInputs().size());
+  EXPECT_LT(relativeError(info.information, expected), 1e-12);
+}
+
+TEST(InformationPerConstraint, SmallestEigenvalueOfEachBlockOverTheCount) {
+  Matrix6d information = Matrix6d::Zero();
+  information.diagonal() << 50.0, 20.0, 30.0, 400.0, 100.0, 200.0;
+  // The blocks alone count: the coupling does not enter.
+  information(0, 3) = information(3, 0) = 7.0;
+  const mslam::InformationPerConstraint structure =
+      mslam::informationPerConstraint(information, 100);
+  EXPECT_DOUBLE_EQ(structure.translation, 0.2);
+  EXPECT_DOUBLE_EQ(structure.rotation, 1.0);
 }
 
 // The sigmas against their definition computed another way: H from the central
@@ -278,7 +311,7 @@ TEST(ScanTrust, MatchesAnIndependentComputation) {
   numerical.computeLinearSystem(x.data(), JTJ.data(), JTb.data(), cost);
   // rho = u + [t]x omega.
   Matrix6d to_left = Matrix6d::Identity();
-  to_left.topRightCorner<3, 3>() = skew(sensor);
+  to_left.topRightCorner<3, 3>() = mslam::hat(sensor);
   const Matrix6d H = to_left.transpose() * JTJ * to_left;
   double chi2 = 0.0;
   for (std::size_t i = 0; i < count; ++i) {

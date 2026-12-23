@@ -49,6 +49,7 @@ std::vector<std::size_t> LoopCloser::candidates(const PoseGraph &graph,
     near.resize(kMaxCandidates);
   }
   std::vector<std::size_t> ids;
+  ids.reserve(near.size());
   for (const auto &[distance, id] : near) {
     ids.push_back(id);
   }

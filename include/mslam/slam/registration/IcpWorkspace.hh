@@ -4,6 +4,7 @@
 #include "mslam/map/IMap.hh"
 #include "mslam/slam/ICorrespondenceFinder.hh"
 #include "mslam/slam/NormalEstimator.hh"
+#include "mslam/slam/SE3.hh"
 #include "mslam/slam/registration/OptimizerObserver.hh"
 #include "mslam/slam/registration/ScanTrust.hh"
 #include "mslam/utils/Parallel.hh"
@@ -73,19 +74,6 @@ struct NormalCacheStatistics {
     return *this;
   }
 };
-
-/// Whether a registration round moved the pose from @p before to @p after by
-/// less than 0.1 millimetre and 0.1 milliradian (se3Log of the relative pose):
-/// rounds that no longer move it are what ends an ICP loop early.
-///
-/// The registrations used to count rounds whose optimizer returned SMALL_DELTA
-/// instead. That status only says the round's own solve converged (its last
-/// tiny step was rejected on a rounding-level cost increase), not that the
-/// re-associated correspondences stopped moving the pose: point-to-point ICP
-/// on planar scenes converges every round while still sliding millimetres per
-/// round, and the old criterion stopped it after five rounds.
-bool isNegligibleRoundStep(const Eigen::Affine3d &before,
-                           const Eigen::Affine3d &after);
 
 /// Size of the pose change the first registration round of an Align() applied:
 /// the norms of the translation and rotation parts of
@@ -194,9 +182,7 @@ public:
   /// Point3PlaneDistance.
   std::size_t findPlaneConstraints(const IMap &map);
 
-  std::span<const Eigen::Matrix<double, 6, 1>> planeInputs() const {
-    return plane_inputs_;
-  }
+  std::span<const Vector6d> planeInputs() const { return plane_inputs_; }
   std::span<const double> planeOffsets() const { return plane_offsets_; }
 
   /// The current constraints (of the last findPlaneConstraints()) evaluated
@@ -254,7 +240,7 @@ private:
   const PointCloud *scan_ = nullptr;
   PointCloud source_;
   Correspondences correspondences_;
-  std::vector<Eigen::Matrix<double, 6, 1>> plane_inputs_;
+  std::vector<Vector6d> plane_inputs_;
   std::vector<double> plane_offsets_;
   RegistrationTimings timings_;
 };

@@ -10,8 +10,9 @@ opinion.
 
 ## Features
 
-- [ ] Parameter server: services to get and set parameters, with an option to
-  store them persistently. Not started.
+- [ ] Parameters in the viewer: view, edit and save the configuration, over
+  services to get and set parameters
+  ([below](#parameters-view-edit-and-save-from-the-viewer)). Not started.
 - [ ] Wheel odometry in the optimization, as a new residual group beside
   `lidar` / `imu` (`docs/arch.md` "Confidence", "Adding a sensor"). Not
   started.
@@ -100,6 +101,96 @@ From the step results in `docs/localization_history.md`; none was investigated.
   Mid360 sees it from 1.2 m) and the scene has no roof.
 - Moving people and vehicles in msim (time-aware ray caster).
 - Not checked: the simulator's camera on Linux (`MUJOCO_GL` egl / osmesa).
+
+## Parameters: view, edit and save from the viewer
+
+Idea of 2026-12-23; nothing is built. The live viewer (`client/`) shows the
+configuration the server runs with, edits it and can save it, so tuning needs no
+file editing on the server's machine. (The browser app in `viewer/` only opens
+PLY files and has no server.)
+
+### Where it stands
+
+- The configuration is read once, at startup (`JsonConfig::load`). `Slam`,
+  `SlamPipeline` and `Preprocessor` keep their own copies, and the map, the
+  threads and the sensor connection are built from it [code].
+- No RPC returns it: `GetStatus` gives only the strategy, the mode and the
+  sensor server's address [code].
+- There is a parser but no writer. Most checks are part of the parser, so they
+  need a file; only `validateDeskewTranslation` and `validateLocalization` take
+  a configuration [code].
+- Unknown keys are refused in `imu_extrinsic`, `pose_graph` and `localization`
+  only; elsewhere a misspelt optional key is ignored [code].
+
+### When a change can take effect [judgment]
+
+| When | Keys |
+| --- | --- |
+| Between two scans | `log_level`; `preprocessor` range, intensity and voxel size; the iterations and `max_correspondence_distance` of `slam`; `map.max_range`, `map.max_voxels` |
+| Next Reset (a new run) | the other `map` and `preprocessor` keys, `strategy`, `imu_fusion`, `num_threads`, `pose_graph`, `imu_extrinsic`, `imu_acceleration_scale` |
+| Next switch to localization | `localization` |
+| Restart of the program | `remote_scanner`, `imu`, `lidar`, `camera` |
+
+### Steps
+
+- [ ] **1. View.** `GetParameters` returns a list with, for each key, its name
+  (`map.resolution`), type, unit, description, allowed values, running value,
+  saved value, default and when a change takes effect. The viewer builds its
+  folder from the list, so a new key needs no change there.
+  - One table of keys in `src/config/` should feed the parser, the checks and
+    this list, or they drift apart [judgment].
+  - New `client/` files split as the other panels are: logic without viser, and
+    a thin panel. Hidden for a server without the RPC.
+- [ ] **2. Edit and save, for the next start.** `SetParameters` takes several
+  keys at once and accepts all or none, because some depend on each other
+  (`deskew_translation` needs `deskew`, `imu` and `points_per_second`). A
+  refusal names the key. The running SLAM is not touched yet, so no result can
+  change.
+  - The viewer marks the values that differ from the running ones and says what
+    they wait for.
+  - Save only to the place that belongs to the `-c` file, never to a path from
+    the client. Write a temporary file and rename it. Refuse without `-c`, on a
+    read-only folder, or when the file changed since it was read.
+  - The command-line options (`--mode`, `--map`, `--initial-pose`) are not
+    saved.
+- [ ] **3. Apply while running.** First at Reset, then between two scans for the
+  keys that allow it. A request with an id, applied by the SLAM thread, like
+  `SetMode`.
+  - This adds a command to the rule "Clients never alter the algorithm" in
+    `AGENTS.md`.
+  - A replay must be able to repeat it: log the scan index and the values, and
+    give `bench_slam` an option like `--switch N=mode`.
+  - The TUM header and the comments of `--save-map` are written at the end from
+    the start configuration (`main.cc`). They must tell what really ran.
+
+### How to save
+
+Rewriting `config/mslam.jsonc` with jsoncpp's writer keeps all its comments, but
+sorts the keys, so the group comments end up beside other keys, and by default
+prints 0.1 as 0.10000000000000001 (tried on 2026-12-23).
+
+- **A second file beside the first, with the changed keys only [judgment: the
+  better one].** The commented file stays as written, and deleting the second
+  returns to it. `JsonConfig` reads both, so `bench_slam` and `dense_cloud` run
+  what ran live. Each start must log which values came from it.
+- Or replace only the value's text in the original (jsoncpp gives its offsets).
+  One file, but keys that are absent or commented out have to be inserted.
+
+**Acceptance [judgment]:**
+
+- With nothing changed, the poses equal the references to the last digit, with
+  the panel open or closed.
+- After a save and a restart the server reports the saved values, and
+  `bench_slam` with the same configuration equals the live run.
+- An invalid value is refused by name; the running and saved values stay.
+
+**To decide (owner):**
+
+- The second file or the original.
+- Whether step 3 goes beyond Reset.
+- Who may write: the server has no authentication, so anyone who reaches its
+  port could change the configuration.
+- Whether the Mid360's `publisher_config.json` is included.
 
 ## Per-sensor confidence and pose covariance
 

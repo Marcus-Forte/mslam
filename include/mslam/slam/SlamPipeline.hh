@@ -249,8 +249,11 @@ public:
   /// told to reset, so every viewer's map and keyframe streams start a new
   /// epoch. In localization this leaves it: the Localizer and the frozen map
   /// are dropped, and the pipeline is in mapping (publishing the mode and a
-  /// status) with an empty map. No seed scans are run again. To keep the map
-  /// and look for the pose again, use setPose().
+  /// status) with an empty map. No seed scans are run again; with the pose
+  /// graph the origin keyframe is instead sealed after the first kInitScans
+  /// scans (if the motion has not sealed it before), so that a still sensor's
+  /// map is published. To keep the map and look for the pose again, use
+  /// setPose().
   void reset();
 
   /// End of a recording (pose-graph strategy; a no-op for odometry): seals the
@@ -480,6 +483,9 @@ private:
   /// the map_version whose poses it was last given.
   std::size_t keyframes_sent_ = 0;
   std::uint64_t keyframe_poses_map_version_ = 0;
+  /// Scans left until reset() wants the origin keyframe sealed; 0: none
+  /// pending. Seed scans do not count.
+  int origin_seal_countdown_ = 0;
 };
 
 } // namespace mslam

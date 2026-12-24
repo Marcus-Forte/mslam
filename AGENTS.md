@@ -76,6 +76,7 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - `msim` is a MuJoCo Mid360 + IMU simulator (uv, Python 3.13) serving the msensor gRPC protocol; user docs in `simulator/readme.md`. It runs on the macOS host only: `cd simulator && uv sync && uv run pytest`.
 - From the dev container mslam reaches it at `host.docker.internal:50051`. The viewer needs `uv run mjpython -m msim serve ...`.
 - The default `measured` scan pattern is built from `living_room_garden.pbscan`, which must be pulled from Git LFS.
+- `scenes/office.yaml` has people walking through it; `msim serve --no-people` gives the static scene.
 - Use the `test/integration/mslam_sim*.jsonc` configs (`min_intensity` 0) for localization runs on it, not the Mid360 ones.
 
 ## Known open issues

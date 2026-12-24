@@ -25,11 +25,15 @@ YAML format (lengths in metres, angles in degrees, z up):
         openings: [{edge: 1, at: 2.5, width: 1.0, height: 2.1}]   # edge i = pts[i] -> pts[i+1]
     boxes:                    # free-standing obstacles
       - {name: crate, center: [2, 2], size: [0.6, 0.6, 0.8], yaw_deg: 30, z: 0.0}
+    people:                   # walkers (see `people.py`); path in x, y on the floor (z = 0)
+      - {name: ann, path: [[1, 1], [5, 1], [5, 4]]}         # there and back
+      - {name: bob, path: [[1, 4], [3, 4], [3, 2]], loop: true,   # round and round
+         speed: 1.2, start: 0.0, height: 1.75}              # defaults: m/s, s into the walk at time 0, m
 
 Surface reflectivity (diffuse reflectance at the Mid360's 905 nm, 0..1; see `reflectivity.py`):
 
-    reflectivity: {wall: 0.4, floor: 0.2, ceiling: 0.45, obstacle: 0.3}   # per-kind defaults (these values)
-    walls:   [{from: .., to: .., reflectivity: 0.1}]                      # per wall / room / box override
+    reflectivity: {wall: 0.4, floor: 0.2, ceiling: 0.45, obstacle: 0.3, person: 0.4}   # per-kind defaults (these)
+    walls:   [{from: .., to: .., reflectivity: 0.1}]                      # per wall / room / box / person override
     boxes:   [{name: sign, ..., retroreflective: true}]                    # retro-reflector: intensity 151..255
 
 Appearance in the viewer (optional; the LiDAR never uses it, `reflectivity` is what sets the intensity):
@@ -37,6 +41,7 @@ Appearance in the viewer (optional; the LiDAR never uses it, `reflectivity` is w
     colors: {floor: [0.6, 0.6, 0.55], obstacle: [0.5, 0.4, 0.3]}           # RGB 0..1, per-kind defaults
     boxes:   [{name: crate, ..., color: [0.7, 0.5, 0.3],                   # per wall / room / box
                faces: {-y: img/front.png, +z: img/top.png}}]               # images on faces, boxes only
+    people:  [{name: ann, ..., color: [0.2, 0.4, 0.7]}]                    # the torso; the legs are darker
     floor_image: img/floor.png                                             # the whole floor slab, margin included
 
 `faces` are in the box's own axes; paths are relative to the scene file. Images are square PNGs, all of one
@@ -56,6 +61,8 @@ from xml.sax.saxutils import quoteattr
 import numpy as np
 import yaml
 
+from .people import HEIGHT, PARTS, Person, body_name
+
 SLAB = 0.1  # thickness of the floor and ceiling slabs
 
 
@@ -74,11 +81,11 @@ class Box:
     faces: dict[str, str] = field(default_factory=dict)   # viewer only, face ("+x".."-z") -> PNG path
 
 
-KINDS = ("wall", "obstacle", "floor", "ceiling")
+KINDS = ("wall", "obstacle", "floor", "ceiling", "person")
 # Defaults per kind, calibrated so that the `two_rooms_loop` run has about the median intensity of the real
 # `living_room_garden` recording (48); real indoor surfaces read darker than their nominal reflectance would
 # suggest (a white wall at 80 % would read 120 head-on, the recording's 99th percentile is 99).
-DEFAULT_REFLECTIVITY = {"wall": 0.4, "floor": 0.2, "ceiling": 0.45, "obstacle": 0.3}
+DEFAULT_REFLECTIVITY = {"wall": 0.4, "floor": 0.2, "ceiling": 0.45, "obstacle": 0.3, "person": 0.4}
 # Box face -> the file attribute of a MuJoCo cube texture that covers it (texuniform="false").
 FACE_FILES = {"+x": "fileright", "-x": "fileleft", "+y": "fileup", "-y": "filedown", "+z": "filefront", "-z": "fileback"}
 
@@ -90,6 +97,12 @@ class Scene:
     wall_height: float = 2.8
     start_position: tuple[float, float, float] = (0.0, 0.0, 1.0)
     start_yaw: float = 0.0  # rad
+    people: list[Person] = field(default_factory=list)   # they move, so they are not in `boxes`
+
+    def materials(self) -> list[tuple[float, bool]]:
+        """(reflectivity, retro) of every surface a caster can report: the boxes, then each person's PARTS."""
+        return ([(b.reflectivity, b.retro) for b in self.boxes]
+                + [(p.reflectivity, p.retro) for p in self.people for _ in PARTS])
 
     # ---- geometry queries -------------------------------------------------
     def solids(self) -> list[Box]:
@@ -126,9 +139,10 @@ class Scene:
 
     # ---- MJCF ---------------------------------------------------------------
     def to_mjcf(self) -> str:
-        """MJCF with one box geom per Box plus a mocap body `sensor` (no physics is run)."""
+        """MJCF with one box geom per Box plus a mocap body `sensor` and one per body part of the people (no physics
+        is run). A geom is named `<kind>_<surface index>`, the index being that of `materials`."""
         colors = {"wall": "0.75 0.72 0.65 1", "obstacle": "0.55 0.40 0.30 1",
-                  "floor": "0.35 0.38 0.40 1", "ceiling": "0.8 0.85 0.9 0.12"}
+                  "floor": "0.35 0.38 0.40 1", "ceiling": "0.8 0.85 0.9 0.12", "person": "0.25 0.45 0.70 1"}
         light = '    <light pos="0 0 6" dir="0 0 -1" diffuse="0.8 0.8 0.8"/>'
         headlight = ""
         if any(b.color or b.faces for b in self.boxes):   # even light, so that the colours read as given
@@ -162,10 +176,26 @@ class Scene:
             '      <geom name="sensor_body" type="box" size="0.06 0.06 0.04" rgba="0.9 0.2 0.1 1" contype="0" conaffinity="0"/>',
             '      <geom name="sensor_nose" type="box" pos="0.09 0 0" size="0.04 0.02 0.02" rgba="1 1 0.1 1" contype="0" conaffinity="0"/>',
             '    </body>',
+            *self._people_mjcf(tuple(float(v) for v in colors["person"].split()[:3])),
             '  </worldbody>',
             '</mujoco>',
         ]
         return "\n".join(lines) + "\n"
+
+    def _people_mjcf(self, default_color: tuple[float, float, float]) -> list[str]:
+        """One mocap body per body part, at its place at time 0 (`people.MocapPeople` moves them)."""
+        lines, surface = [], len(self.boxes)
+        for i, person in enumerate(self.people):
+            pose = person.pose(0.0)
+            for part, half in zip(PARTS, person.half):
+                rgb = [min(1.0, part.shade * c) for c in person.color or default_color]
+                lines += ['    <body name="%s" mocap="true" pos="%.6f %.6f %.6f" euler="0 0 %.9f">'
+                          % (body_name(i, part), *person.part_center(part, pose), pose[2]),
+                          '      <geom name="person_%d" type="box" size="%.6f %.6f %.6f" rgba="%.3f %.3f %.3f 1" '
+                          'contype="0" conaffinity="0"/>' % (surface, *half, *rgb),
+                          '    </body>']
+                surface += 1
+        return lines
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +358,12 @@ def _obstacles(d: dict[str, Any], base: Path, surfaces: _Surfaces) -> list[Box]:
     return boxes
 
 
+def _people(d: dict[str, Any], surfaces: _Surfaces) -> list[Person]:
+    return [Person(str(p.get("name", f"person{i}")), p["path"], _num(p, "speed", 1.2), bool(p.get("loop", False)),
+                   _num(p, "start", 0.0), _num(p, "height", HEIGHT), *surfaces.of(p, "person", f"people[{i}]"))
+            for i, p in enumerate(d.get("people", []) or [])]
+
+
 def _add_floor_and_ceiling(scene: Scene, d: dict[str, Any], base: Path, surfaces: _Surfaces,
                            center: np.ndarray, half: np.ndarray) -> None:
     """The two slabs (unless switched off), over the walls' bounds plus the margin."""
@@ -354,7 +390,7 @@ def scene_from_dict(d: dict[str, Any], base: str | Path = ".") -> Scene:
     if not boxes:
         raise ValueError("scene has no walls, rooms or boxes")
 
-    scene = Scene(name=name, boxes=boxes, wall_height=height)
+    scene = Scene(name=name, boxes=boxes, wall_height=height, people=_people(d, surfaces))
     lo, hi = scene.bounds_xy()
     margin = float(d.get("margin", 1.0))
     c = (lo + hi) / 2.0

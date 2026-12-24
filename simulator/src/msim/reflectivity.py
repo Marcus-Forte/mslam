@@ -37,15 +37,15 @@ RANGE_EXPONENT = math.log(RANGE_AT_80_PERCENT / RANGE_AT_10_PERCENT) / math.log(
 
 @dataclass
 class ReflectivityModel:
-    reflectivity: np.ndarray        # (n_surfaces,) diffuse reflectance, 0..1, indexed like `Scene.boxes`
+    reflectivity: np.ndarray        # (n_surfaces,) diffuse reflectance, 0..1, indexed like `Scene.materials`
     retro: np.ndarray               # (n_surfaces,) bool
     noise: float = 0.0              # relative std of the reported reflectivity (speckle), 0 = off
     range_at_10: float = RANGE_AT_10_PERCENT
 
     @classmethod
     def from_scene(cls, scene: Scene, noise: float = 0.0) -> "ReflectivityModel":
-        return cls(np.array([b.reflectivity for b in scene.boxes], float),
-                   np.array([b.retro for b in scene.boxes], bool), noise)
+        reflectivity, retro = zip(*scene.materials())
+        return cls(np.array(reflectivity, float), np.array(retro, bool), noise)
 
     @classmethod
     def uniform(cls, n_surfaces: int, reflectivity: float = 0.4) -> "ReflectivityModel":

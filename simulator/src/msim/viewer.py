@@ -21,6 +21,7 @@ import numpy as np
 from .engine import GroundTruth, SimEngine
 from .geometry import quat_from_rot
 from .motion import Command, GameController
+from .people import MocapPeople
 from .scene import Scene
 from .sensors import ScanData
 
@@ -115,6 +116,7 @@ def run_viewer(scene: Scene, engine: SimEngine, keyboard: KeyboardControl | None
     data = mujoco.MjData(model)
     body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "sensor")
     mocap = model.body_mocapid[body]
+    people = MocapPeople(scene.people, model)
     print(HELP if keyboard else "Scripted trajectory: watching only.")
     identity = np.eye(3).flatten()
     drawn = -1
@@ -127,6 +129,7 @@ def run_viewer(scene: Scene, engine: SimEngine, keyboard: KeyboardControl | None
             if k is not None:
                 data.mocap_pos[mocap] = k.p
                 data.mocap_quat[mocap] = quat_from_rot(k.R)
+                people.place(data, (engine.latest_t_ns - engine.cfg.start_ns) * 1e-9)
             if keyboard:
                 keyboard.tick()
             with handle.lock():

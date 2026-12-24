@@ -46,7 +46,8 @@ class LidarModel:
         pose = history.sample(times)  # every point is fired from the pose at its own time
         d_sensor = self.pattern.directions(index, self.points_per_scan)
         d_world = np.einsum("nij,nj->ni", pose.R, d_sensor)
-        r, cos, surface = self.caster.cast(pose.p, d_world, self.min_range, self.max_range)
+        t = (times - history.start_ns) * 1e-9         # and meets the people where they are at that time
+        r, cos, surface = self.caster.cast(pose.p, d_world, self.min_range, self.max_range, t)
         model = self.reflectivity
         if model is None:
             model = self.reflectivity = ReflectivityModel.uniform(self.caster.n_surfaces)

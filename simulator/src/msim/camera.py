@@ -15,7 +15,7 @@ where the pixel with index (col, row) covers [col, col + 1) x [row, row + 1) and
 in the pixel-centre convention (OpenCV, centres at integers) that is cx = (width - 1) / 2, cy = (height - 1) / 2.
 The vertical field of view is `fovy`, the horizontal one follows from the aspect ratio (square pixels). Ideal lens: no
 distortion, no rolling shutter, no motion blur, no exposure. A frame is one instant (global shutter): the pose of the
-history at the frame's own timestamp.
+history at the frame's own timestamp, and the people where they are then.
 
 The sensor's own marker geoms (`sensor_body`, `sensor_nose`, which follow the mocap body) are moved to a geom group
 that is not drawn, so they never show up, neither at the camera's place nor at the start pose. Only the renderer's own
@@ -37,6 +37,7 @@ import numpy as np
 from .errors import StartupError
 from .geometry import quat_from_rot, rot_from_yaw_pitch
 from .history import PoseHistory
+from .people import MocapPeople
 from .scene import Scene
 
 CAMERA_NAME = "msim_camera"
@@ -130,12 +131,14 @@ class CameraRenderer:
 
     def __init__(self, scene: Scene, cfg: CameraConfig) -> None:
         self.cfg = cfg
+        self._scene = scene
         self._mjcf = _mjcf_with_camera(scene.to_mjcf(), cfg)
         self._r_sensor_mj = cfg.rotation_sensor_optical() @ _OPTICAL_TO_MUJOCO
         self._p_sensor = np.asarray(cfg.position, dtype=np.float64)
         self._model = None
         self._data = None
         self._renderer = None
+        self._people: MocapPeople | None = None
 
     def open(self) -> None:
         try:
@@ -153,6 +156,7 @@ class CameraRenderer:
         except Exception as e:   # no display, no GL driver, no permission: the message depends on the platform
             raise StartupError(self._gl_message(e)) from e
         self._model, self._data, self._renderer = model, mujoco.MjData(model), renderer
+        self._people = MocapPeople(self._scene.people, model)
 
     @staticmethod
     def _gl_message(e: Exception) -> str:
@@ -167,6 +171,7 @@ class CameraRenderer:
         model, data = self._model, self._data
         model.cam_pos[0] = p_ws + r_ws @ self._p_sensor
         model.cam_quat[0] = quat_from_rot(r_ws @ self._r_sensor_mj)
+        self._people.place(data, (t_ns - history.start_ns) * 1e-9)
         mujoco.mj_kinematics(model, data)
         mujoco.mj_camlight(model, data)   # cam_xpos / cam_xmat
         self._renderer.update_scene(data, camera=CAMERA_NAME)

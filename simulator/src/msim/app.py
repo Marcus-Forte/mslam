@@ -48,6 +48,7 @@ class SimOptions:
     exit_when_done: bool = False
     backpressure: str = "auto"         # auto = block when unpaced, drop when paced
     start_ns: int = 1_000_000_000_000
+    people: bool = True                # False = leave the scene's walkers out
     show_points: bool = True
     show_ui: bool = False              # viewer: show MuJoCo's left/right panels
     limits: Limits = field(default_factory=Limits)
@@ -58,6 +59,8 @@ class Simulation:
     def __init__(self, opts: SimOptions) -> None:
         self.opts = opts
         self.scene: Scene = load_scene(opts.scene)
+        if not opts.people:
+            self.scene.people.clear()
         self.controller: GameController | None = None   # only when flown by keyboard
         self.motion = self._make_motion()
         lidar = self._make_lidar()

@@ -16,13 +16,15 @@ the sensor is. It does so all the time, not only at the start: whenever an image
 shows a known landmark with very high confidence, the pose of the system is
 updated from it.
 
-The aim is the right place in the map and nothing else: no loop closure, no pose
-graph, no camera term in the odometry. The earlier text, with loop closure from
-images and a comparison of map formats, is at commit `6c0a277`.
+The aim is the right place in the map and nothing else: no loop closure from
+images, no change to the pose graph, no camera term in the odometry. The earlier
+text, with loop closure from images and a comparison of map formats, is at
+commit `6c0a277`.
 
-A **landmark** is an image stored with the map, together with the pose it was
-taken from. Landmarks come from the mapping run and, like the frozen map, do not
-change while localizing.
+A **landmark** is a keyframe with an image. Keyframes come from the mapping run,
+are stored beside the map and, like the frozen map, do not change while
+localizing. The two have different jobs: the scan is matched against the merged
+cloud, the image against the keyframes.
 
 **Principle [judgment]: the image finds the place, the scan makes it exact.**
 The landmark's pose becomes a hint with a small search window. Today's scan
@@ -30,7 +32,9 @@ alignment refines it, and may refuse it.
 
 - The image has to be right about the place, not precise: from hints within
   0.5 m and 15 deg the alignment found the start in 125 of 126 runs (readme,
-  "The origin and the map frame").
+  "The origin and the map frame"). By default a keyframe opens every 0.5 m or
+  15 deg, so near the mapped path the pose of the right keyframe should already
+  be good enough [judgment].
 - With a small window only the landmark's place is searched, so the image also
   decides between two places that fit the scan equally well.
 
@@ -56,10 +60,14 @@ Checked against the code on 2026-12-24.
   near hint the alignment alone takes about 30 of the 48 ms a scan has, on the
   dev machine (readme, "The real-time deadline"); the Pi 5 is not measured. Both
   can run beside it: the frozen map allows concurrent readers [code].
+- **A keyframe has all but the image [code]:** a pose that loop closure
+  corrects, a stamp, and `view`, the cloud of everything it saw, thinned to one
+  point per voxel. But only the `pose_graph` strategy makes keyframes, and they
+  are dropped at the end of a run and at a switch to localization: `--save-map`
+  writes the merged cloud alone.
 - **No image reaches the `Localizer`.** Frames stop at `CameraRelay`, carry no
   intrinsics or mounting pose, and are skipped in a replay (`replayRecording()`)
-  [code]. The map is a PLY without images, and no recording in `test/data/` has
-  frames.
+  [code]. No recording in `test/data/` has frames.
 - **A camera knows a place only when it faces about the same way**, while the
   Mid360 sees all around. An aisle has to be mapped in both directions to be
   known in both.
@@ -70,19 +78,28 @@ Checked against the code on 2026-12-24.
   ([Camera](#camera)); frames as an input beside the LiDAR and the IMU, paired
   by stamp, live and in `bench_slam`. `CameraRelay` stays as it is, for the
   viewer.
-- [ ] **2. Landmarks in the map.** First offline: a tool like `dense_cloud` that
-  takes a recording with frames (`remote_recorder --camera`) and its TUM
-  trajectory. It picks images along the way and stores each with the pose at its
-  own stamp and the points it sees. `--map` then takes this folder or, as today,
-  a bare PLY.
+- [ ] **2. Keyframes with images, beside the map.** `bench_slam --save-map
+  <folder>` writes `map.ply` as today and, after a `pose_graph` run, each
+  keyframe with its pose, its `view` (`PoseGraphResult` does not hand it out yet
+  [code]) and its image. `--map` takes the folder or, as today, a bare PLY,
+  which has no landmarks.
+  - The image is the sharpest frame taken while the keyframe was open. It is
+    optional: all of them may be blurred or show a blank wall.
+  - It keeps its own stamp and its offset from the keyframe, because the two are
+    not taken at the same moment.
+  - Images are linked to keyframes by id, in a store of their own and not in the
+    pose graph's data, so a late or missing frame cannot delay or change the
+    mapping.
+  - Later live: `mslam --save-map`, and a switch from mapping to localization
+    that keeps the session's keyframes.
   - Format [judgment]: the
     [LaMAR Capture](https://github.com/microsoft/lamar-benchmark/blob/main/CAPTURE.md)
     layout beside `map.ply`. It is text, PLY and JPEG, so it needs no new
     dependency.
 - [ ] **3. The matcher and its confidence, offline.** For the images of a second
   run: how often is a landmark found, and is it ever the wrong place?
-  - Confidence is the PnP inliers (depth from the landmark's points, as hloc
-    does with
+  - Confidence is the PnP inliers (depth from the keyframe's `view` if that is
+    dense enough; hloc takes it from
     [laser scans](https://github.com/cvg/Hierarchical-Localization/blob/master/hloc/localize_inloc.py)),
     the lead over the second-best place, and several images in a row that agree.
     Set the threshold so that no wrong place passes: a missed landmark costs
@@ -93,8 +110,8 @@ Checked against the code on 2026-12-24.
     MIT), and [MegaLoc](https://github.com/gmberton/MegaLoc) (MIT, much heavier)
     as the upper bound. Time them on the Pi 5 beside a running `mslam`, because
     the matcher never stops.
-  - Needs real recordings: in msim only some surfaces of `fab` have photo
-    textures.
+  - Needs real recordings with frames (`remote_recorder --camera`): in msim only
+    some surfaces of `fab` have photo textures.
 - [ ] **4. Start and recovery.** In Initializing, Lost and WaitingForPose a
   confident landmark starts the alignment at its pose, as `SetPose` does. The
   sensor must stand still for it, as today.
@@ -113,6 +130,8 @@ Checked against the code on 2026-12-24.
 - With the camera off, or a map without landmarks, the poses equal today's to
   the last digit. With landmarks, so do the poses of a run that never left the
   right place.
+- A mapping run gives the same poses and the same `map.ply` with images as
+  without.
 - Without an initial pose, the start is found wherever the map has landmarks,
   and refused in the map of another place.
 - A run that leaves the map and comes back localizes itself again, without a
@@ -125,10 +144,10 @@ Checked against the code on 2026-12-24.
 **To decide (owner):**
 
 - Whether tags come first. An
-  [AprilTag](https://github.com/AprilRobotics/apriltag) at a known place is a
-  landmark without a matcher: its number says which one it is. With a few of
-  them (in msim, pictures on boxes) steps 4 and 5 can be built and tested before
-  step 3 is solved. Proposed: yes.
+  [AprilTag](https://github.com/AprilRobotics/apriltag) at a known place does a
+  landmark's job without a matcher: its number says which one it is. With a few
+  of them (in msim, pictures on boxes) steps 4 and 5 can be built and tested
+  before step 3 is solved. Proposed: yes.
 - Whether a landmark may move the pose when the scan does not confirm it, for
   example after the furniture was moved. Proposed: no.
 - Dependencies: OpenCV for features and PnP, ONNX Runtime for a learned
@@ -138,8 +157,9 @@ Checked against the code on 2026-12-24.
 
 ## Features
 
-- [ ] Self-localization from camera landmarks: in localization mode an image of
-  a known place gives the pose, at the start and at any time after
+- [ ] Self-localization from camera landmarks, which are keyframes with images
+  stored beside the map: in localization mode an image of a known place gives
+  the pose, at the start and at any time after
   ([above](#self-localization-from-camera-landmarks)). Not started.
 - [ ] Parameters in the viewer: view, edit and save the configuration, over
   services to get and set parameters

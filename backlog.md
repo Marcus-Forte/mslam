@@ -8,8 +8,139 @@ known limits are in `AGENTS.md`, "Known open issues".
 Tags: **[code]** read in the source, **[computed]** derived, **[judgment]**
 opinion.
 
+## Self-localization from camera landmarks
+
+Rescoped on 2026-12-24 from the keyframe-map idea of 2026-12-23; nothing is
+built. In localization mode the camera tells the `Localizer` where in the map
+the sensor is. It does so all the time, not only at the start: whenever an image
+shows a known landmark with very high confidence, the pose of the system is
+updated from it.
+
+The aim is the right place in the map and nothing else: no loop closure, no pose
+graph, no camera term in the odometry. The earlier text, with loop closure from
+images and a comparison of map formats, is at commit `6c0a277`.
+
+A **landmark** is an image stored with the map, together with the pose it was
+taken from. Landmarks come from the mapping run and, like the frozen map, do not
+change while localizing.
+
+**Principle [judgment]: the image finds the place, the scan makes it exact.**
+The landmark's pose becomes a hint with a small search window. Today's scan
+alignment refines it, and may refuse it.
+
+- The image has to be right about the place, not precise: from hints within
+  0.5 m and 15 deg the alignment found the start in 125 of 126 runs (readme,
+  "The origin and the map frame").
+- With a small window only the landmark's place is searched, so the image also
+  decides between two places that fit the scan equally well.
+
+| State | Today | With a confident landmark |
+| --- | --- | --- |
+| Initializing | one hint: the config, the command line or `SetPose` | its pose is the first hint |
+| Tracking | nothing checks the place | same place: nothing changes; another place: the pose moves there |
+| Lost, WaitingForPose | usually only a `SetPose` brings the pose back | it does what `SetPose` does |
+
+### Where it stands
+
+Checked against the code on 2026-12-24.
+
+- **A wrong place can look right.** Lost is decided from the scan's matched
+  fraction and RMS alone [code], so in the wrong one of two rooms of the same
+  shape the pose would track without a warning.
+- **Today's way in needs a still sensor.** The start window is 10 scans, about
+  0.5 s, without motion, and the estimator then restarts at zero velocity
+  [code]. For an update while moving, `Slam::changeFrame()` moves the pose and
+  keeps the velocity and the biases; today only the switch to localization uses
+  it [code].
+- **Matching and alignment are too slow for the SLAM thread [judgment].** From a
+  near hint the alignment alone takes about 30 of the 48 ms a scan has, on the
+  dev machine (readme, "The real-time deadline"); the Pi 5 is not measured. Both
+  can run beside it: the frozen map allows concurrent readers [code].
+- **No image reaches the `Localizer`.** Frames stop at `CameraRelay`, carry no
+  intrinsics or mounting pose, and are skipped in a replay (`replayRecording()`)
+  [code]. The map is a PLY without images, and no recording in `test/data/` has
+  frames.
+- **A camera knows a place only when it faces about the same way**, while the
+  Mid360 sees all around. An aisle has to be mapped in both directions to be
+  known in both.
+
+### Steps
+
+- [ ] **1. Images into the pipeline.** The intrinsics and the mounting pose
+  ([Camera](#camera)); frames as an input beside the LiDAR and the IMU, paired
+  by stamp, live and in `bench_slam`. `CameraRelay` stays as it is, for the
+  viewer.
+- [ ] **2. Landmarks in the map.** First offline: a tool like `dense_cloud` that
+  takes a recording with frames (`remote_recorder --camera`) and its TUM
+  trajectory. It picks images along the way and stores each with the pose at its
+  own stamp and the points it sees. `--map` then takes this folder or, as today,
+  a bare PLY.
+  - Format [judgment]: the
+    [LaMAR Capture](https://github.com/microsoft/lamar-benchmark/blob/main/CAPTURE.md)
+    layout beside `map.ply`. It is text, PLY and JPEG, so it needs no new
+    dependency.
+- [ ] **3. The matcher and its confidence, offline.** For the images of a second
+  run: how often is a landmark found, and is it ever the wrong place?
+  - Confidence is the PnP inliers (depth from the landmark's points, as hloc
+    does with
+    [laser scans](https://github.com/cvg/Hierarchical-Localization/blob/master/hloc/localize_inloc.py)),
+    the lead over the second-best place, and several images in a row that agree.
+    Set the threshold so that no wrong place passes: a missed landmark costs
+    nothing, the next one comes.
+  - Compare a bag of words ([DBoW2](https://github.com/dorian3d/DBoW2), its own
+    BSD-like licence) with a learned descriptor
+    ([EigenPlaces](https://github.com/gmberton/EigenPlaces) with a ResNet-18,
+    MIT), and [MegaLoc](https://github.com/gmberton/MegaLoc) (MIT, much heavier)
+    as the upper bound. Time them on the Pi 5 beside a running `mslam`, because
+    the matcher never stops.
+  - Needs real recordings: in msim only some surfaces of `fab` have photo
+    textures.
+- [ ] **4. Start and recovery.** In Initializing, Lost and WaitingForPose a
+  confident landmark starts the alignment at its pose, as `SetPose` does. The
+  sensor must stand still for it, as today.
+- [ ] **5. While tracking.** When a confident landmark says another place than
+  the tracked pose, by more than the image's own error:
+  - align the last scans there, put together with the tracked motion because
+    there is no still window. They must fit about as well as at the tracked
+    pose, or better [judgment];
+  - move the pose by the difference at the image's stamp
+    (`Slam::changeFrame()`), so the time the matching took does not matter;
+  - log each update and count it in the status, as one number.
+
+**Acceptance [judgment]:**
+
+- No update to a wrong place, in any run.
+- With the camera off, or a map without landmarks, the poses equal today's to
+  the last digit. With landmarks, so do the poses of a run that never left the
+  right place.
+- Without an initial pose, the start is found wherever the map has landmarks,
+  and refused in the map of another place.
+- A run that leaves the map and comes back localizes itself again, without a
+  `SetPose`.
+- Started in the wrong one of two rooms of the same shape (a new msim scene),
+  the next landmark puts the pose right while the sensor moves.
+- Live equals replay: a match takes effect at a scan fixed by the stamps, not
+  when it happens to be ready, and RANSAC has a fixed seed.
+
+**To decide (owner):**
+
+- Whether tags come first. An
+  [AprilTag](https://github.com/AprilRobotics/apriltag) at a known place is a
+  landmark without a matcher: its number says which one it is. With a few of
+  them (in msim, pictures on boxes) steps 4 and 5 can be built and tested before
+  step 3 is solved. Proposed: yes.
+- Whether a landmark may move the pose when the scan does not confirm it, for
+  example after the furniture was moved. Proposed: no.
+- Dependencies: OpenCV for features and PnP, ONNX Runtime for a learned
+  descriptor. Either would sit in an optional library, so `slam` links neither.
+- Where recordings and maps with images live. They show people and rooms, and
+  this repository is public, Git LFS included.
+
 ## Features
 
+- [ ] Self-localization from camera landmarks: in localization mode an image of
+  a known place gives the pose, at the start and at any time after
+  ([above](#self-localization-from-camera-landmarks)). Not started.
 - [ ] Parameters in the viewer: view, edit and save the configuration, over
   services to get and set parameters
   ([below](#parameters-view-edit-and-save-from-the-viewer)). Not started.
@@ -23,9 +154,24 @@ opinion.
 - [ ] IMU extrinsic: carry it with the recordings, simulate it, time offset
   ([below](#lidarimu-extrinsics-mid360)).
 - [ ] Camera: intrinsics and mounting pose, on-board camera ([below](#camera)).
-- [ ] Localization that finds itself in a map from points and images: maps that
-  keep keyframes with images, loop closure from images
-  ([below](#keyframe-maps-with-images-loops-and-self-localization)).
+- [ ] Localization start anywhere in the map from points alone, without a hint
+  or a camera. In a house-sized map a config change already does it: 55 of 56
+  starts found, none wrong, in 1.2 to 1.6 s at 2 threads on the dev machine
+  (`docs/engineering_notes.md`, "Whole-map start from points alone"). Nothing is
+  built.
+  - A setting that makes the whole map the search window (a missing
+    `initial_pose` means the map's origin today), also to bring a Lost pose back
+    once the sensor is still.
+  - First measure other starts, because all of these were at the same spot of
+    their map (`two_rooms_relocalize.yaml`, recordings cut to begin elsewhere),
+    similar rooms (msim's `office`) and the Pi 5.
+  - Compare the accepted poses of all hints before taking one: `Localizer` stops
+    at the first [code].
+  - If the scoring does not scale:
+    [MapClosures](https://github.com/PRBonn/MapClosures) (MIT, C++ with OpenCV;
+    matches bird's-eye images of the points, by default in 0.5 m cells) or
+    [3D-BBS](https://github.com/KOKIAOKI/3d_bbs) (MIT; branch and bound over the
+    whole map; has a CPU build, but publishes only GPU times).
 
 ## Open issues
 
@@ -74,8 +220,9 @@ From the step results in `docs/localization_history.md`; none was investigated.
   against 0.67 mm with the simulator configs.
 - **A Lost pose usually cannot recover by itself** (Step 4e): outside the map
   the pose diverges, and back inside the recover gates are never met, so the way
-  back is a `SetPose`. The Lost and recover values are untuned. Step 1 of
-  [the keyframe-map idea](#keyframe-maps-with-images-loops-and-self-localization) would bring it back.
+  back is a `SetPose`. The Lost and recover values are untuned.
+  [Camera landmarks](#self-localization-from-camera-landmarks) would bring it
+  back, and so would the start from points alone (under [Features](#features)).
 
 ### msensor and the simulator
 
@@ -326,137 +473,6 @@ estimator uses no images.
 - [ ] Check on real hardware: a real camera end to end, and that image and scan
   stamps are comparable. `OpenCvCamera` stamps on the host's wall clock (msensor
   `24dbd8b`), which a Mid360 follows only when the host is its PTP master.
-- Loop closure and localization from images:
-  [Keyframe maps with images](#keyframe-maps-with-images-loops-and-self-localization).
-
-## Keyframe maps with images: loops and self-localization
-
-Idea of 2026-12-23; nothing is built. Localization mode gets a map and, when
-known, a rough pose, and finds itself from what it has: points, images, later
-GNSS or a tag. So the map keeps its keyframes, with their images, beside the
-point cloud. The same image matching proposes loop closures while mapping.
-
-**Principle [judgment]: images propose, points decide.** An image names the
-keyframes that look like the current view and gives a rough relative pose. The
-LiDAR checks of today then accept or refuse it: the gates of `InitialAligner` in
-localization, the ICP of `LoopCloser` in mapping. A wrong match is refused like
-any wrong hint: it costs time, not the pose.
-[LVI-SAM](https://arxiv.org/abs/2104.10831) and
-[RTAB-Map](https://arxiv.org/abs/2403.06341) use this order too: the image finds
-the loop, the scan refines it. One exception: when a start fits two places
-equally well (`ambiguous`, refused today), the image may choose.
-
-### Where it stands
-
-- **Points alone already find the start in a house-sized map**, with a config
-  change only: a search window over the map and more refinements. 55 of 56
-  starts were found, none wrong, in 1.2 to 1.6 s at 2 threads on the dev
-  machine; in the wrong map all 28 were refused. But every start was at the same
-  spot of its map (`docs/engineering_notes.md`, "Whole-map start from points
-  alone").
-- So images are for what points cannot do: aisles or rooms of the same shape,
-  maps too large to search, and loops after more drift than the search radius.
-- A camera knows a place only when it faces about the same way, while the Mid360
-  sees all around. On the way back along an aisle the points must do it.
-- Missing in the code [code]:
-  - Localization has one hint. `Localizer` takes a list, but stops at the first
-    accepted one, so it would not notice a second place that also fits.
-  - A Lost pose comes back only by `SetPose`.
-  - `LoopCloser` tries one keyframe, the nearest within 2 m of the drifted pose,
-    so a loop after more drift is never tried.
-  - `--save-map` writes the merged cloud only. The keyframes, their clouds and
-    the graph's edges are dropped.
-  - Images stop at `CameraRelay`, without intrinsics or a mounting pose.
-
-### Map format
-
-Known formats, read on the web on 2026-12-23:
-
-| Format | Holds | Problem for us | Use |
-| --- | --- | --- | --- |
-| [LaMAR Capture](https://github.com/microsoft/lamar-benchmark/blob/main/CAPTURE.md) | text files, PLY clouds and JPEG images with stamps, camera models, mounting poses, trajectory with covariance, several sessions | no graph edges; Python only | **base of ours** |
-| [kapture](https://github.com/naver/kapture/blob/main/kapture_format.adoc) | the same idea, plus GNSS, Wi-Fi and image descriptors | no graph edges; its stamps are uint32, ours are ns | convert from Capture |
-| [COLMAP](https://colmap.github.io/format.html) | cameras, image poses, sparse points | no stamps, no cloud per keyframe, no edges | export, for [hloc](https://github.com/cvg/Hierarchical-Localization) and Gaussian splatting |
-| [RTAB-Map `.db`](https://github.com/introlab/rtabmap/blob/master/corelib/src/resources/DatabaseSchema.sql.in) | everything, in one SQLite file: image, scan, calibration and pose per node, links with their information | the encoding of the data is defined only in its source | compare results, borrow ideas |
-| [E57](https://www.loc.gov/preservation/digital/formats/fdd/fdd000563.shtml) (ASTM E2807) | scans and images, each with its pose | no edges; lens distortion only as an extension | export, for survey tools and CloudCompare |
-| [maplab](https://github.com/ethz-asl/maplab), [GLIM](https://github.com/koide3/glim) | pose graph and clouds; images only in maplab | tied to their own code | borrow ideas |
-| [MCAP](https://mcap.dev/spec) | any stamped messages | a container for recordings, not a map | could replace `.pbscan` |
-
-**Proposal [judgment]:** a folder in the Capture layout, plus what it lacks
-(marked `+`). It is text, PLY and JPEG, so it needs no new dependency and any
-tool can read it, and its poses are sensor-to-world, like ours.
-
-```
-map.ply            + the merged cloud, as today (--map still takes a bare PLY)
-map.json           + version, provenance, hash of map.ply
-sensors.txt          camera model and intrinsics
-rigs.txt             mounting poses of the sensors
-trajectories.txt     a pose per keyframe and per image, stamps in ns
-images.txt           stamp, camera, file
-pointclouds.txt      stamp, LiDAR, file
-edges.g2o          + odometry and loop edges with their information
-raw_data/            images/*.jpg, clouds/*.ply
-descriptors/       + a cache, rebuilt from the images when missing
-```
-
-Size [computed]: the 411 keyframes of `neighboorhood` need 8 MB of images at
-20 kB each (msim, 640x480) or 123 MB at 300 kB. The clouds of the 75 keyframes
-of `living_room_garden` are 288,000 points, 4.6 MB.
-
-### Steps
-
-- [ ] **1. Start anywhere, from points.** Needs no camera. A setting makes the
-  whole map the window (a missing `initial_pose` means the map's origin today).
-  The same search brings a Lost pose back, once the sensor is still as at the
-  start. The accepted poses of all hints are compared before one is taken.
-  - First measure other starts (`two_rooms_relocalize.yaml`, recordings cut to
-    begin elsewhere), similar rooms (msim's `office`) and the Pi 5.
-  - If the scoring does not scale:
-    [MapClosures](https://github.com/PRBonn/MapClosures) (MIT, C++ with OpenCV;
-    matches bird's-eye images of the points, by default in 0.5 m cells) or
-    [3D-BBS](https://github.com/KOKIAOKI/3d_bbs) (MIT; branch and bound over the
-    whole map; has a CPU build, but publishes only GPU times).
-- [ ] **2. Save the keyframe map.** First offline, so the live path stays as it
-  is: a tool like `dense_cloud` that takes a recording with frames
-  (`remote_recorder --camera`) and its TUM trajectory. Then `--save-map
-  <folder>`, and `--map` reads both.
-  - Needs the intrinsics and the mounting pose ([Camera](#camera)).
-  - An image gets the pose at its own stamp: at 10 Hz it is up to 50 ms from the
-    keyframe's, 5 cm at 1 m/s [computed].
-- [ ] **3. Choose the image matcher, offline.** For each image of a second run,
-  is a keyframe of the same place among the first k? Needs real recordings: only
-  some surfaces of msim have photo textures.
-  - Compare a bag of words ([DBoW2](https://github.com/dorian3d/DBoW2), as in
-    LVI-SAM; its own BSD-like licence) with a learned descriptor
-    ([EigenPlaces](https://github.com/gmberton/EigenPlaces) with a ResNet-18,
-    MIT), and [MegaLoc](https://github.com/gmberton/MegaLoc) (MIT, much heavier)
-    as the upper bound.
-  - Time them on the Pi 5: the learned ones state no CPU speed.
-- [ ] **4. Images in localization.** The best k keyframes become hints, limited
-  to the window of the given pose if there is one. The relative pose comes from
-  PnP, with the keypoints' depth from the keyframe's cloud, as hloc does with
-  [laser scans](https://github.com/cvg/Hierarchical-Localization/blob/master/hloc/localize_inloc.py).
-- [ ] **5. Images in loop closure**, opt-in, because the loop policy stays as it
-  is. The candidate goes through the ICP of `LoopCloser`, started from the
-  image's relative pose. After the optimization, drop a loop whose error is out
-  of proportion (RTAB-Map's `RGBD/OptimizeMaxError`). AprilTags on the columns
-  are the simplest first source.
-- Later: camera residuals in the estimator; loops against a loaded map, to join
-  sessions.
-
-**Acceptance [judgment]:**
-
-- With no hint, the start is found anywhere in the simulator's `office` and in
-  the house, with no wrong pose accepted, and refused in another map.
-- A run that leaves the map and comes back localizes itself again, without a
-  `SetPose`.
-- With the feature off, the poses are equal to the last digit. With it on, live
-  equals replay: frames are paired by stamp and RANSAC has a fixed seed.
-
-**To decide (owner):**
-
-- The format: the Capture folder, or RTAB-Map's database.
-- Dependencies: OpenCV for features and PnP, ONNX Runtime for a learned
-  descriptor. Either would sit in an optional library, so `slam` links neither.
-- Where recordings with images live. They show people and rooms, and this
-  repository is public, Git LFS included.
+- Localization from images:
+  [Self-localization from camera landmarks](#self-localization-from-camera-landmarks).
+  It needs the intrinsics, the mounting pose and comparable stamps.

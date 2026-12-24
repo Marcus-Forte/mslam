@@ -44,6 +44,8 @@ def _add_serve(sub) -> None:
     p.add_argument("--gt-log", help="write the ground-truth pose at each scan's last point (CSV)")
     p.add_argument("--record", help="also write a msensor .pbscan recording (with --camera: the frames too)")
     p.add_argument("--caster", choices=["box", "mujoco"], default="box")
+    p.add_argument("--no-people", action="store_true",
+                   help="start with the people of the scene hidden (P in the viewer shows and hides them)")
     p.add_argument("--pattern", default="measured", metavar="{measured,rosette,FILE}",
                    help="LiDAR scan pattern. measured (default): the real Mid360 pattern, measured from "
                         "test/data/living_room_garden.pbscan (cached in out/mid360_pattern.npz, built on first use). "
@@ -128,7 +130,8 @@ def _cmd_serve(a) -> int:
         imu_gyro_noise=a.imu_gyro_noise, imu_accel_bias_walk=a.imu_accel_bias_walk,
         imu_gyro_bias_walk=a.imu_gyro_bias_walk, imu_accel_bias=a.imu_accel_bias, imu_gyro_bias=a.imu_gyro_bias,
         wait_for_clients=a.wait_for_clients, exit_when_done=a.exit_when_done, backpressure=a.backpressure,
-        start_ns=a.start_ns, show_points=not a.no_points, show_ui=a.show_ui, camera=camera)
+        start_ns=a.start_ns, show_points=not a.no_points, show_ui=a.show_ui, people=not a.no_people,
+        camera=camera)
     try:
         sim = Simulation(opts)
         if a.headless:
@@ -146,7 +149,7 @@ def _cmd_gen_scene(a) -> int:
     scene = load_scene(a.scene)
     out = a.output or str(Path(a.scene).with_suffix(".xml"))
     write_mjcf(scene, out)
-    print(f"wrote {out} ({len(scene.boxes)} boxes)")
+    print(f"wrote {out} ({len(scene.boxes)} boxes" + (f", {len(scene.people)} people)" if scene.people else ")"))
     if a.check:
         import mujoco
         mujoco.MjModel.from_xml_path(out)

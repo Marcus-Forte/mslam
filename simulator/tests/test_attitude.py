@@ -266,12 +266,12 @@ def test_key_mapping():
 
 def test_keys_avoid_viewer_hotkeys_that_cannot_be_undone():
     rnd = {s[2] for s in mujoco.mjRNDSTRING if s[2]}
-    used = viewer.CONTROL_KEYS | {viewer.K_B, viewer.K_ENTER, viewer.K_SPACE}
+    used = viewer.CONTROL_KEYS | {viewer.K_P, viewer.K_B, viewer.K_ENTER, viewer.K_SPACE}
     letters = {chr(k) for k in used if 32 < k < 127}
     assert not letters & rnd, letters & rnd
     assert not used & viewer.RESERVED_KEYS and viewer.K_TAB in viewer.RESERVED_KEYS
     vis = {s[2] for s in mujoco.mjVISSTRING if s[2]}
-    assert {chr(viewer.K_U), chr(viewer.K_O), chr(viewer.K_B), chr(viewer.K_N)} <= vis   # restored every frame
+    assert {chr(viewer.K_P), chr(viewer.K_U), chr(viewer.K_O), chr(viewer.K_B), chr(viewer.K_N)} <= vis   # restored every frame
 
 
 def test_viewer_ui_option_plumbing(monkeypatch, single_room):

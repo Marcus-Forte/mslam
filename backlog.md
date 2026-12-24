@@ -92,7 +92,8 @@ From the step results in `docs/localization_history.md`; none was investigated.
 - `fab` with `config/mslam.jsonc`: the height bounces. Suspect [judgment, not
   verified]: `min_intensity` 5 drops the floor (about 4 at the grazing angle the
   Mid360 sees it from 1.2 m) and the scene has no roof.
-- Moving people and vehicles in msim (time-aware ray caster).
+- Moving vehicles in msim. People walk since 2026-12-24 (`people:` in a scene,
+  `src/msim/people.py`; the ray caster is time-aware).
 - Not checked: the simulator's camera on Linux (`MUJOCO_GL` egl / osmesa).
 
 ## Parameters: view, edit and save from the viewer

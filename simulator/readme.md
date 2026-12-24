@@ -10,7 +10,7 @@ Python 3.13+, uv project. Everything runs on the host.
 
     cd simulator
     uv sync                 # mujoco, numpy, grpcio, protobuf, pyyaml, pillow (+ pytest, grpcio-tools in the dev group)
-    uv run pytest           # 143 tests, ~20 s, includes the end-to-end gRPC tests; the camera ones skip without OpenGL
+    uv run pytest           # 160 tests, ~20 s, includes the end-to-end gRPC tests; the camera ones skip without OpenGL
 
 The gRPC stubs are generated from `third_party/msensor/proto` on first use (`uv run msim gen-proto` to force); they are not checked in.
 
@@ -43,6 +43,7 @@ Keys (WASD is not used: MuJoCo's viewer binds every letter to a display toggle, 
 | U / O | roll left / right |
 | N (hold) | level the sensor: z axis back to world up (roll and pitch to 0), heading kept |
 | B | toggle translation mode `level` / `body` (printed on the console) |
+| P | hide / show the people (also while a `--trajectory` plays) |
 | Space | brake (release all keys) |
 | Enter | reset to the start pose and attitude |
 | Tab / Shift+Tab | the viewer's own show/hide of the left / right panel (reserved, not used by msim) |
@@ -68,6 +69,21 @@ mslam side: copy a config, set `"remote_scanner": "host:50051"` (`host.docker.in
 Other commands: `gen-scene scene.yaml -o scene.xml --check`, `gen-trajectory rect --center 0,0 --size 3,2 --z 1 -o t.yaml`, `compare gt.csv estimate`, `gt-to-tum gt.csv -o gt.tum` (below).
 `serve --record x.pbscan` writes an msensor recording (same framing as `ScanRecorder`; with `--camera` it holds the frames too), replayable with `bench_slam` / `playback_publisher`.
 Noise (all off by default, seeded by `--seed`): `--range-noise`, `--intensity-noise` (relative, e.g. 0.1), `--imu-accel-noise`, `--imu-gyro-noise`, `--imu-accel-bias-walk`, `--imu-gyro-bias-walk`, `--imu-accel-bias`, `--imu-gyro-bias`.
+
+## People
+
+A scene can have people walking through it (`people:` in the scene file, format at the top of `src/msim/scene.py`); `scenes/office.yaml` has five. `serve --no-people` starts with them hidden: the output is then byte for byte that of the scene without them.
+
+    people:
+      - {name: ann, path: [[1, 1], [5, 1], [5, 4]]}                                   # there and back
+      - {name: bob, path: [[1, 4], [3, 4], [3, 2]], loop: true, speed: 1.0, start: 5.0, height: 1.6}
+
+* A person is six upright boxes (head, torso with the arms, thighs, shins) with a walking gait: one foot stands still while the other swings. They walk straight at constant speed (default 1.2 m/s) and turn on the spot at each point of the path. `start` is how many seconds into the walk they are at time 0.
+* Where they are depends on simulated time alone, so runs stay reproducible. Each LiDAR point meets them where they are at its own time; the camera and the viewer draw them at theirs. Reflectivity 0.4 by default, `reflectivity` and `color` per person.
+* `--caster mujoco` moves them for every ray: about 1.5 s per scan with the five of `office`, so use it only as a cross-check. The default caster needs 16 ms per scan instead of 12 ms (real time is 48 ms).
+* P in the viewer hides them and shows them again, for the LiDAR, the camera and the viewer at once (a scan has all of them or none), and prints the simulated time. Hidden people walk on. Headless runs have no key.
+* To see what people do to localization in a map made without them: start with `--no-people`, map, switch mslam to localization (the viewer's Mode button or `client/tools/set_mode.py localization`), press P. Hide them again before switching back to mapping, or they end up in the map.
+* They are not solid: they do not avoid the sensor or the furniture, and the sensor flies through them. The routes in `office.yaml` keep clear of the furniture and of each other, and more than 1 m from the sensor on `office_loop` (tested); a keyboard flight can meet them anywhere.
 
 ## Camera
 
@@ -139,9 +155,9 @@ The rosette (6 lasers, 60 rev/s, sinusoidal elevation) covers the whole field of
 
 ## Files
 
-* `scenes/*.yaml`: floor plans (format documented at the top of `src/msim/scene.py`). `single_room.yaml` is hand-checkable (inner faces at 1.9 m, floor 1 m below, ceiling 1.8 m above the start). `two_rooms.yaml` has two rooms, a doorway and six obstacles. `long_corridor.yaml` is a furnished start room (the initial reference) opening onto a bare 60 m corridor, for drift along a poorly constrained axis; drive: `trajectories/long_corridor_loop.yaml` (132 m, 140 s). `fab.yaml` is a real place: part of the crate storage area of a car plant (20 x 15 m, 78 boxes), measured from the phone scan `fab.ply`, in its x/y frame and with its colours (images in `scenes/fab/`, for the viewer only); no walls or roof, since the scan has none. Its header lists what was measured, assumed and left out. Drive: `trajectories/fab_loop.yaml` (46 m, 70 s).
+* `scenes/*.yaml`: floor plans (format documented at the top of `src/msim/scene.py`). `single_room.yaml` is hand-checkable (inner faces at 1.9 m, floor 1 m below, ceiling 1.8 m above the start). `two_rooms.yaml` has two rooms, a doorway and six obstacles. `long_corridor.yaml` is a furnished start room (the initial reference) opening onto a bare 60 m corridor, for drift along a poorly constrained axis; drive: `trajectories/long_corridor_loop.yaml` (132 m, 140 s). `office.yaml` is a hallway with three rooms on either side and five people walking (above); drive: `trajectories/office_loop.yaml` (52 m, 79 s). `fab.yaml` is a real place: part of the crate storage area of a car plant (20 x 15 m, 78 boxes), measured from the phone scan `fab.ply`, in its x/y frame and with its colours (images in `scenes/fab/`, for the viewer only); no walls or roof, since the scan has none. Its header lists what was measured, assumed and left out. Drive: `trajectories/fab_loop.yaml` (46 m, 70 s).
 * `trajectories/*.yaml`: quintic-spline waypoint paths that start and end at rest at the same pose (loops).
-* `src/msim/`: `scene`, `camera`, `raycast` (numpy slab test = fast path; `mj_ray` caster = reference), `pattern`, `motion`, `history`, `sensors`, `engine`, `streams` (gRPC), `recorder`, `check`, `compare`, `tum`, `viewer`, `app`, `cli`.
+* `src/msim/`: `scene`, `people`, `camera`, `raycast` (numpy slab test = fast path; `mj_ray` caster = reference), `pattern`, `motion`, `history`, `sensors`, `engine`, `streams` (gRPC), `recorder`, `check`, `compare`, `tum`, `viewer`, `app`, `cli`.
 
 ## Ground truth
 
@@ -184,6 +200,6 @@ It converts `out/localization/loop_gt.csv` to TUM (`gt-to-tum`, world), builds t
 ## Known limitations
 
 * Not tested against a live mslam process over gRPC. One offline check was done (with `bench_slam` built in the dev container; the simulator itself runs and is tested on the host only): `two_rooms.pbscan` written by `--record` (829 scans, 39.8 s, 25.6 m path) replayed through `bench_slam` with `test/integration/mslam.jsonc`: 829 poses matched to ground truth, position error mean 16.3 mm, max 27.3 mm, final 0.3 mm; rotation error mean 0.41 mrad, max 1.33 mrad; all 819 registered scans on the IMU path. This is a noise-free, clean-IMU simulation in a box world, so it says the conventions (time, frame, gravity, units) agree, not how mslam behaves on real data.
-* Sensor frame = IMU frame (no lever arm or extrinsics; the camera's mounting is the one offset, and nothing but the images knows it); walls are boxes (no curved geometry); box scenes only; one reflectance per surface (no textures). The real recordings have a long tail of very weak returns (24 % below 20 in `living_room_garden`, mostly closer than 1 m, probably the operator) that the simulator does not produce (2.5 %).
+* Sensor frame = IMU frame (no lever arm or extrinsics; the camera's mounting is the one offset, and nothing but the images knows it); walls are boxes (no curved geometry), and so are the people; box scenes only; one reflectance per surface (no textures). The real recordings have a long tail of very weak returns (24 % below 20 in `living_room_garden`, mostly closer than 1 m, probably the operator) that the simulator does not produce (2.5 %).
 * Pose history is 8 s; the engine must not be held up longer than that by a client in `block` mode.
 * Keyboard release detection is approximate (see above); no mouse look; no pause key.

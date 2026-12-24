@@ -98,6 +98,10 @@ class Scene:
     start_position: tuple[float, float, float] = (0.0, 0.0, 1.0)
     start_yaw: float = 0.0  # rad
     people: list[Person] = field(default_factory=list)   # they move, so they are not in `boxes`
+    people_shown: bool = True   # may change while the simulation runs; hidden people walk on, unseen by every sensor
+
+    def visible_people(self) -> list[Person]:
+        return self.people if self.people_shown else []
 
     def materials(self) -> list[tuple[float, bool]]:
         """(reflectivity, retro) of every surface a caster can report: the boxes, then each person's PARTS."""

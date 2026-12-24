@@ -156,7 +156,7 @@ class CameraRenderer:
         except Exception as e:   # no display, no GL driver, no permission: the message depends on the platform
             raise StartupError(self._gl_message(e)) from e
         self._model, self._data, self._renderer = model, mujoco.MjData(model), renderer
-        self._people = MocapPeople(self._scene.people, model)
+        self._people = MocapPeople(self._scene, model)
 
     @staticmethod
     def _gl_message(e: Exception) -> str:

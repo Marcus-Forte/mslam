@@ -44,7 +44,8 @@ def _add_serve(sub) -> None:
     p.add_argument("--gt-log", help="write the ground-truth pose at each scan's last point (CSV)")
     p.add_argument("--record", help="also write a msensor .pbscan recording (with --camera: the frames too)")
     p.add_argument("--caster", choices=["box", "mujoco"], default="box")
-    p.add_argument("--no-people", action="store_true", help="leave out the people walking through the scene")
+    p.add_argument("--no-people", action="store_true",
+                   help="start with the people of the scene hidden (P in the viewer shows and hides them)")
     p.add_argument("--pattern", default="measured", metavar="{measured,rosette,FILE}",
                    help="LiDAR scan pattern. measured (default): the real Mid360 pattern, measured from "
                         "test/data/living_room_garden.pbscan (cached in out/mid360_pattern.npz, built on first use). "

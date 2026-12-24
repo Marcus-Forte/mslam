@@ -10,7 +10,7 @@ Python 3.13+, uv project. Everything runs on the host.
 
     cd simulator
     uv sync                 # mujoco, numpy, grpcio, protobuf, pyyaml, pillow (+ pytest, grpcio-tools in the dev group)
-    uv run pytest           # 156 tests, ~20 s, includes the end-to-end gRPC tests; the camera ones skip without OpenGL
+    uv run pytest           # 160 tests, ~20 s, includes the end-to-end gRPC tests; the camera ones skip without OpenGL
 
 The gRPC stubs are generated from `third_party/msensor/proto` on first use (`uv run msim gen-proto` to force); they are not checked in.
 
@@ -43,6 +43,7 @@ Keys (WASD is not used: MuJoCo's viewer binds every letter to a display toggle, 
 | U / O | roll left / right |
 | N (hold) | level the sensor: z axis back to world up (roll and pitch to 0), heading kept |
 | B | toggle translation mode `level` / `body` (printed on the console) |
+| P | hide / show the people (also while a `--trajectory` plays) |
 | Space | brake (release all keys) |
 | Enter | reset to the start pose and attitude |
 | Tab / Shift+Tab | the viewer's own show/hide of the left / right panel (reserved, not used by msim) |
@@ -71,7 +72,7 @@ Noise (all off by default, seeded by `--seed`): `--range-noise`, `--intensity-no
 
 ## People
 
-A scene can have people walking through it (`people:` in the scene file, format at the top of `src/msim/scene.py`); `scenes/office.yaml` has five. `serve --no-people` leaves them out: the output is then byte for byte that of the scene without them.
+A scene can have people walking through it (`people:` in the scene file, format at the top of `src/msim/scene.py`); `scenes/office.yaml` has five. `serve --no-people` starts with them hidden: the output is then byte for byte that of the scene without them.
 
     people:
       - {name: ann, path: [[1, 1], [5, 1], [5, 4]]}                                   # there and back
@@ -80,6 +81,8 @@ A scene can have people walking through it (`people:` in the scene file, format 
 * A person is six upright boxes (head, torso with the arms, thighs, shins) with a walking gait: one foot stands still while the other swings. They walk straight at constant speed (default 1.2 m/s) and turn on the spot at each point of the path. `start` is how many seconds into the walk they are at time 0.
 * Where they are depends on simulated time alone, so runs stay reproducible. Each LiDAR point meets them where they are at its own time; the camera and the viewer draw them at theirs. Reflectivity 0.4 by default, `reflectivity` and `color` per person.
 * `--caster mujoco` moves them for every ray: about 1.5 s per scan with the five of `office`, so use it only as a cross-check. The default caster needs 16 ms per scan instead of 12 ms (real time is 48 ms).
+* P in the viewer hides them and shows them again, for the LiDAR, the camera and the viewer at once (a scan has all of them or none), and prints the simulated time. Hidden people walk on. Headless runs have no key.
+* To see what people do to localization in a map made without them: start with `--no-people`, map, switch mslam to localization (the viewer's Mode button or `client/tools/set_mode.py localization`), press P. Hide them again before switching back to mapping, or they end up in the map.
 * They are not solid: they do not avoid the sensor or the furniture, and the sensor flies through them. The routes in `office.yaml` keep clear of the furniture and of each other, and more than 1 m from the sensor on `office_loop` (tested); a keyboard flight can meet them anywhere.
 
 ## Camera

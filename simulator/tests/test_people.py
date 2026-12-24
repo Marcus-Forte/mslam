@@ -1,13 +1,16 @@
 """People walking through a scene: the walk, the casters, the camera and the office's routes."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
+import mujoco.viewer
 import numpy as np
 import pytest
 
+from msim import viewer
 from msim.app import SimOptions, Simulation
 from msim.camera import CameraConfig, CameraRenderer
-from msim.motion import load_trajectory
+from msim.motion import GameController, load_trajectory
 from msim.people import PARTS, Person
 from msim.raycast import BoxCaster, MujocoCaster
 from msim.reflectivity import ReflectivityModel
@@ -142,15 +145,74 @@ def test_office_routes_are_clear_of_the_furniture_and_of_the_scripted_sensor(off
         assert np.hypot(x - sensor[:, 0], y - sensor[:, 1]).min() > 1.0, p.name
 
 
-def test_people_can_be_left_out(tmp_path):
-    def sim(**kw):
-        return Simulation(SimOptions(scene=str(ROOT / "scenes" / "office.yaml"), headless=True, port=0, host="127.0.0.1",
-                                     trajectory=str(ROOT / "trajectories" / "office_loop.yaml"), **kw))
-    for people, extra in ((True, 5 * len(PARTS)), (False, 0)):
-        s = sim(people=people)
-        caster = s.engine.lidar.caster
-        assert caster.n_surfaces == len(s.scene.boxes) + extra == len(s.engine.lidar.reflectivity.reflectivity)
+@pytest.mark.parametrize("caster_cls", [BoxCaster, MujocoCaster])
+def test_hidden_people_are_not_hit_and_come_back_where_they_would_have_been(caster_cls):
+    scene = scene_with({"path": [[5, 0], [-5, 0]], "speed": 2.0})
+    caster = caster_cls(scene)
+
+    def distance(t):
+        return caster.cast(np.array([[0.0, 0.0, 1.2]]), np.array([[1.0, 0.0, 0.0]]), 0.1, 40.0, t)[0][0]
+
+    assert distance(0.5) == pytest.approx(5.0 - 1.0 - 0.12)      # the torso's front
+    scene.people_shown = False
+    assert distance(0.5) == distance(1.0) == pytest.approx(5.9)  # the wall behind
+    scene.people_shown = True
+    assert distance(1.0) == pytest.approx(5.0 - 2.0 - 0.12)      # walked on meanwhile
+
+
+def test_the_camera_does_not_see_hidden_people(gl):  # noqa: F811
+    person = {"path": [[3, 1], [3, -1]]}
+    h = history_from(lambda t: (np.array([0.0, 0.0, 1.0]), np.eye(3)), 0.5)
+    images = {}
+    for name, scene in (("hidden", scene_with(person)), ("empty", scene_with())):
+        cam = CameraRenderer(scene, CameraConfig(width=160, height=120))
+        cam.open()
+        try:
+            if name == "hidden":
+                assert (cam.render(h, 0) != cam.render(h, 400_000_000)).any()     # seen walking
+                scene.people_shown = False
+            images[name] = cam.render(h, 0)
+        finally:
+            cam.close()
+    assert np.array_equal(images["hidden"], images["empty"])
+
+
+def test_the_no_people_option_starts_with_them_hidden():
+    for people in (True, False):
+        s = Simulation(SimOptions(scene=str(ROOT / "scenes" / "office.yaml"), headless=True, port=0, host="127.0.0.1",
+                                  trajectory=str(ROOT / "trajectories" / "office_loop.yaml"), people=people))
+        assert len(s.scene.people) == 5 and s.scene.people_shown == people     # still there for the P key
         s.stop()
+
+
+def test_p_in_the_viewer_hides_and_shows_the_people(monkeypatch, capsys):
+    """The key callback that `run_viewer` gives MuJoCo, with and without keyboard flight; a held key switches once."""
+    clock = [100.0]
+    monkeypatch.setattr(viewer.time, "perf_counter", lambda: clock[0])
+    engine = SimpleNamespace(latest_t_ns=12_300_000_000, cfg=SimpleNamespace(start_ns=0))
+    callback = {}
+
+    def fake_launch(model, data, key_callback, **kwargs):
+        callback["on_key"] = key_callback
+        raise InterruptedError                                   # as far as this test needs the viewer
+
+    monkeypatch.setattr(mujoco.viewer, "launch_passive", fake_launch)
+    scene = scene_with({"path": [[5, 0], [-5, 0]]})
+    flight = viewer.KeyboardControl(GameController((0, 0, 1.0), 0.0))
+    for keyboard in (None, flight):
+        with pytest.raises(InterruptedError):
+            viewer.run_viewer(scene, engine, keyboard, None)
+        for held in range(4):                                    # the press, then the OS key repeats
+            callback["on_key"](viewer.K_P)
+            assert not scene.people_shown
+            clock[0] += 0.5 if held == 0 else 0.03
+        clock[0] += 2.0
+        callback["on_key"](viewer.K_P)
+        assert scene.people_shown
+        clock[0] += 2.0
+        callback["on_key"](viewer.K_UP)                          # the other keys still fly, if anybody does
+    assert flight.controller.command.forward == 1.0
+    assert "people hidden from 12.3 s" in capsys.readouterr().out
 
 
 def test_invalid_people():

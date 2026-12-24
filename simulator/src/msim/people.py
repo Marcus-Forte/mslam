@@ -110,16 +110,23 @@ def body_name(person_index: int, part: Part) -> str:
 
 
 class MocapPeople:
-    """Moves the people of a MuJoCo model made from `Scene.to_mjcf` (one mocap body per part)."""
+    """Moves the people of a MuJoCo model made from `scene.to_mjcf()` (one mocap body per part)."""
 
-    def __init__(self, people: list[Person], model) -> None:
+    HIDDEN = (0.0, 0.0, -1000.0)   # out of sight and of the LiDAR's range
+
+    def __init__(self, scene, model) -> None:
         import mujoco
+        self._scene = scene
         self._people = [(p, [int(model.body_mocapid[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body_name(i, part))])
-                             for part in PARTS]) for i, p in enumerate(people)]
+                             for part in PARTS]) for i, p in enumerate(scene.people)]
 
     def place(self, data, t: float) -> None:
         """Set the mocap poses for `t` seconds since tick 0; the caller runs the kinematics."""
+        shown = self._scene.people_shown
         for person, ids in self._people:
+            if not shown:
+                data.mocap_pos[ids] = self.HIDDEN
+                continue
             pose = person.pose(t)
             quat = (math.cos(pose[2] / 2.0), 0.0, 0.0, math.sin(pose[2] / 2.0))
             for part, i in zip(PARTS, ids):

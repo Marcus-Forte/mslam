@@ -36,6 +36,7 @@ K_Z, K_X, K_Q, K_E, K_Y, K_H = 90, 88, 81, 69, 89, 72
 # Roll U/O, translation-mode toggle B, level-hold N: their built-in toggles (Actuator, Perturb Object,
 # Perturb Force, Island) are all mjVISSTRING flags, restored every frame, and invisible in these scenes.
 K_U, K_O, K_B, K_N = 85, 79, 66, 78
+K_P = 80   # people on/off; the viewer's Contact Split, also an mjVISSTRING flag and invisible here
 K_TAB = 258   # reserved: the viewer shows/hides its left panel (Shift+Tab: right panel)
 K_ENTER, K_SPACE = 257, 32
 K_RIGHT, K_LEFT, K_DOWN, K_UP = 262, 263, 264, 265
@@ -44,7 +45,7 @@ RESERVED_KEYS = {K_TAB}
 
 HELP = ("Up/Down arrows forward/back, Left/Right arrows turn, Z/X strafe left/right, E/Q up/down, "
         "Y/H look up/down, U/O roll left/right, N hold to level, B toggle level/body translation, "
-        "Space brake, Enter reset to the start pose and attitude, Tab / Shift+Tab show/hide the viewer panels")
+        "Space brake, Enter reset to the start pose and attitude, P hide/show the people, Tab / Shift+Tab show/hide the viewer panels")
 
 
 class KeyboardControl:
@@ -86,6 +87,28 @@ class KeyboardControl:
             roll_rate=held(K_O) - held(K_U), level=bool(held(K_N)))
 
 
+class PeopleSwitch:
+    """The P key: hides the scene's people from the LiDAR, the camera and the viewer, and shows them again."""
+
+    REPEAT_WINDOW = 0.6   # s; a held key repeats, and must not switch again
+
+    def __init__(self, scene: Scene, engine: SimEngine) -> None:
+        self.scene, self.engine = scene, engine
+        self._last = -1e9
+
+    def on_key(self) -> None:
+        now = time.perf_counter()
+        repeat, self._last = now - self._last < self.REPEAT_WINDOW, now
+        if repeat:
+            return
+        if not self.scene.people:
+            print("this scene has no people")
+            return
+        self.scene.people_shown = not self.scene.people_shown
+        t = (self.engine.latest_t_ns - self.engine.cfg.start_ns) * 1e-9
+        print(f"people {'shown' if self.scene.people_shown else 'hidden'} from {t:.1f} s")
+
+
 class ScanPoints:
     """Keeps the last scan's hits in the world frame (pose at the scan end; deskew ignored) for drawing."""
 
@@ -116,12 +139,19 @@ def run_viewer(scene: Scene, engine: SimEngine, keyboard: KeyboardControl | None
     data = mujoco.MjData(model)
     body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "sensor")
     mocap = model.body_mocapid[body]
-    people = MocapPeople(scene.people, model)
-    print(HELP if keyboard else "Scripted trajectory: watching only.")
+    people = MocapPeople(scene, model)
+    print(HELP if keyboard else "Scripted trajectory: watching only (P hides and shows the people).")
+    switch = PeopleSwitch(scene, engine)
+
+    def on_key(keycode: int) -> None:
+        if keycode == K_P:
+            switch.on_key()
+        elif keyboard:
+            keyboard.on_key(keycode)
+
     identity = np.eye(3).flatten()
     drawn = -1
-    with mujoco.viewer.launch_passive(model, data, key_callback=keyboard.on_key if keyboard else None,
-                                      **launch_kwargs(show_ui)) as handle:
+    with mujoco.viewer.launch_passive(model, data, key_callback=on_key, **launch_kwargs(show_ui)) as handle:
         default_flags = np.array(handle.opt.flags, copy=True)
         while handle.is_running() and not engine.done.is_set():
             handle.opt.flags[:] = default_flags   # undo the viewer's own letter hotkeys (see top of file)

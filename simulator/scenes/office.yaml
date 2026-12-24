@@ -51,7 +51,7 @@ boxes:
   - {name: shelf_s2, center: [-2.5, -6.0], size: [0.4, 2.0, 1.8]}
   - {name: crate_s3, center: [10.0, -6.0], size: [0.8, 0.8, 1.2], yaw_deg: 15}
   - {name: wedge_s3, center: [7.5, -3.0], size: [1.2, 0.3, 1.5], yaw_deg: -25}
-# Five people walking (`msim serve --no-people` leaves them out). The routes keep clear of the furniture and of each
+# Five people walking (`msim serve --no-people` starts with them hidden, P in the viewer switches). The routes keep clear of the furniture and of each
 # other; the `start` offsets keep everybody more than 1 m from the sensor on trajectories/office_loop.yaml.
 people:
   - {name: hallway, path: [[-11.0, 0.35], [9.6, 0.35]], speed: 1.3, start: 8.0, color: [0.20, 0.45, 0.75]}

@@ -88,13 +88,13 @@ def _rays_near(origins, dirs, x, y, radius: float) -> np.ndarray:
 class BoxCaster:
     def __init__(self, scene: Scene) -> None:
         self.boxes = [(k, b.center, b.half, math.cos(b.yaw), math.sin(b.yaw)) for k, b in enumerate(scene.boxes)]
-        self.people = scene.people
+        self.scene = scene
         self.n_surfaces = len(scene.materials())
 
     def cast(self, origins, dirs, min_range=0.1, max_range=40.0, t=0.0):
         best, best_cos, best_idx = _cast_boxes(origins, dirs, self.boxes, np.full(len(origins), np.inf))
         times = np.broadcast_to(np.asarray(t, dtype=np.float64), len(origins))
-        for i, person in enumerate(self.people):
+        for i, person in enumerate(self.scene.visible_people()):   # (asked once: a scan has all of them or none)
             # every ray meets the person where they are at its own time; few do, and only those are cast at the body
             x, y, _, _ = person.pose(times)
             near = _rays_near(origins, dirs, x, y, person.radius)
@@ -106,7 +106,7 @@ class BoxCaster:
 
     def _parts(self, i: int, t: np.ndarray) -> list[tuple]:
         """The boxes of person `i` for rays fired at the times `t`."""
-        person = self.people[i]
+        person = self.scene.people[i]
         pose = person.pose(t)
         c, s = np.cos(pose[2]), np.sin(pose[2])
         first = len(self.boxes) + i * len(PARTS)
@@ -133,7 +133,7 @@ class MujocoCaster:
             if name.split("_", 1)[0] in KINDS and tail.isdigit():
                 self._box_of_geom[g] = int(tail)
         self.n_surfaces = len(scene.materials())
-        self._scene_people, self._people = scene.people, MocapPeople(scene.people, self.model)
+        self._scene_people, self._people = scene.people, MocapPeople(scene, self.model)
         self._boxes = [(np.array(b.center), np.array(b.half), math.cos(b.yaw), math.sin(b.yaw)) for b in scene.boxes]
 
     def _surface(self, k: int, t: float) -> tuple[np.ndarray, np.ndarray, float, float]:

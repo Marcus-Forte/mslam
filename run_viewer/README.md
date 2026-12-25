@@ -1,0 +1,63 @@
+# Run viewer
+
+Opens a run saved with `--save-run` (readme, "Saving a run") in the
+[Rerun](https://rerun.io) viewer: map, trajectory, keyframes with their clouds
+and images, and loop closures, on one timeline. It is a Rerun importer, a small
+program that Rerun calls for the files it opens; the viewer itself is Rerun's.
+
+From the repository root, on the machine with the screen (not in the dev
+container):
+
+```bash
+uv run --project run_viewer rerun runs/garden/run.json
+```
+
+**Open `run.json`, not the folder.** For a folder Rerun also loads every file by
+itself: all keyframe clouds at the origin, and an error for each file it does
+not know. Another run can be dropped on the open window, again as its
+`run.json`, if Rerun was started as above.
+
+| On screen | What it is |
+| --- | --- |
+| Coloured points | `map.ply`, by intensity with the colours of the live viewer |
+| Orange line, axes | The trajectory, and the sensor at the time cursor |
+| Light dots, grey and red lines | Keyframes, odometry edges and loop closures |
+| White points, image | The cloud and the image of the keyframe that is open at the time cursor |
+| Plot, text | The position over time, and `run.json` |
+
+Timelines (the menu next to the play button): `run_time` counts from the first
+scan, `stamp` is the time in the run's files, and `keyframe` steps from one
+keyframe to the next.
+
+- An `odometry` run has no keyframes. A localization run has no map of its own:
+  `run.json` names the one it used, which is not loaded.
+- An image appears with its keyframe, at the keyframe's stamp. It was taken a
+  little later: `keyframes.csv` has its own stamp. It is not drawn in the 3D
+  view, because a run has no camera intrinsics or mounting pose.
+- During a stretch of localization no keyframe is open, so no cloud or image is
+  shown.
+- A run that cannot be read (another `format_version`, files that do not match
+  the counts of `run.json`) is refused. Rerun then says `No importer support`;
+  the reason is in the terminal, after `rerun-importer-mslam:`.
+- `rerun runs/garden/run.json --save garden.rrd` makes one file that any Rerun of
+  this version or later opens without this program. It holds the images.
+- Rerun sends anonymous usage data unless `uv run --project run_viewer rerun
+  analytics disable` was called once.
+
+For measuring, and for clouds of many million points, use `viewer/`.
+
+## Development
+
+```bash
+cd run_viewer
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```
+
+`run_folder.py` reads the folder and knows nothing of Rerun, `log_run.py` sends
+it to Rerun and sets the layout, `importer.py` is the program Rerun calls. The
+tests write a small run and open it through Rerun itself, without a window.
+
+Rerun is pinned in `pyproject.toml`, because it releases every week or two and
+changes its API. To update it, change the version there, run `uv lock` and the
+tests, and look at a run.

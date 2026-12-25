@@ -870,6 +870,9 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
 
 Reading a run back:
 
+- `uv run --project run_viewer rerun <folder>/run.json` shows it: map, trajectory,
+  keyframes with their clouds and images, and loop closures, over time. See
+  `run_viewer/README.md`.
 - `--map <folder>` (or `localization.map`) localizes in the run's `map.ply`.
 - `dense_cloud <folder> -o dense.ply` makes its dense cloud, from the run's
   configuration, trajectory and recording ("Dense point cloud from a

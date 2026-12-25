@@ -819,7 +819,7 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
 | `run.json` | How the run was made, see below. Written last. |
 | `config.jsonc` | The configuration file, byte for byte. |
 | `trajectory.tum` | One pose per scan: the file `--tum` and `-t` write ("Trajectory export (TUM)"). |
-| `map.ply` | The merged cloud: the file `--save-map` writes. |
+| `map.ply` | The merged cloud: what `--save-map` writes (to within 1 µm if a pose-graph run ends in localization). |
 | `keyframes.csv` | One row per keyframe: `id`, `timestamp_ns` (the scan that opened it), its pose `x,y,z,qx,qy,qz,qw`, and the name and stamp of its image. |
 | `edges.csv` | One row per link between two keyframes: `from`, `to`, `kind` (`odometry` or `loop`), the measured pose of `to` in the frame of `from`, and for a loop the fit that confirmed it (`rms` in m, `matched_fraction`). |
 | `keyframes/0012.ply` | What keyframe 12 saw, thinned, in its own frame. |
@@ -852,8 +852,7 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
   because it was busy.
 - **The recording stays outside.** `run.json` has its path, as typed, and its
   hash. Keep it: a replay with the same configuration and build gives the same
-  folder, byte for byte. One exception: with `pose_graph.synchronous` off and a
-  switch to localization, some points of `map.ply` can differ.
+  folder, byte for byte.
 
 `run.json` holds:
 
@@ -1393,6 +1392,20 @@ build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_gar
 with the images of the recording if it has any, and prints a line `run: <folder>
 poses=... map_points=... keyframes=... loop_closures=... images=...`. The other
 options stay as they are and can be given with it.
+
+`--save-run-at <scan>=<folder>[,<scan>=<folder>...]` saves the run as it is before
+the given processed scans (1-based, increasing), while the replay goes on (last run
+only). It changes nothing in the run. Each save prints a line `run at <scan>:
+<folder> ...` with the same counts and `copy_ms`, the time the SLAM thread needed
+for it: a thread of its own writes the files. Such a folder is a run like any
+other. It is what the run would have left if it had stopped there, but for the loop
+closures of the newest keyframe, which are looked for only when that one is
+complete.
+
+```bash
+build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc \
+    test/data/living_room_garden.pbscan 1 --save-run-at 400=runs/half,1000=runs/most
+```
 
 `--deskew-translation <on|off>` overrides `preprocessor.deskew_translation`
 (see "Deskew"; the config's own value is on unless the key says `false`,

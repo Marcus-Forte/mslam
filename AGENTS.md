@@ -2,7 +2,7 @@
 
 C++20 LiDAR/IMU SLAM (Eigen, jsoncpp, gRPC). Entrypoint `src/main.cc`; libs in `src/{slam,map,config}`, headers in `include/mslam/`; proto in `grpc/slam.proto`.
 
-Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publishes to an `ISlamOutput`) <- `SlamRunner` (live loop over `SensorInput`, `ISlamControl`). `SlamServer` is the gRPC `ISlamOutput` and also serves the camera of `CameraRelay` (config `camera`), which is outside the SLAM layers; `src/main.cc` wires them and owns the signal handlers. `slam_run` (`mslam/slam/run/`) saves a run as one folder (`--save-run`) and reads it back.
+Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publishes to an `ISlamOutput`) <- `SlamRunner` (live loop over `SensorInput`, `ISlamControl`). `SlamServer` is the gRPC `ISlamOutput` and also serves the camera of `CameraRelay` (config `camera`), which is outside the SLAM layers; `src/main.cc` wires them and owns the signal handlers. `slam_run` (`mslam/slam/run/`) saves a run as one folder (`--save-run`), also while it goes on (`RunSaver`), and reads it back.
 
 **Keep this file short.** It holds rules, commands and current references only. Dated measurements, design history and rationale go to `docs/engineering_notes.md`.
 
@@ -22,7 +22,7 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - Profiling (`gprof`), ASan/UBSan and out-of-tree build recipes: engineering notes, "Profiling, sanitizers and trying a change". Run `bench_slam` under ASan with `ASAN_OPTIONS=detect_container_overflow=0`. TSan does not run in this container.
 
 ## Tools (in `build/gcc/` unless noted; options in the readme)
-- `test/bench_slam <config> <recording> [repeats]`: deterministic replay through `SlamPipeline`, the regression check. Prints timings and the final pose. Main options: `--threads`, `--strategy`, `--imu-fusion`, `--metric`, `--deskew-translation on|off`, `--trajectory <csv>`, `--tum <file>`, `--save-map <ply>`, `--save-run <new folder>`, `--map <ply or run folder> --initial-pose x,y,z,heading`, `--switch`.
+- `test/bench_slam <config> <recording> [repeats]`: deterministic replay through `SlamPipeline`, the regression check. Prints timings and the final pose. Main options: `--threads`, `--strategy`, `--imu-fusion`, `--metric`, `--deskew-translation on|off`, `--trajectory <csv>`, `--tum <file>`, `--save-map <ply>`, `--save-run <new folder>`, `--save-run-at <scan>=<new folder>`, `--map <ply or run folder> --initial-pose x,y,z,heading`, `--switch`.
 - `test/bench_threads.py`: compares builds and thread counts; exits 1 if a pose changes.
 - `register_scans`: registers whole clouds point-to-plane. It exits 0 on a wrong convergence too, so read the matched % and RMS. No deskew: `.pbscan` inputs must be static.
 - `dense_cloud`: dense cloud from a recording plus a trajectory. Use the same config and deskew mode as the trajectory's run; mixing modes is the largest error. `dense_cloud <run folder> -o <ply>` takes them all from a saved run.
@@ -41,7 +41,7 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - **IMU extrinsic:** samples are converted where they enter (`pushImu`), and the state stays in the LiDAR frame. Without the `imu_extrinsic` key they stay untouched, bit-identical. It is not set in the `test/integration/` configs, on purpose.
 - **Translation deskew** (`preprocessor.deskew_translation`) is on by default in a config file when `deskew`, `imu` and `points_per_second` are on; the struct default stays false.
 - **`SlamServer`:** keep the SLAM-thread calls (`updateMapIncrement`, `reset`, ...) O(1), and never hold a stream's mutex (`MapStream`, `KeyframeStream`, `LatestValue`) while concatenating or writing. `StreamMap` offsets are absolute within an epoch.
-- **Saved runs:** two replays give the same folder byte for byte, so nothing about the time, the host or the machine goes into it. `run.json` is written last, and readers refuse a folder without it (`openRun()`). A program that writes a file asks `refuseToOverwriteRunFile()` first, and one that changes a setting records it as a `ConfigOverride`. Another file layout needs a new `kRunFormatVersion`. Never commit a run: its images show people and rooms.
+- **Saved runs:** two replays give the same folder byte for byte, so nothing about the time, the host or the machine goes into it. `run.json` is written last, and readers refuse a folder without it (`openRun()`). A program that writes a file asks `refuseToOverwriteRunFile()` first, and one that changes a setting records it as a `ConfigOverride`. A save never changes the run: it only reads the pipeline, between two scans (`snapshot()`), and never calls `finish()` during a run. Another file layout needs a new `kRunFormatVersion`. Never commit a run: its images show people and rooms.
 - **TUM and CSV stamps:** a TUM row is keyed by the scan end, a `--trajectory` CSV row by the header stamp. Stamps are integer ns, never through a double. Record a changed convention in the TUM header (`tumHeaderLines()`).
 - Config parsing rejects removed keys (`slam.backend`, `sycl`) and unknown `pose_graph` keys.
 

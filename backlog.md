@@ -22,8 +22,7 @@ its landmarks from it.
   its frames and scans are on different clocks, and all its frames are left out
   with a warning. Needs a new recording (`remote_recorder --camera`), made with
   the updated sensor server, and comparable stamps ([Camera](#camera)).
-- [ ] **A Save button in the viewer**, if the owner wants it
-  ([below](#a-save-button-in-the-viewer)).
+- [ ] **A Save button in the viewer** ([below](#a-save-button-in-the-viewer)).
 - [ ] **The same map after a switch, with the asynchronous back end.** With
   `pose_graph.synchronous` off, some points of `map.ply` differ between two
   replays that switch to localization; poses, keyframes and edges do not. It was
@@ -36,7 +35,6 @@ its landmarks from it.
 
 **To decide (owner):**
 
-- Whether the viewer gets a Save button. Proposed: yes.
 - Whether `mslam` also records a live run, so that it can always be made again.
   Today `remote_recorder` has to run beside it. Proposed: not at first.
 - Where recordings and runs with images live. They show people and rooms, and
@@ -44,36 +42,50 @@ its landmarks from it.
 
 ### A Save button in the viewer
 
-Not yet (owner, 2026-12-25). The viewer in `client/` has Start, Stop and Reset. A
-live run is saved only by stopping `mslam`, and a Reset before that drops it
-[code].
+Wanted (owner, 2026-12-25), to be built once `--save-run` is merged. Today a live
+run is saved only by stopping `mslam`, and a Reset before that drops it [code]. With
+the button a good run is saved from the browser, and mapping goes on.
 
-- **For:** a good run is saved from the browser when it is done, without a
-  terminal on the machine that runs `mslam`, and mapping can go on. Reset could
-  offer to save first.
-- **Against:** one more command in the protocol. It also makes it easy to keep
-  runs that cannot be made again: a live run has a recording only when
-  `remote_recorder` ran beside it.
+**A save is a snapshot.** Between two scans the SLAM loop copies what the run has,
+mostly pointers, and another thread writes it with `RunWriter`. It never calls
+`finish()`: that closes the open keyframe, which moves every keyframe after it, and
+waits for the back end [code].
 
-What it takes:
+- **The open keyframe is read, not closed.** `KeyframeBuilder` has `openMiniMap()`
+  and `openView()` for it [code]. It joins the copy with its odometry edge, so only
+  its loop check is missing. The owner also accepts a save without it, but its age
+  has no limit: it closes after 0.5 m or 15 degrees, and by time only with
+  `keyframe_max_interval_s`, which is off by default. Whoever stands still for a
+  minute and then saves would lose that minute.
+- **A back end that is behind.** Without `pose_graph.synchronous`, closed keyframes
+  can still be in the worker's queue. The loop keeps the request until the result
+  has them all, and looks again before each scan; it does not wait.
+- **The map** is the result's keyframe clouds, or with `odometry` the published
+  increments. The writer thread joins them, not the SLAM thread.
+- **Save before Reset.** The loop applies a Reset before the other requests [code],
+  so Save and then Reset, quickly, would lose the run: a pending save goes first.
+- **The server decides where.** A new setting, `runs_folder`, on the machine that
+  runs `mslam`; the name comes from the time of the save. The viewer never sends a
+  path, because the server has no authentication. Without the setting there is no
+  button.
+- **Images** are collected only with `--save-run` today. With `runs_folder` they
+  have to be collected from the start: one JPEG per keyframe in memory.
+- **One save at a time.** A second one is refused, and `mslam` waits for the writer
+  when it ends.
+- **The viewer sees little of it:** one call, `SaveRun`, and one line in the status:
+  saving, the folder's name, or why it failed.
 
-- **The server writes the folder.** The viewer has too little for it: the loop
-  closures only as a number, no trajectory, and of a keyframe's cloud only the
-  points it owns [code].
-- **The server decides where.** The folder for the runs is set where `mslam`
-  runs, and the name comes from the time of the save, so saving twice gives two
-  folders (`--save-run` names one folder, for one save). The viewer never sends a
-  path, because the server has no authentication. Without that setting there is
-  no button.
-- **A save must not change the run.** `finish()` would: it closes the open
-  keyframe and waits for the back end [code]. So the SLAM thread only hands over
-  copies between two scans, the open keyframe included, and another thread waits
-  for the back end and writes.
-- **The viewer sees little of it:** one call, `SaveRun`, and one line in the
-  status, the folder's name or why it failed.
+Order:
 
-Proposed [judgment]: yes. It uses the writer there is (`RunWriter`), and without
-a button a live run is easily lost.
+- [ ] The snapshot and the writer thread, without the viewer. A run with saves
+  equals the run without, bit for bit; a save after the last scan equals the run
+  saved with `--save-run`, but for the loop check of the last keyframe.
+- [ ] `SaveRun`, the status and `runs_folder`.
+- [ ] The button. Later perhaps: Reset offers to save first.
+- [ ] Measure the time the snapshot takes on the SLAM thread, and on a Pi 5 whether
+  scans are dropped while 120 MB are written.
+
+A run saved this way has a recording only if `remote_recorder` ran beside it.
 
 ## Self-localization from camera landmarks
 

@@ -28,8 +28,9 @@ ctest --preset gcc-integration                           # replays of the record
 
 - which sensors to use (IMU, LiDAR) and whether to forward the camera
   (`camera`, optional, default off: the SLAM server relays the images of a
-  remote sensor server to viewers and does not use them; with `"remote_scanner":
-  "local"` it logs a warning and runs without)
+  remote sensor server to viewers. The estimator does not use them; a saved run
+  keeps one per keyframe, see "Saving a run". With `"remote_scanner": "local"` it
+  logs a warning and runs without)
 - sensor source (local or remote)
 - logging level
 - remote scanner address for live SLAM
@@ -283,12 +284,22 @@ the mapped area (docs/localization_history.md, Step 4e).
 Build and run from the repository root:
 
 ```bash
-docker build -f deployment/Dockerfile -t mslam .
+docker build -f deployment/Dockerfile --build-arg MSLAM_COMMIT=$(git rev-parse HEAD) -t mslam .
 docker run -it --rm -v ./config/:/config/ mslam mslam -c /config/mslam.jsonc
 ```
 
 If you want a custom configuration, mount your JSON file into the container and
-pass that path with `-c`.
+pass that path with `-c`. `MSLAM_COMMIT` tells the image its commit, which saved
+runs name: the build does not see `.git`, and without the argument they say
+`unknown`.
+
+To save runs ("Saving a run"), mount a folder for them. `docker stop` kills the
+program after 10 s, and a run is written when it stops, so give it longer:
+
+```bash
+docker run -it --rm --stop-timeout 60 -v ./config/:/config/ -v ./runs/:/runs/ \
+    mslam mslam -c /config/mslam.jsonc --save-run /runs/2026-12-25-house
+```
 
 The image is built with the `pi5` preset: GCC for the Cortex-A76, with oneTBB
 (`libtbb12` in the runtime stage), so `slam.num_threads` can use several
@@ -349,16 +360,18 @@ continues running. This lets playback resume after a reset or server restart.
 
 ```
 mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
-      [--map map.ply] [--initial-pose x,y,z,heading] [--save-map map.ply] [-h]
+      [--map map.ply] [--initial-pose x,y,z,heading] [--save-map map.ply]
+      [--save-run folder] [-h]
 ```
 
 - `-c, --config <file>` the JSON configuration.
 - `-t, --trajectory <file>` on exit (SIGINT/SIGTERM) write the trajectory in the
   TUM format (see "Trajectory export (TUM)").
 - `--mode <mapping|localization>` overrides `slam.mode`.
-- `--map <file.ply>` is the map to localize in: it overrides `localization.map`
-  and implies `--mode localization` (an error with `--mode mapping`). A relative
-  path is relative to the working directory, unlike the one in the config file.
+- `--map <file.ply>` is the map to localize in, or a saved run folder with one
+  (its `map.ply`): it overrides `localization.map` and implies `--mode
+  localization` (an error with `--mode mapping`). A relative path is relative to
+  the working directory, unlike the one in the config file.
 - `--initial-pose <x,y,z,heading>` overrides `localization.initial_pose` (four
   finite numbers, m and rad, in the map frame); an error unless the start is
   localization.
@@ -373,6 +386,11 @@ mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
   provenance lines (strategy, frame, `map.resolution`,
   `map.max_points_per_voxel`, the preprocessor settings, the sensor source and
   the config); readers that skip unknown header lines ignore them.
+- `--save-run <folder>` on exit (SIGINT/SIGTERM) save the whole run as one new
+  folder: configuration, trajectory, map, keyframes with their images, and what
+  the run was made from (see "Saving a run"). It needs `-c`, because the folder
+  keeps a copy of that file, and refuses a folder that exists before the run
+  starts. `-t` and `--save-map` can be given with it.
 - `-h, --help` the usage text.
 
 The options override the config file whatever their order, and the localization
@@ -448,6 +466,8 @@ What the file is:
   (voxel size and filter, minimum distance, minimum intensity, point rate, deskew
   and its translation), the recording and the configuration path. Readers that
   skip unknown header lines ignore them.
+- `--save-run` keeps the same map with everything else the run made, and `--map`
+  takes that folder as well ("Saving a run").
 - Another source works too: a dense cloud (`dense_cloud`, thin it first with
   `--voxel`, since the first `map.max_points_per_voxel` points of each voxel in
   file order are kept at load), a merged cloud from `register_scans -o`, or any
@@ -507,7 +527,8 @@ The sensor does not know where it is in the map; you tell it, roughly:
 
 ```
 mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
-      [--map map.ply] [--initial-pose x,y,z,heading] [--save-map map.ply] [-h]
+      [--map map.ply] [--initial-pose x,y,z,heading] [--save-map map.ply]
+      [--save-run folder] [-h]
 ```
 
 `bench_slam` (the options of a localization run; the full list is in
@@ -519,8 +540,8 @@ bench_slam config.jsonc recording.pbscan [repeats] [--mode mapping|localization]
       [--tum out.tum] [--trajectory out.csv] [--threads n]
 ```
 
-- `--map` names the map and implies `--mode localization` (an error with `--mode
-  mapping`); `--initial-pose` needs a localization start; `--save-map` is allowed
+- `--map` names the map (a PLY or a saved run folder) and implies `--mode
+  localization` (an error with `--mode mapping`); `--initial-pose` needs a localization start; `--save-map` is allowed
   in every mode but may not name the file `--map` reads. Each overrides its key of
   the configuration whatever the order, and the `localization` block is validated
   afterwards. An unreadable or empty map, or a bad option, is `error: ...` and exit
@@ -782,6 +803,80 @@ Like the replay server, it is installed only with
 `-DMSLAM_INSTALL_REMOTE_RECORDER=ON` (on in the `gcc` preset, off by default
 and in the `pi5` preset).
 
+## Saving a run
+
+`--save-run <folder>` keeps everything a run made in one new folder, together
+with what it was made from. `bench_slam` saves a replay, `mslam` a live run:
+
+```bash
+build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc \
+    test/data/living_room_garden.pbscan 1 --save-run runs/garden
+build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # written when the run stops
+```
+
+| File | What it holds |
+| --- | --- |
+| `run.json` | How the run was made, see below. Written last. |
+| `config.jsonc` | The configuration file, byte for byte. |
+| `trajectory.tum` | One pose per scan: the file `--tum` and `-t` write ("Trajectory export (TUM)"). |
+| `map.ply` | The merged cloud: the file `--save-map` writes. |
+| `keyframes.csv` | One row per keyframe: `id`, `timestamp_ns` (the scan that opened it), its pose `x,y,z,qx,qy,qz,qw`, and the name and stamp of its image. |
+| `edges.csv` | One row per link between two keyframes: `from`, `to`, `kind` (`odometry` or `loop`), the measured pose of `to` in the frame of `from`, and for a loop the fit that confirmed it (`rms` in m, `matched_fraction`). |
+| `keyframes/0012.ply` | What keyframe 12 saw, thinned, in its own frame. |
+| `images/0012.jpg` | The image of keyframe 12, the camera's JPEG unchanged. |
+
+- **What a run is.** It goes from the start, or the last Reset, to the end. A
+  Reset drops everything before it, and what comes in while processing is stopped
+  is not in it.
+- **Always a new folder.** It is created before the run starts, with its
+  parents, and an existing one is refused, even an empty one. A run without a
+  single pose is not saved: the folder is removed again and the program exits
+  with 1. Only Ctrl-C while `mslam` is still starting can leave an empty folder:
+  delete it. Afterwards no program overwrites a file of a saved run: `-o`, `-t`,
+  `--save-map` and the like refuse it, but may add a file.
+- **Complete or not.** `run.json` is written once the other files are on disk.
+  A folder without it was cut short (a full disk, or a second Ctrl-C while `mslam`
+  was saving), and every program that reads runs refuses it.
+- **Not every run has all the files.** The `odometry` strategy makes no
+  keyframes, so its runs have the first four. A localization run has no map of
+  its own: `run.json` names the map it used, with its hash. If it was switched
+  to mapping, `map.ply` is the loaded map with what was added.
+- **Images.** A keyframe gets one: of the frames taken while it was open, the one
+  at which the sensor turned slowest, because turning blurs most. A replay takes
+  them from the recording, a live run from the relayed camera (`"camera": true`
+  and a remote sensor server). A keyframe without a frame has no image, and
+  localization makes no keyframes, so no images either. The image is not taken at
+  the keyframe's pose: for where the sensor was, interpolate `trajectory.tum` at
+  the image's stamp. Frames and scans must be stamped by one clock: frames outside
+  the run are left out with a warning. A live run also warns if it lost frames
+  because it was busy.
+- **The recording stays outside.** `run.json` has its path, as typed, and its
+  hash. Keep it: a replay with the same configuration and build gives the same
+  folder, byte for byte. One exception: with `pose_graph.synchronous` off and a
+  switch to localization, some points of `map.ply` can differ.
+
+`run.json` holds:
+
+| Key | Meaning |
+| --- | --- |
+| `recording` | `path` and `hash` of the recording. A live run has `sensor` instead, the sensor's address. |
+| `mslam_commit` | The commit the program was built from; `-dirty` when its sources had changes, `unknown` when the build could not ask git (see "Docker"). |
+| `config`, `overrides` | The path of the configuration file, and every setting that did not come from it: `key`, `value`, `from`. |
+| `strategy`, `frame` | The strategy, and the frame of the poses and the map: `map` with the pose graph or after a start in a loaded map, else `odom`. |
+| `modes` | The stretches of mapping and localization, each with the stamp of its first scan. |
+| `loaded_map` | `path` and `hash` of the map the run started in, if any. |
+| `counts` | Poses, map points, keyframes, odometry edges, loop closures, images. |
+| `format_version` | 1. Another version is refused. |
+
+Reading a run back:
+
+- `--map <folder>` (or `localization.map`) localizes in the run's `map.ply`.
+- `dense_cloud <folder> -o dense.ply` makes its dense cloud, from the run's
+  configuration, trajectory and recording ("Dense point cloud from a
+  trajectory").
+
+`runs/` is in `.gitignore`: runs show rooms, and people if they have images.
+
 ## Browser viewer
 
 The `viewer/` folder contains a minimal TypeScript browser app for inspecting
@@ -962,7 +1057,18 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t run.tum -o dense.ply \
 build/gcc/test/bench_slam config/mslam.jsonc test/data/living_room_garden.pbscan 1 --trajectory traj.csv
 build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
     test/data/living_room_garden.pbscan
+# or from a saved run (see "Saving a run"), which knows its inputs:
+build/gcc/dense_cloud runs/garden -o dense.ply
 ```
+
+- **From a run folder** the configuration with its overrides, the trajectory and
+  the recording are the run's. The recording's path is as it was typed, so if it
+  moved, or you are in another directory, give it as second argument: `dense_cloud
+  runs/garden /data/garden.pbscan -o dense.ply`. Its hash must be the run's. A live
+  run has no recording to compare with: the argument is required, and a warning
+  says that it was not checked. `-c`, `-t`, `--no-deskew` and
+  `--deskew-translation` are refused with a folder, so the deskew is always that
+  of the run; the other options stay.
 
 - `-c` is the config of the SLAM run that produced the trajectory, `-t` the
   trajectory and `-o` the output; with the recording they are required. From
@@ -1082,8 +1188,8 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
 run in the TUM format, one row per scan, in the loop-corrected map frame with
 the pose-graph strategy (the odom frame with the odometry strategy). It is the
 input for rebuilding a dense cloud from the recording offline (`dense_cloud`,
-above). The format is the one `evo`'s TUM reader expects, but the file has not
-been run through `evo`.
+above), and the `trajectory.tum` of a saved run ("Saving a run"). The format is
+the one `evo`'s TUM reader expects, but the file has not been run through `evo`.
 
 ```bash
 build/gcc/test/bench_slam config/mslam.jsonc test/data/living_room_garden.pbscan 1 --tum run.tum
@@ -1096,8 +1202,9 @@ build/gcc/mslam -c config/mslam.jsonc -t run.tum    # written when the run stops
   quaternion have 9 decimals; the quaternion is normalised with `qw >= 0`. The
   header lists the conventions below, `points_per_second`, the strategy, the
   config path, the deskew mode, the number of seed rows, the keyframe and loop
-  counts, the number of scans whose deskew found no IMU sample and, in the
-  translation mode, the deskew counters. The deskew line starts with a stable
+  counts of the whole run (every mapping stretch, if the mode was switched), the
+  number of scans whose deskew found no IMU sample and, in the translation mode,
+  the deskew counters. The deskew line starts with a stable
   token, `# deskew = translation`, `# deskew = rotation-only` or
   `# deskew = off`, which tools can read.
 - `t` is the time of the scan's last point (`t_end`, the registration time of
@@ -1241,7 +1348,8 @@ cmake --build --preset build-gcc --target bench_slam
 build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_garden.pbscan 5
 ```
 
-Each line reports the number of scans, the total time and the time spent in
+The last argument is the number of repeats (1 or more, 3 by default). Each line
+reports the number of scans, the total time and the time spent in
 preprocessing, registration, map insertion and IMU prediction (ms), then the
 final pose with 9 digits. More lines give the registration statistics
 (`registration:`: scans through the IMU path vs LiDAR-only, mean size of the
@@ -1280,6 +1388,11 @@ point rate, deskew and its translation), the recording and the config path.
 ```bash
 build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_garden.pbscan 1 --save-map map.ply
 ```
+
+`--save-run <folder>` saves the last run as one new folder (see "Saving a run"),
+with the images of the recording if it has any, and prints a line `run: <folder>
+poses=... map_points=... keyframes=... loop_closures=... images=...`. The other
+options stay as they are and can be given with it.
 
 `--deskew-translation <on|off>` overrides `preprocessor.deskew_translation`
 (see "Deskew"; the config's own value is on unless the key says `false`,
@@ -1323,9 +1436,9 @@ run is silent otherwise.
 ### `bench_slam` in localization, with mode switches and with the pose graph
 
 `--mode <mapping|localization>` overrides `slam.mode`, `--map <file.ply>` names
-the map to localize in (it overrides `localization.map`, a relative path is
-relative to the working directory, and it implies `--mode localization`; an error
-with `--mode mapping`) and `--initial-pose <x,y,z,heading>` (m, rad, map frame)
+the map to localize in, or a saved run folder (it overrides `localization.map`, a
+relative path is relative to the working directory, and it implies `--mode
+localization`; an error with `--mode mapping`) and `--initial-pose <x,y,z,heading>` (m, rad, map frame)
 overrides `localization.initial_pose` and needs a localization start. The
 localization block is validated after the overrides. A localization run loads
 the map, replays the recording through the same pipeline and prints, after the

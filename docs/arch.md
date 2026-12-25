@@ -3,7 +3,8 @@
 The main runtime structure: the estimator (`Slam`), the per-scan sequence
 (`SlamPipeline`), the live loop (`SlamRunner`), the map (`IMap`) and the gRPC
 endpoint (`SlamServer`). Then one section per subject: scan data flow, time,
-deskew, IMU fusion, trust, threads, pose graph, localization, switching.
+deskew, IMU fusion, trust, threads, pose graph, trajectory export, saved runs,
+localization, switching.
 
 At a high level:
 - `Slam` is the state estimator: `Predict` (IMU dead reckoning) and `Update`
@@ -33,8 +34,9 @@ At a high level:
   `msensor::ICamera` over msensor's `RemoteCameraClient`, outside the SLAM
   layers: `SlamServer` serves it with msensor's `CameraServiceImpl` on the same
   port and reads its `ICameraStatus` for `GetStatus`. It has its own reader
-  thread and connection, one subscription whatever the number of viewers, and
-  shares no queue or lock with the SLAM thread.
+  thread and connection, one subscription whatever the number of viewers. The
+  SLAM thread takes nothing from it, except with `--save-run`: then `SlamRunner`
+  polls a subscription of its own for the images of the keyframes ("Saved runs").
 - In localization (`slam.mode`, readme "Localization") the pipeline also owns a
   `Localizer`: a state machine with no I/O that holds a `LocalizationMap` (the
   loaded map, frozen) and an `IInitialAligner`, and decides when the estimator may
@@ -43,6 +45,8 @@ At a high level:
 - With the pose-graph strategy the pipeline owns a `PoseGraphPublisher`: the back
   end (`PoseGraphBackend`), the correction it gives to everything published, and
   the record of what the output already has. See "Pose-graph strategy".
+- `RunWriter` (library `slam_run`) saves a run as one folder when it is over, and
+  `RunFolder.hh` reads it back. See "Saved runs".
 - `VoxelHashMap` is the `IMap` implementation. Its points live in one contiguous
   pool, one fixed-size chunk per voxel, behind a `tsl::robin_map`.
 - Registration: `PointToPlaneRegistration` registers a scan from a first guess;
@@ -109,6 +113,12 @@ class PoseGraphPublisher {
 class PoseGraphBackend {
 	keyframes, loops, optimizer
 }
+class KeyframeImages {
+	one camera frame per keyframe
+}
+class RunWriter {
+	a run as one folder
+}
 class Localizer {
 	state machine
 }
@@ -142,6 +152,8 @@ SlamPipeline --> Slam : Predict / Update
 SlamPipeline --> IMap : inserts scans (mapping only)
 SlamPipeline o-- PoseGraphPublisher : pose_graph only
 SlamPipeline o-- Localizer : localization only
+SlamPipeline *-- KeyframeImages
+RunWriter ..> SlamPipeline : saves it at the end
 SlamPipeline --> ISlamOutput : publishes
 PoseGraphPublisher *-- PoseGraphBackend
 PoseGraphPublisher --> ISlamOutput : keyframes, map re-sends
@@ -445,6 +457,12 @@ The trust numbers stay the scan's.
   copies chunk pointers under the mutex (a bounded number at a time) and concatenates and
   writes outside it, and `reset()` bumps the epoch in O(1) so open streams
   announce it; see the readme.
+- With `--save-run` and a camera the loop also takes the queued camera frames,
+  each time round (`SlamRunnerOptions::camera`, an msensor `Subscription` that
+  holds 64). It never waits for one, and a slow viewer cannot reach it: every
+  viewer has a subscription of its own. While processing is stopped the frames are
+  dropped, as the scans are. Frames the queue lost are reported when the run is
+  saved.
 
 ## Pose-graph strategy
 
@@ -588,7 +606,8 @@ re-send.
 `test/bench_slam.cc` (target `bench_slam`, not in CTest) reads a
 `.pbscan` synchronously and drives `SlamPipeline` as fast as possible; see the
 readme for how to run it. `--strategy pose_graph` adds the back end's counters
-and the final pose in both frames.
+and the final pose in both frames. Camera frames are skipped, except with
+`--save-run`.
 
 ## Trajectory export
 
@@ -605,6 +624,49 @@ T_odom_scan` (the correction of the keyframe applied to the scan, the model of
 the published map; a keyframe not in the result yet gets `T_map_odom`), and
 `TumTrajectory.hh` writes and reads the TUM file. Nothing in the estimator reads
 the records, so no pose changes. Readme, "Trajectory export (TUM)".
+
+## Saved runs
+
+`--save-run <folder>` keeps a run as one folder (contents: readme, "Saving a
+run"). The library `slam_run` writes and reads it for `bench_slam`, `mslam` and
+`dense_cloud`; it links `slam` and `slam_io`, and neither knows of it.
+
+**Writing.** `RunWriter` creates the folder before the run starts, so an existing
+one is refused before any work is done. At the end `collectRun()` takes the
+trajectory, the graph and the description of the run from the pipeline, the
+program adds the map that its output kept, and `RunWriter::save()` writes the
+files. `--save-map`, `--tum` and `-t` use the same functions (`writeMapFile()`,
+`writeTrajectoryFile()`), so a loose file equals the folder's. `run.json` comes
+last, once the file system has the others: it is there only if they are. After
+that nothing changes the folder: every program that writes a file asks
+`refuseToOverwriteRunFile()` first.
+
+**Reading.** `openRun()` is the only way in, and refuses a folder without
+`run.json`, another `format_version` or a missing field. `resolveMapFile()` gives
+the `map.ply` of a folder and any other path unchanged; `loadLocalizationMap()`
+calls it, so `mslam` and `bench_slam` take a folder wherever they take a map
+(`bench_align` and `bench_coverage` read a PLY themselves and need the file).
+`loadRunConfiguration()` gives the configuration of the run again, and
+`checkRecording()` compares the hash of the recording.
+
+**The configuration** of a run is the text of its file and a list of
+`ConfigOverride` (key, value, where it came from). `parseConfig()` puts the
+overrides into the JSON before it is parsed, so they pass the same checks as the
+file. A program that changes a setting must record it. `checkConfigSource()`
+parses both again before the run starts and refuses to save a run whose
+configuration would not come back.
+
+**Keyframes.** `SlamPipeline::runGraph()` gives the keyframes and edges of every
+mapping stretch since the last Reset. A switch to localization releases the back
+end, so its final graph is kept (the clouds are shared, not copied), and the ids of
+the next stretch go on from there. No edge joins two stretches.
+
+**Images.** `SlamPipeline::pushFrame()` takes a camera frame as `pushImu()` takes
+a sample. `KeyframeImages` gives it to the scan that was being taken at its stamp,
+and so to that scan's keyframe, which keeps the frame of the scan with the lowest
+mean turn rate (gyro). The others are released at once, so memory grows by one
+JPEG per keyframe. Only stamps decide, never the order of arrival: a live run and
+the replay of its recording choose the same images. No frame reaches the estimator.
 
 ## Localization
 
@@ -794,21 +856,21 @@ file is unchanged). Every row is a map-frame pose in all of them.
 
 **Mapping to localization.** With the pose graph the back end is sealed and
 drained first, as `finish()` does, and its final result is applied (the map is
-re-sent only if the drain moved it; the final optimization can move
-`T_map_odom` by a few millimetres, which is the one pose step a switch can
-make, and `bench_slam` prints it). Every record is then resolved with
-`resolveTrajectory` and stored fixed (keyframe -1, the map pose), the
-estimator is moved into the map frame (`Slam::changeFrame(T_map_odom)`) and the
-back end is released. The frozen map is `LocalizationMap::forSwitch` over the
-clouds the session published: the final result's keyframe clouds (pose graph)
-or every increment published since the start (odometry: the pipeline keeps
-them as shared pointers, publishing through the shared overload, which stores
-the same pointer), plus the background, i.e. whatever was loaded or frozen
-before (the PLY chunks of a localization start, or the map of an earlier
-localization segment). It is built synchronously, timed and logged;
-`Slam::setMap` points the estimator at it and the `Localizer` starts directly in
-`Tracking` at the current map-frame pose (no window, no confirmation). Nothing
-is re-published and the map epoch stays.
+re-sent only if the drain moved it; the final optimization can move `T_map_odom`
+by a few millimetres, which is the one pose step a switch can make, and
+`bench_slam` prints it). Every record is then resolved with `resolveTrajectory`
+and stored fixed (keyframe -1, the map pose), the estimator is moved into the
+map frame (`Slam::changeFrame(T_map_odom)`) and the back end is released; its
+keyframes stay for a saved run ("Saved runs"). The frozen map is
+`LocalizationMap::forSwitch` over the clouds the session published: the final
+result's keyframe clouds (pose graph) or every increment published since the
+start (odometry: the pipeline keeps them as shared pointers, publishing through
+the shared overload, which stores the same pointer), plus the background, i.e.
+whatever was loaded or frozen before (the PLY chunks of a localization start, or
+the map of an earlier localization segment). It is built synchronously, timed
+and logged; `Slam::setMap` points the estimator at it and the `Localizer` starts
+directly in `Tracking` at the current map-frame pose (no window, no
+confirmation). Nothing is re-published and the map epoch stays.
 
 **Localization to mapping.** `LocalizationMap::releaseForMapping()` unfreezes
 the same `VoxelHashMap` that `Slam` already registers against, so pruning
@@ -830,5 +892,6 @@ background clouds first, then the back end's. A switch never seeds again.
 Small odometry increments are merged into clouds of at most 65536 points when
 they become the background, in order, so the frozen map is built the same and
 the stream does not carry hundreds of one-scan keyframes. `reset()` clears
-everything (the background, the segments and the offset included) in every mode; in
-localization it also leaves localization, see "Reset" above.
+everything (the background, the segments, the offset and what is kept for a saved
+run included) in every mode; in localization it also leaves localization, see
+"Reset" above.

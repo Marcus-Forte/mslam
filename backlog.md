@@ -2,137 +2,41 @@
 
 Open work only, checked against the code on 2026-12-23. Finished work and its
 measurements are in `docs/engineering_notes.md` (confidence, IMU extrinsic,
-camera, deskew, trajectory export) and `docs/localization_history.md`; more
-known limits are in `AGENTS.md`, "Known open issues".
+camera, deskew, trajectory export, saved runs) and
+`docs/localization_history.md`; more known limits are in `AGENTS.md`, "Known open
+issues".
 
 Tags: **[code]** read in the source, **[computed]** derived, **[judgment]**
 opinion.
 
 ## Saving a run as one folder
 
-Decided on 2026-12-24; nothing is built. It comes first, because
-[self-localization](#self-localization-from-camera-landmarks) reads its
-landmarks from it.
+`bench_slam --save-run` and `mslam --save-run` write the folder, and `--map` and
+`dense_cloud` read it (readme, "Saving a run"; `docs/arch.md`, "Saved runs";
+measurements and the choice of the format: `docs/engineering_notes.md`, "Saved
+runs"). [Self-localization](#self-localization-from-camera-landmarks) will read
+its landmarks from it.
 
-A run goes from the start, or the last Reset, to the save. Everything it made is
-kept in one folder:
-
-```text
-runs/2026-12-24-house/
-  run.json             recording and its hash, mslam commit, frame, counts
-  config.jsonc         settings and calibration of the run
-  map.ply              merged cloud, as today
-  trajectory.tum       one pose per scan, as today
-  keyframes.csv        id, stamp, pose, and its image's name and stamp
-  edges.csv            links between keyframes, including loop closures
-  keyframes/0012.ply   what keyframe 12 saw, in its own frame
-  images/0012.jpg      its image, the camera's JPEG unchanged
-```
-
-- **Always a new folder.** Nothing is overwritten. `run.json` is written last: a
-  folder without it is incomplete, and every reader refuses it.
-- **The recording stays outside.** A `.pbscan` already holds the scans, the IMU
-  and every camera frame in one file. A replay with the same configuration and
-  build gives the same folder every time, so the recording is the one thing to
-  keep.
-- **Not every run has all the files.** The `odometry` strategy makes no
-  keyframes, so its runs have the first four. A localization run has no map of
-  its own: `run.json` names the map it used, with its hash.
-
-**Why not a single file [judgment].** `viewer/` and `--map` read PLY,
-`dense_cloud` reads TUM, and any program shows a JPEG; from a single file each
-would need an export or a new reader. RTAB-Map keeps a session in one SQLite
-file, GLIM and hdl_graph_slam write a folder. Not taken:
-
-- [LaMAR Capture](https://github.com/microsoft/lamar-benchmark/blob/main/CAPTURE.md),
-  proposed here before: a folder too, but it has no file for loop closures or
-  for the recording and configuration behind a run.
-- [MCAP](https://mcap.dev), for streams of messages: it could replace `.pbscan`,
-  not this folder.
-- E57, the standard single file for registered scans and photos: a possible
-  export for surveying software.
-
-### Where it stands
-
-Checked against the code on 2026-12-24.
-
-- **Files are linked by name only.** On 2026-12-13 the trajectory behind a dense
-  cloud was replaced by an empty one three minutes later. `mslam -t` and
-  `bench_slam` empty their output files before the run starts [code].
-- **Keyframes are not saved.** `--save-map` writes the merged cloud alone.
-  `PoseGraphResult` has the poses, the stamps and the edges, but not the `view`,
-  the cloud of everything a keyframe saw [code].
-- **They can be lost before the end.** A Reset drops the whole run, and a switch
-  to localization drops the keyframes [code].
-- **No program knows the commit it was built from** [code]. The Docker build
-  does not even see `.git` (`.dockerignore`), so it has to be told.
-- **Recorded images are skipped in a replay** (`replayRecording()`) [code]. The
-  one recording with frames so far cannot test them: it was made before msensor
-  `24dbd8b`, and its frames and scans are on different clocks.
-- **Size:** about 143 MB for `neighboorhood` (4.8 min, 411 keyframes), a fifth
-  of its recording. The map is 29 MB and the trajectory 0.6 MB; the keyframe
-  clouds (90 MB) and the images (24 MB, at 57 kB each) are [computed].
-
-### Steps
-
-- [ ] **1. From a replay, without images.** `bench_slam --save-run <folder>`.
-  `--save-map`, `--tum` and `--trajectory` stay.
-  - One writer for `bench_slam` and `mslam`, which write the map and the
-    trajectory with code of their own today [code]. It needs both `slam` and
-    `slam_io`, so it is a library of its own, like `slam_loader`.
-  - `config.jsonc` is a copy of the `-c` file, because nothing writes a
-    configuration [code]. `run.json` lists every setting that came from
-    elsewhere: the command line today, later the viewer
-    ([Parameters](#parameters-view-edit-and-save-from-the-viewer)) or a
-    calibration in the recording ([extrinsics](#lidarimu-extrinsics-mid360)).
-  - The CSV files hold stamps as integer ns and poses in the TUM order
-    (`x y z qx qy qz qw`).
-  - `runs/` goes into `.gitignore`, which covers only single files in the root
-    today. This repository is public.
-- [ ] **2. Reading it back.**
-  - `--map <folder>` uses its `map.ply`; a bare PLY still works. For `mslam` and
-    `bench_slam` only `loadLocalizationMap()` has to learn it [code].
-  - `dense_cloud <folder>` takes the configuration, the trajectory and the
-    recording from the run and checks the recording's hash. It can then no
-    longer mix two deskew modes, its largest error (readme, "Dense point cloud
-    from a trajectory").
-- [ ] **3. Images, from the recording.** One for each keyframe; the other frames
-  stay in the recording.
-  - Of the frames taken while the keyframe was open, the one at which the sensor
-    turned slowest (gyro), because turning blurs most [judgment]. That needs no
-    image library. A keyframe without a frame has no image.
-  - Its name and stamp are enough: the pose at that moment comes from
-    `trajectory.tum`.
-  - Frames stamped outside the run are left out with a warning: they are on
-    another clock.
-  - Needs a new recording (`remote_recorder --camera`), made with the updated
-    sensor server, and comparable stamps ([Camera](#camera)).
-- [ ] **4. Live.** `mslam --save-run <folder>`, written at the end as
-  `--save-map` is today.
-  - The image of each keyframe is kept in memory until then. The SLAM thread
-    never waits for a frame.
-  - A switch to localization keeps the keyframes: for the folder, and as the
-    landmarks of the running session.
-  - A run that extends a loaded map names that map in `run.json`.
-  - Docker: mount a folder for the runs (only `config/` is mounted [code]) and
-    allow more than the 10 s `docker stop` gives, if writing takes longer.
-
-**Acceptance [judgment]:**
-
-- With `--save-run` the poses and `map.ply` equal today's to the last digit,
-  with images as without.
-- Two replays give the same folder, byte for byte, so nothing in it says when it
-  was written.
-- Localizing in the folder gives the same poses as in its `map.ply` alone, and
-  `dense_cloud` the same cloud as from the loose files.
-- An existing folder is refused before the run starts, and a folder whose save
-  was cut short is refused by every reader.
-- Live, no scan is dropped because of a save.
+- [ ] **Images of a real camera.** Checked with msim's frames only. The one real
+  recording with frames cannot test them: it was made before msensor `24dbd8b`,
+  its frames and scans are on different clocks, and all its frames are left out
+  with a warning. Needs a new recording (`remote_recorder --camera`), made with
+  the updated sensor server, and comparable stamps ([Camera](#camera)).
+- [ ] **A Save button in the viewer**, if the owner wants it
+  ([below](#a-save-button-in-the-viewer)).
+- [ ] **The same map after a switch, with the asynchronous back end.** With
+  `pose_graph.synchronous` off, some points of `map.ply` differ between two
+  replays that switch to localization; poses, keyframes and edges do not. It was
+  so before for `--save-map` (figures: engineering notes, "Saved runs"). Sending
+  the map again at every such switch would end it [judgment].
+- Settings that will come from somewhere else than the file and the command line,
+  the viewer ([Parameters](#parameters-view-edit-and-save-from-the-viewer)) or a
+  calibration in the recording ([extrinsics](#lidarimu-extrinsics-mid360)), have
+  to be listed in `run.json` like the command line's, or the run is refused.
 
 **To decide (owner):**
 
-- Whether the viewer gets a Save button
-  ([below](#a-save-button-in-the-viewer)). Proposed: yes.
+- Whether the viewer gets a Save button. Proposed: yes.
 - Whether `mslam` also records a live run, so that it can always be made again.
   Today `remote_recorder` has to run beside it. Proposed: not at first.
 - Where recordings and runs with images live. They show people and rooms, and
@@ -140,8 +44,9 @@ Checked against the code on 2026-12-24.
 
 ### A Save button in the viewer
 
-The viewer in `client/` has Start, Stop and Reset. A live run can be saved only
-by stopping `mslam`, and a Reset before that drops it [code].
+Not yet (owner, 2026-12-25). The viewer in `client/` has Start, Stop and Reset. A
+live run is saved only by stopping `mslam`, and a Reset before that drops it
+[code].
 
 - **For:** a good run is saved from the browser when it is done, without a
   terminal on the machine that runs `mslam`, and mapping can go on. Reset could
@@ -157,8 +62,9 @@ What it takes:
   points it owns [code].
 - **The server decides where.** The folder for the runs is set where `mslam`
   runs, and the name comes from the time of the save, so saving twice gives two
-  folders. The viewer never sends a path, because the server has no
-  authentication. Without that setting there is no button.
+  folders (`--save-run` names one folder, for one save). The viewer never sends a
+  path, because the server has no authentication. Without that setting there is
+  no button.
 - **A save must not change the run.** `finish()` would: it closes the open
   keyframe and waits for the back end [code]. So the SLAM thread only hands over
   copies between two scans, the open keyframe included, and another thread waits
@@ -166,13 +72,13 @@ What it takes:
 - **The viewer sees little of it:** one call, `SaveRun`, and one line in the
   status, the folder's name or why it failed.
 
-Proposed [judgment]: yes, as step 5. It uses the writer of step 4, and without a
-button a live run is easily lost.
+Proposed [judgment]: yes. It uses the writer there is (`RunWriter`), and without
+a button a live run is easily lost.
 
 ## Self-localization from camera landmarks
 
 Rescoped on 2026-12-24 from the keyframe-map idea of 2026-12-23; nothing is
-built. It comes after the [run folder](#saving-a-run-as-one-folder). In
+built. What it reads, the [run folder](#saving-a-run-as-one-folder), is there. In
 localization mode the camera tells the `Localizer` where in the map the sensor
 is. It does so all the time, not only at the start: whenever an image shows a
 known landmark with very high confidence, the pose of the system is updated from
@@ -222,11 +128,12 @@ Checked against the code on 2026-12-24.
   near hint the alignment alone takes about 30 of the 48 ms a scan has, on the
   dev machine (readme, "The real-time deadline"); the Pi 5 is not measured. Both
   can run beside it: the frozen map allows concurrent readers [code].
-- **The run folder will bring the landmarks:** for each keyframe its pose, with
-  the loop closures applied, its image, and the cloud of everything it saw,
-  thinned to one point per voxel. Only `pose_graph` runs have keyframes.
-- **No image reaches the `Localizer`.** Live frames stop at `CameraRelay` and
-  carry no intrinsics or mounting pose [code].
+- **The run folder has the landmarks:** for each keyframe its pose, with the loop
+  closures applied, its image, and the cloud of everything it saw, thinned to one
+  point per voxel. Only `pose_graph` runs have keyframes.
+- **No image reaches the `Localizer`.** With `--save-run` the frames reach the
+  pipeline, live and in a replay, but only to become the images of keyframes.
+  They carry no intrinsics or mounting pose [code].
 - **A camera knows a place only when it faces about the same way**, while the
   Mid360 sees all around. An aisle has to be mapped in both directions to be
   known in both.
@@ -234,16 +141,16 @@ Checked against the code on 2026-12-24.
 ### Steps
 
 - [ ] **1. Images while localizing.** Frames as an input beside the LiDAR and
-  the IMU, paired by stamp, live and in a replay; step 3 of the run folder
-  already reads them from a recording. This is where the intrinsics and the
-  mounting pose are needed first ([Camera](#camera)). `CameraRelay` stays as it
-  is, for the viewer.
+  the IMU, paired by stamp, live and in a replay. `SlamPipeline::pushFrame()`
+  already takes them in both, but nothing uses them while localizing. This is
+  where the intrinsics and the mounting pose are needed first
+  ([Camera](#camera)). `CameraRelay` stays as it is, for the viewer.
 - [ ] **2. Landmarks from the run folder.** `--map <folder>` loads them with the
   map. A run without images, or a bare PLY, has none.
   - The pose of a landmark is the sensor's at the image's stamp, from
     `trajectory.tum`.
   - After a switch from mapping, the keyframes of the running session are the
-    landmarks. No folder is needed.
+    landmarks (`SlamPipeline::runGraph()` keeps them). No folder is needed.
   - Features and descriptors are not part of the folder: they are computed from
     the images when it is loaded. If that takes too long, keep them as a cache
     that can be deleted at any time.
@@ -310,9 +217,8 @@ Checked against the code on 2026-12-24.
 
 ## Features
 
-- [ ] A run saved as one folder: map, trajectory, keyframes, loop closures,
-  images and configuration ([above](#saving-a-run-as-one-folder)). Comes first.
-  Not started.
+- [ ] A run saved as one folder: images of a real camera, a Save button in the
+  viewer ([above](#saving-a-run-as-one-folder)). The rest is done.
 - [ ] Self-localization from camera landmarks, which are keyframes with images
   from a run folder: in localization mode an image of a known place gives the
   pose, at the start and at any time after
@@ -638,7 +544,7 @@ lever arm, with the angular acceleration and with the IMU factor's weight.
 
 The simulated camera, frames in `.pbscan`, the viewer's image and the relay
 through `SlamServer` are done (`docs/engineering_notes.md`, "Camera"). The
-estimator uses no images.
+estimator uses no images; a saved run keeps one per keyframe.
 
 - [ ] An on-board camera with `"remote_scanner": "local"`: mslam drives only the
   Mid360 there and links no camera driver, so there is nothing to relay.

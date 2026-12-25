@@ -57,7 +57,7 @@ mslam_add_test(test_status_report slam)
 mslam_add_test(test_sensor_queue slam)
 mslam_add_test(test_slam_pipeline slam slam_run maps msensor::bus)
 mslam_add_test(test_keyframe_images slam msensor::interface)
-mslam_add_test(test_slam_server slam slam_io)
+mslam_add_test(test_slam_server slam slam_io slam_run maps mslam::config msensor::scan_recorder)
 mslam_add_test(test_server_streams slam_io)
 mslam_add_test(test_camera_relay slam slam_io msensor::sensors_grpc msensor::bus)
 

@@ -128,6 +128,20 @@ sensors::SensorLink toGRPC(SensorLink link) {
   return sensors::SENSOR_LINK_UNKNOWN;
 }
 
+sensors::SaveState toGRPC(SaveState state) {
+  switch (state) {
+  case SaveState::Saving:
+    return sensors::SAVE_STATE_SAVING;
+  case SaveState::Saved:
+    return sensors::SAVE_STATE_SAVED;
+  case SaveState::Failed:
+    return sensors::SAVE_STATE_FAILED;
+  case SaveState::None:
+    break;
+  }
+  return sensors::SAVE_STATE_NONE;
+}
+
 sensors::CameraFeed toGRPC(CameraFeed feed) {
   switch (feed) {
   case CameraFeed::Unknown:
@@ -212,6 +226,12 @@ void fill(sensors::CameraStatus *out, const CameraStatus &status) {
   out->set_rate_hz(status.rate_hz);
   out->set_width(status.width);
   out->set_height(status.height);
+}
+
+void fill(sensors::SaveStatus *out, const SaveStatus &status) {
+  out->set_state(toGRPC(status.state));
+  out->set_folder(status.folder);
+  out->set_error(status.error);
 }
 
 void fill(sensors::SlamStatus *out, const GraphStatus &status) {

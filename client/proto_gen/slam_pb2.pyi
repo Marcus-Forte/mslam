@@ -68,6 +68,13 @@ class CameraFeed(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     CAMERA_FEED_OFF: _ClassVar[CameraFeed]
     CAMERA_FEED_NO_FRAMES: _ClassVar[CameraFeed]
     CAMERA_FEED_RECEIVING: _ClassVar[CameraFeed]
+
+class SaveState(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    SAVE_STATE_NONE: _ClassVar[SaveState]
+    SAVE_STATE_SAVING: _ClassVar[SaveState]
+    SAVE_STATE_SAVED: _ClassVar[SaveState]
+    SAVE_STATE_FAILED: _ClassVar[SaveState]
 SENSOR_LINK_UNKNOWN: SensorLink
 SENSOR_LINK_NOT_APPLICABLE: SensorLink
 SENSOR_LINK_DISCONNECTED: SensorLink
@@ -105,6 +112,10 @@ CAMERA_FEED_UNKNOWN: CameraFeed
 CAMERA_FEED_OFF: CameraFeed
 CAMERA_FEED_NO_FRAMES: CameraFeed
 CAMERA_FEED_RECEIVING: CameraFeed
+SAVE_STATE_NONE: SaveState
+SAVE_STATE_SAVING: SaveState
+SAVE_STATE_SAVED: SaveState
+SAVE_STATE_FAILED: SaveState
 
 class Empty(_message.Message):
     __slots__ = ()
@@ -296,8 +307,24 @@ class CameraStatus(_message.Message):
     height: int
     def __init__(self, feed: _Optional[_Union[CameraFeed, str]] = ..., frame_age_ms: _Optional[int] = ..., frames_received: _Optional[int] = ..., frames_lost: _Optional[int] = ..., rate_hz: _Optional[float] = ..., width: _Optional[int] = ..., height: _Optional[int] = ...) -> None: ...
 
+class SaveStatus(_message.Message):
+    __slots__ = ("state", "folder", "error")
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    FOLDER_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    state: SaveState
+    folder: str
+    error: str
+    def __init__(self, state: _Optional[_Union[SaveState, str]] = ..., folder: _Optional[str] = ..., error: _Optional[str] = ...) -> None: ...
+
+class SaveRunReply(_message.Message):
+    __slots__ = ("folder",)
+    FOLDER_FIELD_NUMBER: _ClassVar[int]
+    folder: str
+    def __init__(self, folder: _Optional[str] = ...) -> None: ...
+
 class SlamStatus(_message.Message):
-    __slots__ = ("sensor_link", "sensor_address", "scan_age_ms", "imu_age_ms", "strategy", "graph_version", "keyframes", "loop_closures", "mode", "localization", "camera", "trust")
+    __slots__ = ("sensor_link", "sensor_address", "scan_age_ms", "imu_age_ms", "strategy", "graph_version", "keyframes", "loop_closures", "mode", "localization", "camera", "trust", "save")
     SENSOR_LINK_FIELD_NUMBER: _ClassVar[int]
     SENSOR_ADDRESS_FIELD_NUMBER: _ClassVar[int]
     SCAN_AGE_MS_FIELD_NUMBER: _ClassVar[int]
@@ -310,6 +337,7 @@ class SlamStatus(_message.Message):
     LOCALIZATION_FIELD_NUMBER: _ClassVar[int]
     CAMERA_FIELD_NUMBER: _ClassVar[int]
     TRUST_FIELD_NUMBER: _ClassVar[int]
+    SAVE_FIELD_NUMBER: _ClassVar[int]
     sensor_link: SensorLink
     sensor_address: str
     scan_age_ms: int
@@ -322,7 +350,8 @@ class SlamStatus(_message.Message):
     localization: LocalizationStatus
     camera: CameraStatus
     trust: PoseTrust
-    def __init__(self, sensor_link: _Optional[_Union[SensorLink, str]] = ..., sensor_address: _Optional[str] = ..., scan_age_ms: _Optional[int] = ..., imu_age_ms: _Optional[int] = ..., strategy: _Optional[_Union[SlamStrategy, str]] = ..., graph_version: _Optional[int] = ..., keyframes: _Optional[int] = ..., loop_closures: _Optional[int] = ..., mode: _Optional[_Union[SlamMode, str]] = ..., localization: _Optional[_Union[LocalizationStatus, _Mapping]] = ..., camera: _Optional[_Union[CameraStatus, _Mapping]] = ..., trust: _Optional[_Union[PoseTrust, _Mapping]] = ...) -> None: ...
+    save: SaveStatus
+    def __init__(self, sensor_link: _Optional[_Union[SensorLink, str]] = ..., sensor_address: _Optional[str] = ..., scan_age_ms: _Optional[int] = ..., imu_age_ms: _Optional[int] = ..., strategy: _Optional[_Union[SlamStrategy, str]] = ..., graph_version: _Optional[int] = ..., keyframes: _Optional[int] = ..., loop_closures: _Optional[int] = ..., mode: _Optional[_Union[SlamMode, str]] = ..., localization: _Optional[_Union[LocalizationStatus, _Mapping]] = ..., camera: _Optional[_Union[CameraStatus, _Mapping]] = ..., trust: _Optional[_Union[PoseTrust, _Mapping]] = ..., save: _Optional[_Union[SaveStatus, _Mapping]] = ...) -> None: ...
 
 class PoseTrust(_message.Message):
     __slots__ = ("position_sigma_m", "rotation_sigma_rad", "poorly_constrained")

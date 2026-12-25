@@ -5,6 +5,7 @@
 
 #include "mslam/config/Configuration.hh"
 #include "mslam/config/JsonConfig.hh"
+#include "mslam/slam/RunSaving.hh"
 #include "mslam/slam/run/RunWriter.hh"
 
 #include <atomic>
@@ -56,6 +57,9 @@ public:
   /// tells how the last one ended; nullopt before the first.
   std::optional<SaveOutcome> wait();
 
+  /// Any thread. The last save requested; never waits for one.
+  SaveStatus status() const;
+
 private:
   enum class State {
     Idle,
@@ -82,7 +86,7 @@ private:
   std::shared_ptr<spdlog::logger> logger_;
 
   /// Never held during file work or a copy.
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
   std::condition_variable changed_;
   /// Changed under the lock; atomic so that poll() can skip it.
   std::atomic<State> state_{State::Idle};
@@ -90,6 +94,7 @@ private:
   bool stop_ = false;
   std::optional<Job> job_;
   std::optional<SaveOutcome> outcome_;
+  SaveStatus status_;
   std::thread thread_; ///< last: it uses the members above
 };
 

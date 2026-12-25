@@ -51,6 +51,9 @@ bool RunSaver::request(std::unique_ptr<RunWriter> writer) {
   if (state_.load() != State::Idle) {
     return false; // the writer removes its empty folder, after the unlock
   }
+  status_ = {.state = SaveState::Saving,
+             .folder = writer->folder().filename().string(),
+             .error = {}};
   writer_ = std::move(writer);
   state_.store(State::Wanted);
   return true;
@@ -90,6 +93,11 @@ std::optional<SaveOutcome> RunSaver::wait() {
   return outcome_;
 }
 
+SaveStatus RunSaver::status() const {
+  const std::lock_guard lock(mutex_);
+  return status_;
+}
+
 void RunSaver::writeLoop() {
   std::unique_lock lock(mutex_);
   while (true) {
@@ -102,6 +110,9 @@ void RunSaver::writeLoop() {
     SaveOutcome outcome = write(*job);
     job.reset(); // the run and the writer are freed here, outside the lock
     lock.lock();
+    status_.state =
+        outcome.error.empty() ? SaveState::Saved : SaveState::Failed;
+    status_.error = outcome.error;
     outcome_ = std::move(outcome);
     state_.store(State::Idle);
     changed_.notify_all();

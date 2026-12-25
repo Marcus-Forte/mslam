@@ -209,11 +209,11 @@ TEST_F(LoaderTest, AnUnreadableOrEmptyMapIsAnErrorNamingTheFile) {
 }
 
 TEST_F(LoaderTest, ARunFolderLoadsAsItsMap) {
-  const std::vector<mslam::PointCloud> map = {test::sampleRoom(400.0F, 1)};
   mslam::RunData run;
   run.trajectory = {{1, Eigen::Affine3d::Identity()}};
   run.has_map = true;
-  run.map = map;
+  run.map = {
+      std::make_shared<const mslam::PointCloud>(test::sampleRoom(400.0F, 1))};
   const auto folder = dir_ / "run";
   {
     mslam::RunWriter writer(folder);

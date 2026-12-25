@@ -130,7 +130,9 @@ protected:
   }
 
   fs::path dir_;
-  std::vector<mslam::PointCloud> map_{cloud(0.0F, 2), cloud(3.0F, 4)};
+  std::vector<std::shared_ptr<const mslam::PointCloud>> map_{
+      std::make_shared<const mslam::PointCloud>(cloud(0.0F, 2)),
+      std::make_shared<const mslam::PointCloud>(cloud(3.0F, 4))};
 };
 
 TEST_F(RunFolderTest, TheFolderHoldsTheRun) {
@@ -398,6 +400,26 @@ TEST_F(RunFolderTest, OnlyTheRunsRecordingPasses) {
   EXPECT_THROW(mslam::checkRecording(info, recording), std::runtime_error);
   info.source = {.live = true, .name = "host:1", .hash = {}};
   EXPECT_FALSE(mslam::checkRecording(info, recording));
+}
+
+TEST(BenchOptions, SavesAreFoldersAtIncreasingScans) {
+  const auto saves = mslam::bench::parseSaves("5=a,400=runs/b=c");
+  ASSERT_TRUE(saves);
+  ASSERT_EQ(saves->size(), 2U);
+  EXPECT_EQ((*saves)[0].scan, 5U);
+  EXPECT_EQ((*saves)[0].folder, "a");
+  EXPECT_EQ((*saves)[1].scan, 400U);
+  EXPECT_EQ((*saves)[1].folder, "runs/b=c");
+  for (const char *bad :
+       {"", "5", "5=", "0=a", "x=a", "=a", "5=a,5=b", "6=a,5=b", "5=a,,6=b"}) {
+    EXPECT_FALSE(mslam::bench::parseSaves(bad)) << bad;
+  }
+  // --switch shares the syntax.
+  const auto switches = mslam::bench::parseSwitches("4=localization,9=mapping");
+  ASSERT_TRUE(switches);
+  EXPECT_EQ((*switches)[1].scan, 9U);
+  EXPECT_EQ((*switches)[1].mode, mslam::SlamMode::Mapping);
+  EXPECT_FALSE(mslam::bench::parseSwitches("4=flying"));
 }
 
 TEST(BuildInfo, IsACommitOrUnknown) {

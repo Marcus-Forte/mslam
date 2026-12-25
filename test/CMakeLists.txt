@@ -80,6 +80,7 @@ mslam_add_test(test_point_cloud_io slam slam_io msensor::scan_recorder msensor::
 mslam_add_test(test_trajectory_export slam)
 mslam_add_test(test_dense_cloud slam slam_io slam_dense msensor::scan_recorder)
 mslam_add_test(test_run_folder slam slam_io slam_run maps mslam::config msensor::scan_recorder msensor::sensors_proto)
+mslam_add_test(test_run_saver slam slam_io slam_run maps mslam::config msensor::scan_recorder)
 
 # dense_cloud takes these from a run folder (here any directory) and refuses them.
 function(add_dense_cloud_refusal name)

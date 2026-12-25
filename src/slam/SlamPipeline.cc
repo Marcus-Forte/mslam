@@ -478,14 +478,41 @@ void SlamPipeline::finish() {
 }
 
 RunGraph SlamPipeline::runGraph() const {
+  return runGraph(backendResult().get());
+}
+
+RunGraph SlamPipeline::runGraph(const PoseGraphResult *result) const {
   RunGraph graph = finished_graph_;
-  if (graph_) {
-    appendGraph(graph, *graph_->backend().latestResult());
+  if (result != nullptr) {
+    appendGraph(graph, *result);
   }
   for (std::size_t i = 0; i < graph.keyframes.size(); ++i) {
     graph.keyframes[i].image = keyframe_images_.image(i);
   }
   return graph;
+}
+
+std::optional<RunSnapshot> SlamPipeline::snapshot() const {
+  // One result for all three: the worker may publish another in between.
+  std::shared_ptr<const PoseGraphResult> result;
+  if (graph_) {
+    result = graph_->backend().snapshot();
+    if (!result) {
+      return std::nullopt;
+    }
+  }
+  return RunSnapshot{.trajectory = resolveTrajectory(records_, result.get()),
+                     .graph = runGraph(result.get()),
+                     .map = mapClouds(result.get())};
+}
+
+SlamPipeline::Clouds
+SlamPipeline::mapClouds(const PoseGraphResult *result) const {
+  Clouds clouds = background_;
+  const Clouds &segment =
+      result != nullptr ? result->map_clouds : segment_.increments;
+  clouds.insert(clouds.end(), segment.begin(), segment.end());
+  return clouds;
 }
 
 // --- Reset -----------------------------------------------------------------

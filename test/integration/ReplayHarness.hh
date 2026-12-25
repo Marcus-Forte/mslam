@@ -185,6 +185,8 @@ struct LiveOutcome {
 /// @p processed_scans returns) over @p recording through the live loop, until
 /// every scan the playback handed over has been processed.
 ///
+/// @p save_point is SlamRunnerOptions::save_point.
+///
 /// @p before_scan, when set, is SlamRunnerOptions::before_scan with the runner
 /// handed in: a request made there is applied before that scan, as the
 /// synchronous replay applies a switch (see SlamRunnerOptions).
@@ -193,7 +195,8 @@ inline LiveOutcome runLiveLoop(
     const std::shared_ptr<spdlog::logger> &logger,
     const std::filesystem::path &recording,
     const std::function<std::size_t()> &processed_scans,
-    const std::function<void(SlamRunner &, std::size_t)> &before_scan = {}) {
+    const std::function<void(SlamRunner &, std::size_t)> &before_scan = {},
+    std::function<bool(const SlamPipeline &)> save_point = {}) {
   // Speed 0: unpaced. The blocking sensor input holds the playback thread
   // back, so the replay runs exactly as fast as the SLAM takes the data.
   auto driver =
@@ -205,6 +208,7 @@ inline LiveOutcome runLiveLoop(
   SlamRunnerOptions options;
   options.max_imu_wait = k_max_imu_wait;
   options.input.overflow = SensorOverflow::Block;
+  options.save_point = std::move(save_point);
   SlamRunner *runner_ptr = nullptr; // set below, before the loop runs
   if (before_scan) {
     options.before_scan = [&runner_ptr, &before_scan](std::size_t next_scan) {

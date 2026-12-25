@@ -8,6 +8,32 @@
 
 namespace mslam {
 
+namespace {
+
+/// The map cloud of a keyframe: its mini map placed at its pose.
+std::shared_ptr<const PointCloud>
+renderMapCloud(const Eigen::Affine3d &pose,
+               const std::shared_ptr<const PointCloud> &mini_map) {
+  PointCloud cloud = mini_map ? *mini_map : PointCloud{};
+  transformCloud(pose, cloud);
+  return std::make_shared<const PointCloud>(std::move(cloud));
+}
+
+/// The counts of a keyframe that joins a graph of @p keyframes with it.
+void countKeyframe(PoseGraphStats &stats, std::size_t keyframes,
+                   const std::shared_ptr<const PointCloud> &view,
+                   const std::shared_ptr<const PointCloud> &mini_map) {
+  stats.keyframes = keyframes;
+  if (view) {
+    stats.view_points += view->size();
+  }
+  if (mini_map) {
+    stats.owned_points += mini_map->size();
+  }
+}
+
+} // namespace
+
 PoseGraphBackend::PoseGraphBackend(const PoseGraphParameters &parameters,
                                    std::shared_ptr<spdlog::logger> logger)
     : parameters_(parameters), logger_(logger), builder_(parameters),
@@ -98,6 +124,41 @@ std::shared_ptr<const PoseGraphResult> PoseGraphBackend::latestResult() const {
   return result_;
 }
 
+std::shared_ptr<const PoseGraphResult> PoseGraphBackend::snapshot() const {
+  auto latest = latestResult();
+  // One keyframe per processed seal. The result is all that is read here: the
+  // graph and the counts are the worker's.
+  if (latest->poses.size() != sealed_count_) {
+    return nullptr;
+  }
+  if (!builder_.hasOpenKeyframe()) {
+    return latest;
+  }
+  const SealedKeyframe open = builder_.openKeyframe();
+  auto result = std::make_shared<PoseGraphResult>(*latest);
+  Keyframe newest;
+  newest.pose = newest.pose_odom = open.pose_odom; // the first one: the gauge
+  if (!result->poses.empty()) {
+    const Chained next = chain(result->poses.size() - 1, result->poses.back(),
+                               result->poses_odom.back(), open.pose_odom);
+    newest.pose = next.pose;
+    result->edges.push_back(next.edge);
+    ++result->stats.odometry_edges;
+  }
+  ++result->graph_version;
+  result->poses.push_back(newest.pose);
+  result->poses_odom.push_back(newest.pose_odom);
+  result->stamps_ns.push_back(open.stamp_ns);
+  result->mini_maps.push_back(open.mini_map);
+  result->views.push_back(open.view);
+  result->map_clouds.push_back(renderMapCloud(newest.pose, open.mini_map));
+  countKeyframe(result->stats, result->poses.size(), open.view, open.mini_map);
+  if (result->map_version > 0) {
+    result->T_map_odom = mapOdomCorrection(newest);
+  }
+  return result;
+}
+
 void PoseGraphBackend::workerLoop() {
   std::unique_lock lock(queue_mutex_);
   while (true) {
@@ -137,32 +198,34 @@ void PoseGraphBackend::addKeyframe(SealedKeyframe &sealed) {
 
   if (keyframe.id == 0) {
     keyframe.pose = keyframe.pose_odom; // the gauge
-    graph_.keyframes.push_back(std::move(keyframe));
   } else {
     const Keyframe &previous = graph_.keyframes.back();
-    PoseEdge edge;
-    edge.kind = EdgeKind::Odometry;
-    edge.from = previous.id;
-    edge.to = keyframe.id;
-    edge.measured =
-        Eigen::Affine3d(inverseRigid(previous.pose_odom) * keyframe.pose_odom);
-    edge.information =
-        informationFromSigmas(parameters_.odometry_sigma_translation,
-                              parameters_.odometry_sigma_rotation);
-    keyframe.pose = Eigen::Affine3d(previous.pose * edge.measured);
-    graph_.keyframes.push_back(std::move(keyframe));
-    graph_.edges.push_back(edge);
+    const Chained next = chain(previous.id, previous.pose, previous.pose_odom,
+                               keyframe.pose_odom);
+    keyframe.pose = next.pose;
+    graph_.edges.push_back(next.edge);
     ++stats_.odometry_edges;
   }
+  graph_.keyframes.push_back(std::move(keyframe));
 
   const Keyframe &added = graph_.keyframes.back();
-  stats_.keyframes = graph_.keyframes.size();
-  if (added.view) {
-    stats_.view_points += added.view->size();
-  }
-  if (added.mini_map) {
-    stats_.owned_points += added.mini_map->size();
-  }
+  countKeyframe(stats_, graph_.keyframes.size(), added.view, added.mini_map);
+}
+
+PoseGraphBackend::Chained
+PoseGraphBackend::chain(std::size_t from, const Eigen::Affine3d &from_pose,
+                        const Eigen::Affine3d &from_odom,
+                        const Eigen::Affine3d &to_odom) const {
+  Chained next;
+  next.edge.kind = EdgeKind::Odometry;
+  next.edge.from = from;
+  next.edge.to = from + 1;
+  next.edge.measured = Eigen::Affine3d(inverseRigid(from_odom) * to_odom);
+  next.edge.information =
+      informationFromSigmas(parameters_.odometry_sigma_translation,
+                            parameters_.odometry_sigma_rotation);
+  next.pose = Eigen::Affine3d(from_pose * next.edge.measured);
+  return next;
 }
 
 bool PoseGraphBackend::closeLoops() {
@@ -235,9 +298,7 @@ void PoseGraphBackend::publish(bool optimized) {
     // unmoved pose is bit-identical).
     if (!rendered_[k] ||
         !rendered_poses_[k].matrix().isApprox(keyframe.pose.matrix(), 0.0)) {
-      PointCloud cloud = keyframe.mini_map ? *keyframe.mini_map : PointCloud{};
-      transformCloud(keyframe.pose, cloud);
-      rendered_[k] = std::make_shared<const PointCloud>(std::move(cloud));
+      rendered_[k] = renderMapCloud(keyframe.pose, keyframe.mini_map);
       rendered_poses_[k] = keyframe.pose;
     }
     result->map_clouds.push_back(rendered_[k]);

@@ -87,6 +87,14 @@ struct LocalizationStart {
   std::unique_ptr<IInitialAligner> aligner;
 };
 
+/// The run so far, all of one moment (SlamPipeline::snapshot()).
+struct RunSnapshot {
+  std::vector<StampedPose> trajectory; ///< one row per scan record
+  RunGraph graph;                      ///< runGraph() with the open keyframe
+  /// The map in the map frame: its clouds in order, shared.
+  std::vector<std::shared_ptr<const PointCloud>> map;
+};
+
 /**
  * @brief The synchronous per-scan SLAM sequence, independent of where the
  * sensor data comes from.
@@ -275,6 +283,10 @@ public:
   /// after finish(). Empty for the odometry strategy. The clouds and images are
   /// shared.
   RunGraph runGraph() const;
+  /// What finish() would leave to save, without finishing, changing or waiting
+  /// for anything; it differs from that only when the loop check of the open
+  /// keyframe would find a loop. nullopt while the back end is behind.
+  std::optional<RunSnapshot> snapshot() const;
   /// Correction of the odom frame into the map frame (identity for odometry).
   const Eigen::Affine3d &mapFromOdom() const;
 
@@ -374,6 +386,13 @@ private:
     /// Points published, to refuse a freeze of nothing.
     std::size_t points = 0;
   };
+
+  /// The map in the map frame: the background, then the current segment's
+  /// clouds, those of @p result with a back end (null: none).
+  Clouds mapClouds(const PoseGraphResult *result) const;
+
+  /// runGraph() with the current back end at @p result (null: none).
+  RunGraph runGraph(const PoseGraphResult *result) const;
 
   /// Tells the keyframe images of @p scan, just processed; @p records: the
   /// records there were before it.

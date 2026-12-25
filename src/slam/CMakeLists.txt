@@ -79,6 +79,7 @@ target_include_directories(slam_dense PUBLIC ${CMAKE_SOURCE_DIR}/include)
 # (the pipeline) and `slam_io` (the PLY writer).
 add_library(slam_run
 run/RunFolder.cc
+run/RunSaver.cc
 run/RunWriter.cc)
 target_link_libraries(slam_run
   PUBLIC slam slam_io mslam::config

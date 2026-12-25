@@ -264,13 +264,25 @@ KeyframeBuilder::onScan(std::int64_t stamp_ns,
   return sealed;
 }
 
-SealedKeyframe KeyframeBuilder::sealOpen(CloseReason reason) {
+SealedKeyframe KeyframeBuilder::describeOpen(CloseReason reason) const {
   SealedKeyframe done;
   done.stamp_ns = open_stamp_ns_;
   done.last_stamp_ns = last_stamp_ns_;
   done.close_reason = reason;
   done.pose_odom = open_pose_odom_;
   done.scan_count = mini_map_.scanCount();
+  return done;
+}
+
+SealedKeyframe KeyframeBuilder::openKeyframe() const {
+  SealedKeyframe open = describeOpen(CloseReason::Finish);
+  open.view = std::make_shared<const PointCloud>(mini_map_.snapshot());
+  open.mini_map = std::make_shared<const PointCloud>(owned_.snapshot());
+  return open;
+}
+
+SealedKeyframe KeyframeBuilder::sealOpen(CloseReason reason) {
+  SealedKeyframe done = describeOpen(reason);
   done.view = mini_map_.seal();
   done.mini_map = owned_.seal();
   return done;

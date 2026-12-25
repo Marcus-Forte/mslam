@@ -15,6 +15,7 @@
 #include "mslam/slam/SlamServer.hh"
 #include "mslam/slam/TumTrajectory.hh"
 #include "mslam/slam/run/RunFolder.hh"
+#include "mslam/slam/run/RunSaver.hh"
 #include "mslam/slam/run/RunWriter.hh"
 #include "sensors_remote_client.hh"
 #include <atomic>
@@ -221,10 +222,11 @@ LoadedConfiguration loadConfiguration(const Options &options) {
 
 // --save-run: refuses what a run folder cannot hold before any output file is
 // opened, then creates the folder (removed again if nothing is saved into it).
-void openRunFolder(std::optional<mslam::RunWriter> &writer,
-                   const Options &options, const LoadedConfiguration &loaded) {
+// Null without the option.
+std::unique_ptr<mslam::RunWriter>
+openRunFolder(const Options &options, const LoadedConfiguration &loaded) {
   if (options.save_run_path.empty()) {
-    return;
+    return nullptr;
   }
   if (options.config_path.empty()) {
     throw std::runtime_error("--save-run needs -c <config>: the run folder "
@@ -234,7 +236,7 @@ void openRunFolder(std::optional<mslam::RunWriter> &writer,
     throw std::runtime_error("--save-run: " + *refusal);
   }
   mslam::checkConfigSource(loaded.config, loaded.source);
-  writer.emplace(options.save_run_path);
+  return std::make_unique<mslam::RunWriter>(options.save_run_path);
 }
 
 // --save-map: writable now rather than after a long session. The probe does not
@@ -417,65 +419,54 @@ void writeTrajectory(std::ofstream &file, const Options &options,
 
 // --save-map: the accumulated map, as GetMap serves it.
 void writeMap(const Options &options, const mslam::SlamConfiguration &config,
-              const mslam::SlamPipeline &pipeline,
-              const mslam::PointCloud &map_cloud, spdlog::logger &logger) {
+              const mslam::SlamPipeline &pipeline, mslam::PointCloud map_cloud,
+              spdlog::logger &logger) {
   const std::string path = options.save_map_path.string();
   std::ofstream file(path, std::ios::binary | std::ios::trunc);
   if (!file) {
     throw std::runtime_error("cannot open " + path + " for writing");
   }
+  const auto map =
+      std::make_shared<const mslam::PointCloud>(std::move(map_cloud));
   // The sensor source stands in for the recording of bench_slam.
   const auto bytes = mslam::writeMapFile(
-      file, path, {&map_cloud, 1},
+      file, path, {&map, 1},
       mslam::mapProvenanceComments(mslam::startConfiguration(config, pipeline),
                                    config.remote_scanner,
                                    options.config_path.string()));
-  logger.info("Wrote the map to {}: {} points, {} bytes", path,
-              map_cloud.size(), bytes);
+  logger.info("Wrote the map to {}: {} points, {} bytes", path, map->size(),
+              bytes);
 }
 
-// --save-run: the whole run as one folder. @p map gives the accumulated map,
-// and is only asked for if the run has one.
-template <typename AccumulatedMap>
-void saveRun(mslam::RunWriter &writer, const LoadedConfiguration &loaded,
-             const mslam::SlamPipeline &pipeline, AccumulatedMap &&map,
-             std::size_t lost_frames, spdlog::logger &logger) {
-  const std::string folder = writer.folder().string();
-  logger.info("Saving the run to {}", folder);
-  const auto start = std::chrono::steady_clock::now();
-  mslam::RunData run = mslam::collectRun(
-      pipeline, loaded.config, loaded.source,
-      {.live = true, .name = loaded.config.remote_scanner, .hash = {}});
-  if (run.has_map) {
-    run.map = {&map(), 1};
-  }
-  if (const auto warning =
-          mslam::cameraClockWarning(pipeline.keyframeImages().counts())) {
-    logger.warn("{}", *warning);
-  }
+// --save-run: the whole run as one folder, as a save during the run is made.
+// False if it failed, which is logged.
+bool saveRun(std::unique_ptr<mslam::RunWriter> writer,
+             const LoadedConfiguration &loaded,
+             const mslam::SlamPipeline &pipeline, std::size_t lost_frames,
+             const std::shared_ptr<spdlog::logger> &logger) {
   if (lost_frames > 0) {
-    logger.warn("{} camera frames were lost because the loop was busy; a "
-                "keyframe can lack its image for that reason",
-                lost_frames);
+    logger->warn("{} camera frames were lost because the loop was busy; a "
+                 "keyframe can lack its image for that reason",
+                 lost_frames);
   }
-  const mslam::RunCounts counts = writer.save(run);
-  const std::chrono::duration<double> seconds =
-      std::chrono::steady_clock::now() - start;
-  logger.info("Saved the run to {}: {} poses, {} map points, {} keyframes, {} "
-              "loop closures, {} images, in {:.2f} s",
-              folder, counts.poses, counts.map_points, counts.keyframes,
-              counts.loop_closures, counts.images, seconds.count());
+  mslam::RunSaver saver(
+      loaded.config, loaded.source,
+      {.live = true, .name = loaded.config.remote_scanner, .hash = {}}, logger);
+  saver.request(std::move(writer));
+  saver.poll(pipeline); // taken: after finish() the back end is never behind
+  return saver.wait().value().error.empty();
 }
 
 // What -t, --save-map and --save-run ask for, once the run is over and this
 // thread is the SLAM thread. Returns the exit code; a failed output does not
 // stop the others.
 int writeRunOutputs(std::ofstream &tum_file,
-                    std::optional<mslam::RunWriter> &run_writer,
+                    std::unique_ptr<mslam::RunWriter> run_writer,
                     const Options &options, const LoadedConfiguration &loaded,
                     mslam::SlamPipeline &pipeline,
                     const mslam::SlamServer &server, std::size_t lost_frames,
-                    spdlog::logger &logger) {
+                    const std::shared_ptr<spdlog::logger> &log) {
+  spdlog::logger &logger = *log;
   if (!tum_file.is_open() && options.save_map_path.empty() && !run_writer) {
     return 0;
   }
@@ -489,15 +480,6 @@ int writeRunOutputs(std::ofstream &tum_file,
     return 1;
   }
 
-  // Copied once, for whichever asks first.
-  std::optional<mslam::PointCloud> map_cloud;
-  const auto map = [&]() -> const mslam::PointCloud & {
-    if (!map_cloud) {
-      map_cloud = server.accumulatedMap();
-    }
-    return *map_cloud;
-  };
-
   int exit_code = 0;
   if (tum_file.is_open()) {
     try {
@@ -510,7 +492,8 @@ int writeRunOutputs(std::ofstream &tum_file,
   }
   if (!options.save_map_path.empty()) {
     try {
-      writeMap(options, loaded.config, pipeline, map(), logger);
+      writeMap(options, loaded.config, pipeline, server.accumulatedMap(),
+               logger);
     } catch (const std::exception &error) {
       logger.error("Cannot write the map to {}: {}",
                    options.save_map_path.string(), error.what());
@@ -519,7 +502,9 @@ int writeRunOutputs(std::ofstream &tum_file,
   }
   if (run_writer) {
     try {
-      saveRun(*run_writer, loaded, pipeline, map, lost_frames, logger);
+      if (!saveRun(std::move(run_writer), loaded, pipeline, lost_frames, log)) {
+        exit_code = 1;
+      }
     } catch (const std::exception &error) {
       logger.error("Cannot save the run to {}: {}",
                    options.save_run_path.string(), error.what());
@@ -549,8 +534,7 @@ static int runMslam(int argc, char **argv) {
   if (!options.save_map_path.empty()) {
     mslam::refuseToOverwriteLoadedMap(options.save_map_path, config);
   }
-  std::optional<mslam::RunWriter> run_writer;
-  openRunFolder(run_writer, options, loaded);
+  std::unique_ptr<mslam::RunWriter> run_writer = openRunFolder(options, loaded);
   if (!options.save_map_path.empty()) {
     checkSaveMapPath(options.save_map_path);
   }
@@ -590,8 +574,8 @@ static int runMslam(int argc, char **argv) {
   logger->info("Trust, whole run: {}", pipeline.trustMonitor().summary());
 
   const int exit_code =
-      writeRunOutputs(tum_file, run_writer, options, loaded, pipeline,
-                      slam_server, lost_frames, *logger);
+      writeRunOutputs(tum_file, std::move(run_writer), options, loaded,
+                      pipeline, slam_server, lost_frames, logger);
 
   // The runner is about to be destroyed: detach it from the server.
   slam_server.setControl(nullptr);

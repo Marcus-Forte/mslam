@@ -79,7 +79,6 @@ void writeKeyframes(const std::filesystem::path &folder,
 
   std::string csv = "id,timestamp_ns,x,y,z,qx,qy,qz,qw,image,"
                     "image_timestamp_ns\n";
-  const PointCloud empty;
   for (std::size_t id = 0; id < graph.keyframes.size(); ++id) {
     const RunKeyframe &keyframe = graph.keyframes[id];
     std::string image = ",";
@@ -100,8 +99,7 @@ void writeKeyframes(const std::filesystem::path &folder,
     const std::filesystem::path path =
         folder / "keyframes" / (keyframeNumber(id) + ".ply");
     std::ofstream file = openNewFile(path);
-    writeMapFile(file, path.string(),
-                 {keyframe.view ? keyframe.view.get() : &empty, 1}, comments);
+    writeMapFile(file, path.string(), {&keyframe.view, 1}, comments);
   }
   writeBytes(folder / "keyframes.csv", csv);
 }
@@ -124,8 +122,8 @@ RunCounts countsOf(const RunData &run) {
   RunCounts counts;
   counts.poses = run.trajectory.size();
   if (run.has_map) {
-    for (const PointCloud &chunk : run.map) {
-      counts.map_points += chunk.size();
+    for (const auto &chunk : run.map) {
+      counts.map_points += chunk ? chunk->size() : 0;
     }
   }
   counts.keyframes = run.graph.keyframes.size();
@@ -199,9 +197,14 @@ std::string runJson(const RunInfo &info, const RunCounts &counts) {
 
 } // namespace
 
-RunData collectRun(const SlamPipeline &pipeline,
-                   const SlamConfiguration &config, const ConfigSource &source,
-                   RunSource run_source) {
+std::optional<RunData> collectRun(const SlamPipeline &pipeline,
+                                  const SlamConfiguration &config,
+                                  const ConfigSource &source,
+                                  RunSource run_source) {
+  std::optional<RunSnapshot> snapshot = pipeline.snapshot();
+  if (!snapshot) {
+    return std::nullopt;
+  }
   const SlamConfiguration start = startConfiguration(config, pipeline);
   RunData run;
   RunInfo &info = run.info;
@@ -220,15 +223,17 @@ RunData collectRun(const SlamPipeline &pipeline,
   }
 
   run.config_text = source.text;
-  run.tum = describeTumExport(config, source.path, pipeline);
-  const auto result = pipeline.backendResult();
-  run.trajectory = resolveTrajectory(pipeline.scanRecords(), result.get());
+  run.tum = describeTumExport(config, source.path, pipeline, snapshot->graph);
+  run.trajectory = std::move(snapshot->trajectory);
   run.has_map = std::ranges::any_of(info.modes, [](const ModeSegment &segment) {
     return segment.mode == SlamMode::Mapping && segment.start_ns.has_value();
   });
   run.map_comments =
       mapProvenanceComments(start, info.source.name, source.path);
-  run.graph = pipeline.runGraph();
+  if (run.has_map) {
+    run.map = std::move(snapshot->map);
+  }
+  run.graph = std::move(snapshot->graph);
   return run;
 }
 
@@ -358,9 +363,10 @@ void writeTrajectoryFile(std::ofstream &file, const std::string &path,
   }
 }
 
-std::uintmax_t writeMapFile(std::ofstream &file, const std::string &path,
-                            std::span<const PointCloud> chunks,
-                            std::span<const std::string> comments) {
+std::uintmax_t
+writeMapFile(std::ofstream &file, const std::string &path,
+             std::span<const std::shared_ptr<const PointCloud>> chunks,
+             std::span<const std::string> comments) {
   std::uintmax_t bytes = 0;
   try {
     bytes = writePlyPointCloud(file, chunks, comments);

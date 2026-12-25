@@ -1,0 +1,84 @@
+"""A small run folder in the format of `RunWriter` (src/slam/run/RunWriter.cc), made anew for each test."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+START_NS = 1_791_122_987_781_224_261  # a double would round it
+SCAN_NS = 48_000_000
+SCANS = 6
+KEYFRAME_SCANS = (0, 2, 4)
+QUARTER_TURN = "0.000000000,0.000000000,0.707106781,0.707106781"
+JPEG = b"\xff\xd8\xff\xe0 not decoded here "
+
+
+def stamp_ns(scan: int) -> int:
+    return START_NS + scan * SCAN_NS
+
+
+def write_ply(path: Path, points: np.ndarray) -> None:
+    header = (
+        "ply\nformat binary_little_endian 1.0\ncomment mslam frame = map\n"
+        f"element vertex {len(points)}\nproperty float x\nproperty float y\nproperty float z\n"
+        "property float intensity\nend_header\n"
+    )
+    path.write_bytes(header.encode() + points.astype("<f4").tobytes())
+
+
+def edit_info(folder: Path, **changes) -> None:
+    info = json.loads((folder / "run.json").read_text())
+    counts = changes.pop("counts", {})
+    info.update(changes)
+    info["counts"].update(counts)
+    (folder / "run.json").write_text(json.dumps(info))
+
+
+@pytest.fixture
+def run_folder(tmp_path: Path) -> Path:
+    """Three keyframes, the second without an image; scan 5 is a stretch of localization."""
+    folder = tmp_path / "garden"
+    (folder / "keyframes").mkdir(parents=True)
+    (folder / "images").mkdir()
+    rows = [
+        f"{stamp_ns(scan) // 10**9}.{stamp_ns(scan) % 10**9:09} {scan}.5 0 1 0 0 0.707106781 0.707106781"
+        for scan in range(SCANS)
+    ]
+    (folder / "trajectory.tum").write_text("# TUM trajectory written by mslam\n" + "\n".join(rows) + "\n")
+    write_ply(folder / "map.ply", np.arange(20).reshape(5, 4))
+    keyframes = "id,timestamp_ns,x,y,z,qx,qy,qz,qw,image,image_timestamp_ns\n"
+    for id, scan in enumerate(KEYFRAME_SCANS):
+        write_ply(folder / "keyframes" / f"{id:04}.ply", np.full((id + 1, 4), float(id)))
+        image = ","
+        if id != 1:
+            (folder / "images" / f"{id:04}.jpg").write_bytes(JPEG + str(id).encode())
+            image = f"images/{id:04}.jpg,{stamp_ns(scan) + 1}"
+        keyframes += f"{id},{stamp_ns(scan)},{scan}.5,0,1,{QUARTER_TURN},{image}\n"
+    (folder / "keyframes.csv").write_text(keyframes)
+    (folder / "edges.csv").write_text(
+        "from,to,kind,x,y,z,qx,qy,qz,qw,rms,matched_fraction\n"
+        f"0,1,odometry,1,0,0,{QUARTER_TURN},,\n"
+        f"1,2,odometry,1,0,0,{QUARTER_TURN},,\n"
+        f"0,2,loop,1,0,0,{QUARTER_TURN},0.020000,0.900000\n"
+    )
+    info = {
+        "format_version": 1,
+        "mslam_commit": "unknown",
+        "strategy": "pose_graph",
+        "frame": "map",
+        "modes": [
+            {"mode": "mapping", "first_scan_ns": stamp_ns(0)},
+            {"mode": "localization", "first_scan_ns": stamp_ns(5)},
+        ],
+        "counts": {
+            "poses": SCANS,
+            "map_points": 5,
+            "keyframes": 3,
+            "odometry_edges": 2,
+            "loop_closures": 1,
+            "images": 2,
+        },
+    }
+    (folder / "run.json").write_text(json.dumps(info))
+    return folder

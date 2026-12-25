@@ -1,0 +1,34 @@
+[project]
+name = "run-viewer"
+version = "0.1.0"
+description = "Opens the run folders of mslam (--save-run) in the Rerun viewer"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    # Pinned: Rerun releases often and changes its API. Update it on purpose, with the tests.
+    "rerun-sdk==0.47.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.15.5",
+]
+
+[project.scripts]
+# Rerun runs every program of this prefix on the PATH for a file it is asked to open.
+rerun-importer-mslam = "run_viewer.importer:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/run_viewer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120

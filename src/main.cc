@@ -118,18 +118,6 @@ void printUsage(const char *program_name) {
       << "  -h, --help               Show this help message\n";
 }
 
-// True when both paths name the same file, or would once created.
-bool sameFile(const std::filesystem::path &a, const std::filesystem::path &b) {
-  std::error_code ec_a;
-  std::error_code ec_b;
-  const auto canonical_a = std::filesystem::weakly_canonical(a, ec_a);
-  const auto canonical_b = std::filesystem::weakly_canonical(b, ec_b);
-  if (ec_a || ec_b) {
-    return a.lexically_normal() == b.lexically_normal();
-  }
-  return canonical_a == canonical_b;
-}
-
 // What main() needs from the command line: the options override the config
 // file, so they are applied after -c is loaded, whatever their order.
 struct Options {
@@ -249,19 +237,10 @@ void openRunFolder(std::optional<mslam::RunWriter> &writer,
   writer.emplace(options.save_run_path);
 }
 
-// --save-map: never over the map being localized in, and writable now rather
-// than after a long session. The probe does not truncate an existing file
-// (a killed session must not destroy it) and removes what it created.
-void checkSaveMapPath(const std::filesystem::path &path,
-                      const mslam::SlamConfiguration &config) {
-  if (config.mode == mslam::SlamMode::Localization) {
-    const auto map = mslam::resolveMapFile(config.localization.map);
-    if (sameFile(path, map)) {
-      throw std::runtime_error("--save-map " + path.string() +
-                               " is the map being localized in (" +
-                               map.string() + "); choose another file");
-    }
-  }
+// --save-map: writable now rather than after a long session. The probe does not
+// truncate an existing file (a killed session must not destroy it) and removes
+// what it created.
+void checkSaveMapPath(const std::filesystem::path &path) {
   const bool existed = std::filesystem::exists(path);
   {
     std::ofstream probe(path, std::ios::binary | std::ios::app);
@@ -460,7 +439,7 @@ void writeMap(const Options &options, const mslam::SlamConfiguration &config,
 template <typename AccumulatedMap>
 void saveRun(mslam::RunWriter &writer, const LoadedConfiguration &loaded,
              const mslam::SlamPipeline &pipeline, AccumulatedMap &&map,
-             spdlog::logger &logger) {
+             std::size_t lost_frames, spdlog::logger &logger) {
   const std::string folder = writer.folder().string();
   logger.info("Saving the run to {}", folder);
   const auto start = std::chrono::steady_clock::now();
@@ -473,6 +452,11 @@ void saveRun(mslam::RunWriter &writer, const LoadedConfiguration &loaded,
   if (const auto warning =
           mslam::cameraClockWarning(pipeline.keyframeImages().counts())) {
     logger.warn("{}", *warning);
+  }
+  if (lost_frames > 0) {
+    logger.warn("{} camera frames were lost because the loop was busy; a "
+                "keyframe can lack its image for that reason",
+                lost_frames);
   }
   const mslam::RunCounts counts = writer.save(run);
   const std::chrono::duration<double> seconds =
@@ -490,7 +474,8 @@ int writeRunOutputs(std::ofstream &tum_file,
                     std::optional<mslam::RunWriter> &run_writer,
                     const Options &options, const LoadedConfiguration &loaded,
                     mslam::SlamPipeline &pipeline,
-                    const mslam::SlamServer &server, spdlog::logger &logger) {
+                    const mslam::SlamServer &server, std::size_t lost_frames,
+                    spdlog::logger &logger) {
   if (!tum_file.is_open() && options.save_map_path.empty() && !run_writer) {
     return 0;
   }
@@ -534,7 +519,7 @@ int writeRunOutputs(std::ofstream &tum_file,
   }
   if (run_writer) {
     try {
-      saveRun(*run_writer, loaded, pipeline, map, logger);
+      saveRun(*run_writer, loaded, pipeline, map, lost_frames, logger);
     } catch (const std::exception &error) {
       logger.error("Cannot save the run to {}: {}",
                    options.save_run_path.string(), error.what());
@@ -561,10 +546,13 @@ static int runMslam(int argc, char **argv) {
       mslam::refuseToOverwriteRunFile(file);
     }
   }
+  if (!options.save_map_path.empty()) {
+    mslam::refuseToOverwriteLoadedMap(options.save_map_path, config);
+  }
   std::optional<mslam::RunWriter> run_writer;
   openRunFolder(run_writer, options, loaded);
   if (!options.save_map_path.empty()) {
-    checkSaveMapPath(options.save_map_path, config);
+    checkSaveMapPath(options.save_map_path);
   }
   std::cout << config << std::endl;
   std::ofstream tum_file = openTrajectoryFile(options.tum_path, config);
@@ -581,11 +569,13 @@ static int runMslam(int argc, char **argv) {
   mslam::Slam slam(logger, config, start.map);
   mslam::SlamPipeline pipeline(slam, config, logger, slam_server,
                                std::move(start.localization));
-  mslam::SlamRunnerOptions runner_options;
+  // Only a saved run has a use for the frames.
+  std::shared_ptr<msensor::Subscription<msensor::CameraFrame>> camera;
   if (run_writer) {
-    // Only a saved run has a use for the frames.
-    runner_options.camera = slam_server.subscribeCamera(k_run_camera_queue);
+    camera = slam_server.subscribeCamera(k_run_camera_queue);
   }
+  mslam::SlamRunnerOptions runner_options;
+  runner_options.camera = camera;
   mslam::SlamRunner runner(pipeline, sensors.lidar, sensors.imu, config, logger,
                            std::move(runner_options));
   slam_server.setControl(&runner);
@@ -594,10 +584,14 @@ static int runMslam(int argc, char **argv) {
   std::signal(SIGTERM, onTerminationSignal);
 
   runner.run(g_stop_requested);
+  // Now: while the back end finishes, the camera goes on filling the queue with
+  // frames that are not part of the run.
+  const std::size_t lost_frames = camera ? camera->dropped() : 0;
   logger->info("Trust, whole run: {}", pipeline.trustMonitor().summary());
 
-  const int exit_code = writeRunOutputs(tum_file, run_writer, options, loaded,
-                                        pipeline, slam_server, *logger);
+  const int exit_code =
+      writeRunOutputs(tum_file, run_writer, options, loaded, pipeline,
+                      slam_server, lost_frames, *logger);
 
   // The runner is about to be destroyed: detach it from the server.
   slam_server.setControl(nullptr);

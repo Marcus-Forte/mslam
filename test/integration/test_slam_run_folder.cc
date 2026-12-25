@@ -71,10 +71,12 @@ const std::vector<mslam::ConfigOverride> k_overrides = {
     {"preprocessor.deskew_translation", false, "command line"}};
 
 // Replays into `folder` and writes the loose map and trajectory beside it.
-void saveReplay(const fs::path &folder) {
+void saveReplay(
+    const fs::path &folder,
+    const std::vector<mslam::ConfigOverride> &overrides = k_overrides) {
   const std::string text = mslam::readConfigText(k_config);
   const auto config =
-      mslam::parseConfig(text, k_config.parent_path(), k_overrides);
+      mslam::parseConfig(text, k_config.parent_path(), overrides);
   auto logger = spdlog::default_logger();
   logger->set_level(spdlog::level::off);
   mslam::Slam slam(logger, config, mslam::replay::makeMappingMap(config));
@@ -88,7 +90,7 @@ void saveReplay(const fs::path &folder) {
 
   mslam::RunData run = mslam::collectRun(
       pipeline, config,
-      {.path = k_config.string(), .text = text, .overrides = k_overrides},
+      {.path = k_config.string(), .text = text, .overrides = overrides},
       {.live = false,
        .name = k_recording.string(),
        .hash = mslam::fnv1a64HexOfFile(k_recording)});
@@ -181,6 +183,23 @@ TEST_F(SlamRunFolder, TwoReplaysGiveTheSameFolder) {
   for (const std::string &file : files) {
     EXPECT_TRUE(readFile(dir_ / "a" / file) == readFile(dir_ / "b" / file))
         << file;
+  }
+}
+
+// run.json records the override, so it differs.
+TEST_F(SlamRunFolder, TheAsynchronousBackEndGivesTheSameFolder) {
+  auto overrides = k_overrides;
+  overrides.push_back({"pose_graph.synchronous", false, "command line"});
+  ASSERT_TRUE(mslam::loadConfig(k_config).pose_graph.synchronous);
+  saveReplay(dir_ / "async", overrides);
+  const auto files = filesOf(dir_ / "a");
+  EXPECT_EQ(files, filesOf(dir_ / "async"));
+  for (const std::string &file : files) {
+    if (file != "run.json") {
+      EXPECT_TRUE(readFile(dir_ / "a" / file) ==
+                  readFile(dir_ / "async" / file))
+          << file;
+    }
   }
 }
 

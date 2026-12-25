@@ -73,6 +73,13 @@ std::filesystem::path resolveMapFile(const std::filesystem::path &path);
 /// \throws std::runtime_error naming the file and the run.
 void refuseToOverwriteRunFile(const std::filesystem::path &file);
 
+/// For `--save-map`: @p file must not be the map that a localization start of
+/// @p config reads, by any path or link to it. Call it before anything is
+/// opened.
+/// \throws std::runtime_error naming both, and as resolveMapFile().
+void refuseToOverwriteLoadedMap(const std::filesystem::path &file,
+                                const SlamConfiguration &config);
+
 /// The configuration of the run: config.jsonc with the overrides of @p info, a
 /// relative path of the file resolved as for the original one.
 /// \throws std::runtime_error naming the file.

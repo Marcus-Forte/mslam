@@ -58,7 +58,7 @@ public:
   /// Creates @p folder and its parents. A trailing `/` is dropped.
   /// \throws std::runtime_error if something of that name exists (an empty
   ///         folder too), or it cannot be created.
-  explicit RunWriter(std::filesystem::path folder);
+  explicit RunWriter(const std::filesystem::path &folder);
   /// Removes the folder if it is still empty.
   ~RunWriter();
   RunWriter(const RunWriter &) = delete;

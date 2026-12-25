@@ -3917,10 +3917,16 @@ struct CameraLoop {
       sensors->pushImu(stationaryImu(next_imu));
     }
   }
-  void waitForTaken() {
+  /// False if the loop has not taken every frame within 10 s.
+  [[nodiscard]] bool waitForTaken() {
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
     while (subscription->size() != 0) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        return false;
+      }
       std::this_thread::sleep_for(1ms);
     }
+    return true;
   }
 
   Fixture f{cameraConfig()};
@@ -3972,18 +3978,16 @@ TEST(SlamRunnerImages, AreThoseOfTheSynchronousReplay) {
   }
 }
 
+// No Reset here: it would forget the frames by itself.
 TEST(SlamRunnerImages, FramesTakenWhileStoppedNeverGetIn) {
   CameraLoop live;
   live.runner->stopProcessing();
   std::this_thread::sleep_for(30ms);
-  // Stamps inside the scans that follow the reset.
+  // Stamps inside the scans that follow.
   for (int i = 0; i < 3; ++i) {
     live.publish(i);
   }
-  live.waitForTaken();
-  live.runner->requestReset();
-  ASSERT_TRUE(live.f.output.waitFor(
-      [](const RecordingOutput &o) { return o.resets_ == 1; }));
+  ASSERT_TRUE(live.waitForTaken());
   live.runner->startProcessing();
   for (int i = 0; i < 3; ++i) {
     live.pushImuThrough(i);

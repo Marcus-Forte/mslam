@@ -87,7 +87,7 @@ mslam_add_msensor_tools()
 # Point-to-plane registration of whole clouds (not installed).
 add_executable(register_scans
 src/register_scans.cc)
-target_link_libraries(register_scans maps slam slam_io mslam::config)
+target_link_libraries(register_scans maps slam slam_io slam_run mslam::config)
 
 # Dense point cloud from a recording and a trajectory, no SLAM (not installed).
 add_executable(dense_cloud

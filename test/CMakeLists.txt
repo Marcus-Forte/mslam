@@ -81,6 +81,18 @@ mslam_add_test(test_trajectory_export slam)
 mslam_add_test(test_dense_cloud slam slam_io slam_dense msensor::scan_recorder)
 mslam_add_test(test_run_folder slam slam_io slam_run maps mslam::config msensor::scan_recorder msensor::sensors_proto)
 
+# dense_cloud takes these from a run folder (here any directory) and refuses them.
+function(add_dense_cloud_refusal name)
+  add_test(NAME DenseCloudCli.Refuses${name}
+    COMMAND dense_cloud ${CMAKE_CURRENT_SOURCE_DIR} ${ARGN} -o unused.ply)
+  set_tests_properties(DenseCloudCli.Refuses${name} PROPERTIES
+    PASS_REGULAR_EXPRESSION "cannot be given with a run folder")
+endfunction()
+add_dense_cloud_refusal(Config -c x)
+add_dense_cloud_refusal(Trajectory -t x)
+add_dense_cloud_refusal(NoDeskew --no-deskew)
+add_dense_cloud_refusal(DeskewTranslation --deskew-translation off)
+
 # Offline replay benchmark (not registered with CTest, built by default):
 #   cmake --build --preset build-gcc --target bench_slam
 add_executable(bench_slam bench_slam.cc)

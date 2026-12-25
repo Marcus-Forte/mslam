@@ -141,6 +141,22 @@ RunInfo parseRunInfo(Json::Value &json) {
   return info;
 }
 
+// True when both paths name the same file, or would once created.
+bool sameFile(const std::filesystem::path &a, const std::filesystem::path &b) {
+  std::error_code error;
+  if (std::filesystem::equivalent(a, b, error)) {
+    return true; // hard links too
+  }
+  std::error_code error_a;
+  std::error_code error_b;
+  const auto canonical_a = std::filesystem::weakly_canonical(a, error_a);
+  const auto canonical_b = std::filesystem::weakly_canonical(b, error_b);
+  if (error_a || error_b) {
+    return a.lexically_normal() == b.lexically_normal();
+  }
+  return canonical_a == canonical_b;
+}
+
 } // namespace
 
 RunInfo openRun(const std::filesystem::path &folder) {
@@ -199,6 +215,19 @@ void refuseToOverwriteRunFile(const std::filesystem::path &file) {
   throw std::runtime_error(file.string() + " is a file of the saved run " +
                            run.string() +
                            " and is not overwritten; choose another name");
+}
+
+void refuseToOverwriteLoadedMap(const std::filesystem::path &file,
+                                const SlamConfiguration &config) {
+  if (config.mode != SlamMode::Localization) {
+    return;
+  }
+  const std::filesystem::path map = resolveMapFile(config.localization.map);
+  if (sameFile(file, map)) {
+    throw std::runtime_error("--save-map " + file.string() +
+                             " is the map being localized in (" + map.string() +
+                             "); choose another file");
+  }
 }
 
 SlamConfiguration loadRunConfiguration(const std::filesystem::path &folder,

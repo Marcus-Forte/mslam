@@ -9,6 +9,7 @@
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/ScanSequenceRegistration.hh"
 #include "mslam/slam/Transform.hh"
+#include "mslam/slam/run/RunFolder.hh"
 #include "mslam/utils/CommandLine.hh"
 
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -311,6 +312,9 @@ int run(const Arguments &arguments) {
     measured = mslam::resolvePoses(mslam::loadPoseFile(arguments.poses_path),
                                    arguments.inputs);
   }
+  // Both checked before either is opened: opening truncates.
+  mslam::refuseToOverwriteRunFile(arguments.merged_path);
+  mslam::refuseToOverwriteRunFile(arguments.save_poses_path);
   // Opened before the first cloud, so an unwritable path fails early.
   std::ofstream merged_file = openOutput(arguments.merged_path);
   std::ofstream poses_file = openOutput(arguments.save_poses_path);

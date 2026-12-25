@@ -315,6 +315,9 @@ int runBench(const SlamBenchOptions &options) {
       mslam::refuseToOverwriteRunFile(**file);
     }
   }
+  if (options.save_map_path) {
+    mslam::refuseToOverwriteLoadedMap(*options.save_map_path, config);
+  }
   OutputFiles files;
   mslam::RunSource recording{
       .live = false, .name = options.recording_path, .hash = {}};

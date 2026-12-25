@@ -267,7 +267,7 @@ cameraClockWarning(const KeyframeImages::Counts &counts) {
   return text;
 }
 
-RunWriter::RunWriter(std::filesystem::path folder) {
+RunWriter::RunWriter(const std::filesystem::path &folder) {
   std::string name = folder.string();
   while (name.size() > 1 && name.back() == '/') {
     name.pop_back();

@@ -21,8 +21,9 @@ constexpr double kNoGyro = std::numeric_limits<double>::infinity();
 // Scan i: [100 i, 100 i + 90] ms, so there is a gap of 10 ms before the next.
 Images::ScanWindow scan(int i, std::optional<std::size_t> keyframe,
                         double turn_rate = 0.0) {
-  return {.start_ns = kBase + i * 100 * kMs,
-          .end_ns = kBase + (i * 100 + 90) * kMs,
+  const std::int64_t start_ms = std::int64_t{i} * 100;
+  return {.start_ns = kBase + start_ms * kMs,
+          .end_ns = kBase + (start_ms + 90) * kMs,
           .keyframe = keyframe,
           .turn_rate = turn_rate};
 }

@@ -11,7 +11,7 @@ opinion.
 
 ## Saving a run as one folder
 
-`bench_slam --save-run` and `mslam --save-run` write the folder, and `--map` and
+`bench_slam` and `mslam` write the folder, at the end or during a run, and `--map` and
 `dense_cloud` read it (readme, "Saving a run"; `docs/arch.md`, "Saved runs";
 measurements and the choice of the format: `docs/engineering_notes.md`, "Saved
 runs"). [Self-localization](#self-localization-from-camera-landmarks) will read
@@ -37,31 +37,16 @@ its landmarks from it.
 
 ### A Save button in the viewer
 
-Wanted (owner, 2026-12-25). Today a live run is saved only by stopping `mslam`, and
-a Reset before that drops it [code]. With the button a good run is saved from the
-browser, and mapping goes on.
+Wanted (owner, 2026-12-25): a good run is saved from the browser, and mapping goes on.
 
-What lies below the button is there: `RunSaver` copies the run between two scans and
-writes it on a thread of its own, and a Reset waits for a save asked for before it
-(`docs/arch.md`, "Saved runs"). So far only `bench_slam --save-run-at` uses it during
-a run.
+What lies below the button is there (readme, "Saving a run", "While `mslam` runs";
+`docs/arch.md`, "Saved runs"): with `runs_folder` in the configuration a client calls
+`SaveRun`, gets the folder's name and follows the save in `GetStatus.save`.
 
-- [ ] **`SaveRun`, the status and `runs_folder`.**
-  - The server decides where. A new setting, `runs_folder`, on the machine that runs
-    `mslam`; the name comes from the time of the save. The viewer never sends a path,
-    because the server has no authentication. Without the setting there is no button.
-  - The viewer sees little of it: one call, `SaveRun`, refused while another save is
-    under way, and one line in the status: saving, the folder's name, or why it
-    failed.
-  - `RunSaver::wait()` blocks, so the status needs a way to look without waiting. It
-    should be read when `GetStatus` is called, through a small interface like
-    `ISensorStatus`: then the server knows nothing of `slam_run` [judgment].
-  - Images are collected only with `--save-run` today. With `runs_folder` they have
-    to be collected from the start: one JPEG per keyframe in memory.
-  - When `mslam` ends, a save still wanted has to be taken (`poll()` after
-    `finish()`), and a second Ctrl-C has to end the program while it writes.
-- [ ] The button. Later perhaps: Reset offers to save first.
-- [ ] On a Pi 5: how long a save waits for the back end, and whether scans are dropped
+- [ ] **The button.** Shown when the status has `save`: without `runs_folder`, or with an
+  older server, it is absent. Off while the state is `SAVE_STATE_SAVING`; beside it one
+  line, with the folder's name or why it failed. Later perhaps: Reset offers to save first.
+- [ ] **On a Pi 5:** how long a save waits for the back end, and whether scans are dropped
   while 120 MB are written. On the Mac the wait was below 0.2 s at real speed, and the
   copy about 1 ms (engineering notes, "Saved runs").
 
@@ -127,9 +112,9 @@ Checked against the code on 2026-12-24.
 - **The run folder has the landmarks:** for each keyframe its pose, with the loop
   closures applied, its image, and the cloud of everything it saw, thinned to one
   point per voxel. Only `pose_graph` runs have keyframes.
-- **No image reaches the `Localizer`.** With `--save-run` the frames reach the
-  pipeline, live and in a replay, but only to become the images of keyframes.
-  They carry no intrinsics or mounting pose [code].
+- **No image reaches the `Localizer`.** When the run can be saved (`--save-run`,
+  `runs_folder`) the frames reach the pipeline, live and in a replay, but only to
+  become the images of keyframes. They carry no intrinsics or mounting pose [code].
 - **A camera knows a place only when it faces about the same way**, while the
   Mid360 sees all around. An aisle has to be mapped in both directions to be
   known in both.

@@ -6,12 +6,12 @@
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/localization/InitialAligner.hh"
 #include "mslam/slam/localization/Localizer.hh"
+#include "mslam/slam/run/RunFolder.hh"
 
 #include <Eigen/Dense>
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <fstream>
 #include <memory>
 #include <spdlog/fmt/fmt.h>
 #include <stdexcept>
@@ -21,9 +21,6 @@
 namespace mslam {
 
 namespace {
-
-constexpr std::uint64_t kFnvOffset = 14695981039346656037ULL;
-constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
 
 constexpr float kFloorVoxel = 0.3F;
 constexpr std::size_t kMinVoxelPoints = 10;
@@ -103,37 +100,6 @@ std::optional<std::string> floorWarning(const FloorCheck &check) {
 
 } // namespace
 
-std::uint64_t fnv1a64(std::span<const std::byte> bytes) {
-  std::uint64_t hash = kFnvOffset;
-  for (const std::byte byte : bytes) {
-    hash ^= static_cast<std::uint64_t>(byte);
-    hash *= kFnvPrime;
-  }
-  return hash;
-}
-
-std::string fnv1a64HexOfFile(const std::filesystem::path &path) {
-  std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    throw std::runtime_error(
-        fmt::format("cannot open {} for hashing", path.string()));
-  }
-  std::uint64_t hash = kFnvOffset;
-  std::array<char, 1 << 16> buffer;
-  while (file) {
-    file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-    const auto got = static_cast<std::size_t>(file.gcount());
-    for (std::size_t i = 0; i < got; ++i) {
-      hash ^= static_cast<std::uint8_t>(buffer[i]);
-      hash *= kFnvPrime;
-    }
-  }
-  if (!file.eof()) {
-    throw std::runtime_error(fmt::format("cannot read {}", path.string()));
-  }
-  return fmt::format("{:016x}", hash);
-}
-
 FloorCheck checkFloorNormal(const PointCloud &cloud) {
   const auto voxels = floorVoxelMoments(cloud);
   FloorCheck check;
@@ -163,10 +129,10 @@ FloorCheck checkFloorNormal(const PointCloud &cloud) {
 
 LoadedLocalizationMap loadLocalizationMap(const SlamConfiguration &config,
                                           spdlog::logger &logger) {
-  const std::filesystem::path path = config.localization.map;
-  if (path.empty()) {
+  if (config.localization.map.empty()) {
     throw std::runtime_error("localization.map is empty: no map to load");
   }
+  const std::filesystem::path path = resolveMapFile(config.localization.map);
   PlyPointCloudFile file;
   try {
     file = readPlyPointCloudWithComments(path);

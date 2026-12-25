@@ -40,6 +40,20 @@ target_link_libraries(test_slam_localization
 target_compile_definitions(test_slam_localization
   PRIVATE MSLAM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
+# A saved run of a recording, and reading it back.
+if(MSLAM_INTEGRATION_TESTS)
+  add_executable(test_slam_run_folder
+    test_slam_run_folder.cc)
+else()
+  add_executable(test_slam_run_folder EXCLUDE_FROM_ALL
+    test_slam_run_folder.cc)
+endif()
+target_link_libraries(test_slam_run_folder
+  slam slam_io slam_loader slam_run slam_dense maps mslam::config
+  msensor::scan_recorder GTest::gtest_main)
+target_compile_definitions(test_slam_run_folder
+  PRIVATE MSLAM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
 # One CTest entry per suite: the tests of a suite share its replays
 # (SetUpTestSuite), which one process per test would repeat. The neighborhood
 # suite replays a long outdoor recording (about 40 s) and gets its own entry, so
@@ -63,6 +77,8 @@ if(MSLAM_INTEGRATION_TESTS)
     --gtest_filter=SlamLocalizationSwitch.*)
   add_test(NAME SlamLocalizationCrossSession COMMAND test_slam_localization
     --gtest_filter=SlamLocalizationCrossSession.*)
+  add_test(NAME SlamRunFolder COMMAND test_slam_run_folder)
+  set_tests_properties(SlamRunFolder PROPERTIES LABELS integration)
   set_tests_properties(SlamIntegration SlamIntegrationNeighborhood
     SlamIntegrationRotationOnlyDeskew SlamLocalization SlamLocalizationSwitch
     SlamLocalizationCrossSession PROPERTIES LABELS integration)
@@ -72,6 +88,7 @@ endif()
 add_custom_target(integration-test
   COMMAND $<TARGET_FILE:test_slam_integration>
   COMMAND $<TARGET_FILE:test_slam_localization>
-  DEPENDS test_slam_integration test_slam_localization
+  COMMAND $<TARGET_FILE:test_slam_run_folder>
+  DEPENDS test_slam_integration test_slam_localization test_slam_run_folder
   USES_TERMINAL
   COMMENT "Running mslam integration tests")

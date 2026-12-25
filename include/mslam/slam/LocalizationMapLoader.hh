@@ -3,26 +3,16 @@
 #include "mslam/common/Points.hh"
 #include "mslam/config/Configuration.hh"
 #include "mslam/slam/SlamPipeline.hh"
+#include "mslam/utils/FileHash.hh"
 
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
 #include <optional>
-#include <span>
 #include <spdlog/logger.h>
 #include <string>
 #include <vector>
 
 namespace mslam {
-
-/// FNV-1a, 64 bit, over @p bytes. A fast fingerprint of a file, NOT a
-/// cryptographic hash: it tells which map file a trajectory was made against,
-/// it does not resist tampering.
-std::uint64_t fnv1a64(std::span<const std::byte> bytes);
-
-/// fnv1a64() of the whole file, as 16 lower-case hex digits.
-/// \throws std::runtime_error if the file cannot be read.
-std::string fnv1a64HexOfFile(const std::filesystem::path &path);
 
 /// What checkFloorNormal() found.
 struct FloorCheck {
@@ -69,9 +59,9 @@ struct LoadedLocalizationMap {
 };
 
 /**
- * @brief Reads `config.localization.map` (PLY) and builds the map of a
- * localization start. The one place that does this I/O: `mslam`, `bench_slam`
- * and the tests call it.
+ * @brief Reads `config.localization.map` (PLY, or a run folder: its map.ply,
+ * resolveMapFile()) and builds the map of a localization start. The one place
+ * that does this I/O: `mslam`, `bench_slam` and the tests call it.
  *
  * Logs, at warn level on @p logger, every mapProvenanceWarnings() line against
  * @p config and the floor check's warning, and an info line with the sizes.

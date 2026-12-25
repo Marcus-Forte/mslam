@@ -135,6 +135,9 @@ void SlamPipeline::takeOverFrozenMap(std::unique_ptr<Localizer> localizer,
   }
   map_ = localizer->map().registrationMap();
   slam_.setMap(map_);
+  if (graph_) {
+    appendGraph(finished_graph_, *result);
+  }
   graph_.reset();
   // All of it is published: the background.
   background_ = consolidateClouds(clouds, LocalizationMap::kMaxChunkPoints);

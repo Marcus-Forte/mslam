@@ -21,6 +21,8 @@
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/slam/TumTrajectory.hh"
+#include "mslam/slam/run/RunWriter.hh"
+#include "mslam/utils/FileHash.hh"
 
 #include <spdlog/spdlog.h>
 
@@ -46,8 +48,8 @@ using mslam::bench::SlamBenchOptions;
 using mslam::bench::toMs;
 
 /// The run's output: the published map increments, in order (only with
-/// --save-map; what the history of MapStream holds). The chunks are moved in,
-/// so the per-scan cost does not depend on the map size.
+/// --save-map or --save-run; what the history of MapStream holds). The chunks
+/// are moved in, so the per-scan cost does not depend on the map size.
 class BenchOutput final : public mslam::replay::SilentOutput {
 public:
   explicit BenchOutput(bool collect_map) : collect_map_(collect_map) {}
@@ -109,7 +111,7 @@ public:
              const SlamBenchOptions &options)
       : options_(options), start_(loadStartMap(config, *logger)),
         slam_(logger, config, start_.registration_map),
-        output_(options.save_map_path.has_value()),
+        output_(options.save_map_path || options.save_run_path),
         pipeline_(slam_, config, logger, output_,
                   std::move(start_.localization)) {}
 
@@ -211,6 +213,7 @@ struct OutputFiles {
   std::ofstream map;
   std::ofstream trajectory;
   std::ofstream tum;
+  std::optional<mslam::RunWriter> run;
 };
 
 std::ofstream openForWriting(const std::string &path,
@@ -231,18 +234,11 @@ void writeTum(const SlamBenchOptions &options,
   const auto graph = pipeline.backendResult();
   const auto rows =
       mslam::resolveTrajectory(pipeline.scanRecords(), graph.get());
-  try {
-    mslam::writeTumTrajectory(
-        file,
-        mslam::describeTumExport(config, options.config_path.c_str(), pipeline),
-        rows);
-    file.close();
-  } catch (const std::exception &error) {
-    throw std::runtime_error("writing " + path + ": " + error.what());
-  }
-  if (!file) {
-    throw std::runtime_error("writing " + path + " failed");
-  }
+  mslam::writeTrajectoryFile(
+      file, path,
+      mslam::describeTumExport(mslam::startConfiguration(config, pipeline),
+                               options.config_path, pipeline),
+      rows);
   std::printf("tum: %s rows=%zu\n", path.c_str(), rows.size());
   if (graph) {
     mslam::bench::printSeams(pipeline.scanRecords(), rows);
@@ -264,28 +260,59 @@ void writeTrajectory(const std::string &path, const std::string &rows,
 
 /// --save-map: every published increment, concatenated.
 void writeMap(const SlamBenchOptions &options,
-              const mslam::SlamConfiguration &config, const BenchOutput &output,
-              std::ofstream &file) {
+              const mslam::SlamConfiguration &config,
+              const Repetition &repetition, std::ofstream &file) {
   const std::string &path = *options.save_map_path;
+  const auto chunks = repetition.output().chunks();
   std::size_t points = 0;
-  for (const auto &chunk : output.chunks()) {
+  for (const auto &chunk : chunks) {
     points += chunk.size();
   }
-  try {
-    const auto bytes = mslam::writePlyPointCloud(
-        file, output.chunks(),
-        mslam::mapProvenanceComments(config, options.recording_path.c_str(),
-                                     options.config_path.c_str()));
-    file.close();
-    std::printf("map: %s points=%zu size=%ju bytes\n", path.c_str(), points,
-                static_cast<std::uintmax_t>(bytes));
-  } catch (const std::exception &error) {
-    throw std::runtime_error("writing " + path + ": " + error.what());
-  }
+  const auto bytes = mslam::writeMapFile(
+      file, path, chunks,
+      mslam::mapProvenanceComments(
+          mslam::startConfiguration(config, repetition.pipeline()),
+          options.recording_path, options.config_path));
+  std::printf("map: %s points=%zu size=%ju bytes\n", path.c_str(), points,
+              static_cast<std::uintmax_t>(bytes));
+}
+
+/// --save-run: the whole run as one folder.
+void saveRun(const mslam::SlamConfiguration &config,
+             const mslam::ConfigSource &source,
+             const mslam::RunSource &recording, const Repetition &repetition,
+             mslam::RunWriter &writer) {
+  mslam::RunData run =
+      mslam::collectRun(repetition.pipeline(), config, source, recording);
+  run.map = repetition.output().chunks();
+  const mslam::RunCounts counts = writer.save(run);
+  std::printf("run: %s poses=%zu map_points=%zu keyframes=%zu "
+              "loop_closures=%zu images=%zu\n",
+              writer.folder().c_str(), counts.poses, counts.map_points,
+              counts.keyframes, counts.loop_closures, counts.images);
 }
 
 int runBench(const SlamBenchOptions &options) {
+  const auto [config, source] = mslam::bench::configure(options);
+  // Refuse a run that cannot be exported before any file is opened: opening
+  // truncates.
+  const auto refuseExport = [&config](const char *option) {
+    if (const auto refusal = mslam::tumExportRefusal(config)) {
+      throw std::runtime_error(std::string(option) + ": " + *refusal);
+    }
+  };
+  if (options.tum_path) {
+    refuseExport("--tum");
+  }
   OutputFiles files;
+  mslam::RunSource recording{
+      .live = false, .name = options.recording_path, .hash = {}};
+  if (options.save_run_path) {
+    refuseExport("--save-run");
+    mslam::checkConfigSource(config, source);
+    files.run.emplace(*options.save_run_path);
+    recording.hash = mslam::fnv1a64HexOfFile(options.recording_path);
+  }
   if (options.save_map_path) {
     files.map = openForWriting(*options.save_map_path,
                                std::ios::binary | std::ios::trunc);
@@ -293,12 +320,7 @@ int runBench(const SlamBenchOptions &options) {
   if (options.trajectory_path) {
     files.trajectory = openForWriting(*options.trajectory_path);
   }
-  const auto config = mslam::bench::configure(options);
-  // Same: refuse a run that cannot be exported before it starts.
   if (options.tum_path) {
-    if (const auto refusal = mslam::tumExportRefusal(config)) {
-      throw std::runtime_error("--tum: " + *refusal);
-    }
     files.tum = openForWriting(*options.tum_path);
   }
 
@@ -320,7 +342,10 @@ int runBench(const SlamBenchOptions &options) {
                       files.trajectory);
     }
     if (options.save_map_path) {
-      writeMap(options, config, repetition.output(), files.map);
+      writeMap(options, config, repetition, files.map);
+    }
+    if (files.run) {
+      saveRun(config, source, recording, repetition, *files.run);
     }
   }
   return 0;

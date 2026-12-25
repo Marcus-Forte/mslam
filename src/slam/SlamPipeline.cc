@@ -452,6 +452,14 @@ void SlamPipeline::finish() {
   applyBackendResult(true);
 }
 
+RunGraph SlamPipeline::runGraph() const {
+  RunGraph graph = finished_graph_;
+  if (graph_) {
+    appendGraph(graph, *graph_->backend().latestResult());
+  }
+  return graph;
+}
+
 // --- Reset -----------------------------------------------------------------
 
 void SlamPipeline::reset() {
@@ -459,9 +467,10 @@ void SlamPipeline::reset() {
   if (was_localizing) {
     // The released map is cleared below: it is the mapping run's empty map.
     releaseLocalizer("reset");
-    // The map is gone: the TUM header must not name it.
-    localization_ = {};
   }
+  // The map is gone, also after a switch back to mapping: a saved run must not
+  // name it.
+  localization_ = {};
   resetEstimator();
   resetPoseGraph();
   resetHistory();
@@ -507,6 +516,7 @@ void SlamPipeline::resetHistory() {
   // mapping (from localization too; no seed scans, see init_scan_count_).
   background_.clear();
   segment_ = {};
+  finished_graph_ = {};
   mode_segments_.assign(1, ModeSegment{SlamMode::Mapping, std::nullopt});
 }
 

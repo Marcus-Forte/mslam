@@ -54,13 +54,33 @@ link_libraries(msensor::msensor)
 
 include(cmake/clang_tidy.cmake)
 
+# The commit of the build, for the runs it saves (mslam::buildCommit()).
+set(MSLAM_COMMIT "" CACHE STRING
+  "Commit to report where git cannot tell it (Docker); empty: ask git")
+set(MSLAM_BUILD_INFO ${CMAKE_BINARY_DIR}/generated/BuildInfo.cc)
+add_custom_target(mslam-build-info
+  COMMAND ${CMAKE_COMMAND}
+    "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
+    "-DOUTPUT=${MSLAM_BUILD_INFO}"
+    "-DCOMMIT=${MSLAM_COMMIT}"
+    "-DMOPTIM_DIR=${MSLAM_MOPTIM_SOURCE_DIR}"
+    -P ${CMAKE_SOURCE_DIR}/cmake/build_info.cmake
+  BYPRODUCTS ${MSLAM_BUILD_INFO}
+  VERBATIM)
+if(TARGET format-mslam)
+  add_dependencies(mslam-build-info format-mslam)
+endif()
+add_library(mslam_build_info STATIC ${MSLAM_BUILD_INFO})
+target_include_directories(mslam_build_info PUBLIC ${CMAKE_SOURCE_DIR}/include)
+add_dependencies(mslam_build_info mslam-build-info)
+
 add_subdirectory(src/map)
 add_subdirectory(src/config)
 add_subdirectory(src/slam)
 
 add_executable(mslam
 src/main.cc)
-target_link_libraries(mslam maps slam slam_io slam_loader mslam::config msensor::client msensor::mid360 msensor::config)
+target_link_libraries(mslam maps slam slam_io slam_loader slam_run mslam::config msensor::client msensor::mid360 msensor::config)
 
 
 # playback_publisher and remote_recorder next to mslam (cmake/msensor_tools.cmake).
@@ -75,7 +95,7 @@ target_link_libraries(register_scans maps slam slam_io mslam::config)
 # Dense point cloud from a recording and a trajectory, no SLAM (not installed).
 add_executable(dense_cloud
 src/dense_cloud.cc)
-target_link_libraries(dense_cloud slam slam_io slam_dense mslam::config)
+target_link_libraries(dense_cloud slam slam_io slam_dense slam_run mslam::config)
 
 install(
 	TARGETS mslam

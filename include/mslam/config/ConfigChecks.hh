@@ -5,9 +5,12 @@
 
 #include "mslam/config/Configuration.hh"
 
+#include "jsoncpp/json/value.h"
+
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace mslam {
 
@@ -46,12 +49,23 @@ struct LocalizationOverrides {
   std::optional<InitialPose> initial_pose; ///< --initial-pose
 };
 
+/// A setting that did not come from the config file.
+struct ConfigOverride {
+  std::string key;   ///< dotted: "slam.strategy"
+  Json::Value value; ///< of the type the file would have
+  std::string from;  ///< "command line"
+  bool operator==(const ConfigOverride &) const = default;
+};
+
 /// Applies @p overrides to @p config, then runs validateLocalization(). `--map`
 /// implies the localization mode and replaces `localization.map` (the path is
 /// kept as typed: relative to the working directory); `--map` with `--mode
 /// mapping` is a contradiction; `--initial-pose` needs a localization start.
+/// \return What it set, from the command line (`--map` sets `slam.mode` and
+/// `localization.map`).
 /// \throws std::runtime_error, with the option named in the message.
-void applyLocalizationOverrides(SlamConfiguration &config,
-                                const LocalizationOverrides &overrides);
+std::vector<ConfigOverride>
+applyLocalizationOverrides(SlamConfiguration &config,
+                           const LocalizationOverrides &overrides);
 
 } // namespace mslam

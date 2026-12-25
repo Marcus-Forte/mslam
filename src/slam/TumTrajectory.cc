@@ -274,10 +274,11 @@ TumExportInfo describeTumExport(const SlamConfiguration &config,
   for (const ScanRecord &record : pipeline.scanRecords()) {
     info.seed_rows += record.seed ? 1 : 0;
   }
-  if (const auto result = pipeline.backendResult()) {
-    info.keyframes = result->poses.size();
-    info.loop_edges = result->stats.loop_edges;
-  }
+  // Of the whole run: a switch to localization ends the back end.
+  const RunGraph graph = pipeline.runGraph();
+  info.keyframes = graph.keyframes.size();
+  info.loop_edges = static_cast<std::size_t>(
+      std::ranges::count(graph.edges, EdgeKind::Loop, &PoseEdge::kind));
   const Preprocessor::Stats &stats = pipeline.preprocessStats();
   info.scans_deskew_without_imu = stats.scans_deskew_without_imu;
   info.scans_translated = stats.scans_translated;
@@ -306,6 +307,20 @@ std::vector<std::string> tumHeaderLines(const TumExportInfo &info) {
   return lines;
 }
 
+std::string formatTumPose(const Eigen::Affine3d &pose, char separator) {
+  // From the rotation matrix; normalised, in the canonical hemisphere.
+  const Eigen::Matrix3d rotation = pose.linear();
+  Eigen::Quaterniond q(rotation);
+  q.normalize();
+  if (q.w() < 0.0) {
+    q.coeffs() = -q.coeffs();
+  }
+  const Eigen::Vector3d t = pose.translation();
+  return fmt::format(
+      "{1:.9f}{0}{2:.9f}{0}{3:.9f}{0}{4:.9f}{0}{5:.9f}{0}{6:.9f}{0}{7:.9f}",
+      separator, t.x(), t.y(), t.z(), q.x(), q.y(), q.z(), q.w());
+}
+
 void writeTumTrajectory(std::ostream &out, const TumExportInfo &info,
                         std::span<const StampedPose> poses) {
   std::size_t non_increasing = 0;
@@ -330,17 +345,8 @@ void writeTumTrajectory(std::ostream &out, const TumExportInfo &info,
                         non_increasing);
   }
   for (const StampedPose &row : poses) {
-    // From the rotation matrix; normalised, in the canonical hemisphere.
-    const Eigen::Matrix3d rotation = row.pose.linear();
-    Eigen::Quaterniond q(rotation);
-    q.normalize();
-    if (q.w() < 0.0) {
-      q.coeffs() = -q.coeffs();
-    }
-    const Eigen::Vector3d t = row.pose.translation();
-    text += fmt::format("{} {:.9f} {:.9f} {:.9f} {:.9f} {:.9f} {:.9f} {:.9f}\n",
-                        formatStamp(row.stamp_ns), t.x(), t.y(), t.z(), q.x(),
-                        q.y(), q.z(), q.w());
+    text += fmt::format("{} {}\n", formatStamp(row.stamp_ns),
+                        formatTumPose(row.pose, ' '));
   }
   out.write(text.data(), static_cast<std::streamsize>(text.size()));
 }

@@ -61,6 +61,8 @@ struct PoseGraphResult {
   /// the keyframe's pose; a voxel belongs to the first keyframe that saw it).
   /// Never changes once sealed.
   std::vector<std::shared_ptr<const PointCloud>> mini_maps;
+  /// Each keyframe's view (Keyframe::view) in its own frame.
+  std::vector<std::shared_ptr<const PointCloud>> views;
   PoseGraphStats stats;
 };
 

@@ -8,13 +8,13 @@
 #include "mslam/slam/CameraRelay.hh"
 #include "mslam/slam/LocalizationMapLoader.hh"
 #include "mslam/slam/MapProvenance.hh"
-#include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/SensorStatus.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/slam/SlamRunner.hh"
 #include "mslam/slam/SlamServer.hh"
 #include "mslam/slam/TumTrajectory.hh"
+#include "mslam/slam/run/RunWriter.hh"
 #include "sensors_remote_client.hh"
 #include <atomic>
 #include <csignal>
@@ -95,9 +95,9 @@ void printUsage(const char *program_name) {
       << "      --mode <mode>        Start mode, overrides slam.mode: "
          "mapping or localization\n"
       << "      --map <file.ply>     Map to localize in (the frame of the "
-         "session that made it); overrides localization.map and implies "
-         "--mode localization. A relative path is relative to the working "
-         "directory\n"
+         "session that made it), or a saved run folder (its map.ply); "
+         "overrides localization.map and implies --mode localization. A "
+         "relative path is relative to the working directory\n"
       << "      --initial-pose <x,y,z,heading>\n"
          "                           Where the sensor starts in the map's "
          "frame (m, rad); overrides localization.initial_pose. Needs a "
@@ -208,11 +208,13 @@ mslam::SlamConfiguration loadConfiguration(const Options &options) {
 // (a killed session must not destroy it) and removes what it created.
 void checkSaveMapPath(const std::filesystem::path &path,
                       const mslam::SlamConfiguration &config) {
-  if (config.mode == mslam::SlamMode::Localization &&
-      sameFile(path, config.localization.map)) {
-    throw std::runtime_error(
-        "--save-map " + path.string() + " is the map being localized in (" +
-        config.localization.map + "); choose another file");
+  if (config.mode == mslam::SlamMode::Localization) {
+    const auto map = mslam::resolveMapFile(config.localization.map);
+    if (sameFile(path, map)) {
+      throw std::runtime_error("--save-map " + path.string() +
+                               " is the map being localized in (" +
+                               map.string() + "); choose another file");
+    }
   }
   const bool existed = std::filesystem::exists(path);
   {
@@ -379,30 +381,33 @@ void writeTrajectory(std::ofstream &file, const Options &options,
   const auto result = pipeline.backendResult();
   const auto rows =
       mslam::resolveTrajectory(pipeline.scanRecords(), result.get());
-  mslam::writeTumTrajectory(
-      file,
-      mslam::describeTumExport(config, options.config_path.string(), pipeline),
+  mslam::writeTrajectoryFile(
+      file, options.tum_path.string(),
+      mslam::describeTumExport(mslam::startConfiguration(config, pipeline),
+                               options.config_path.string(), pipeline),
       rows);
-  file.close();
-  if (!file) {
-    throw std::runtime_error("write failed");
-  }
   logger.info("Wrote the trajectory to {}: {} rows", options.tum_path.string(),
               rows.size());
 }
 
 // --save-map: the accumulated map, as GetMap serves it.
 void writeMap(const Options &options, const mslam::SlamConfiguration &config,
+              const mslam::SlamPipeline &pipeline,
               const mslam::SlamServer &server, spdlog::logger &logger) {
   const mslam::PointCloud map_cloud = server.accumulatedMap();
+  const std::string path = options.save_map_path.string();
+  std::ofstream file(path, std::ios::binary | std::ios::trunc);
+  if (!file) {
+    throw std::runtime_error("cannot open " + path + " for writing");
+  }
   // The sensor source stands in for the recording of bench_slam.
-  const auto bytes = mslam::writePlyPointCloud(
-      options.save_map_path, map_cloud,
-      mslam::mapProvenanceComments(config, config.remote_scanner,
+  const auto bytes = mslam::writeMapFile(
+      file, path, {&map_cloud, 1},
+      mslam::mapProvenanceComments(mslam::startConfiguration(config, pipeline),
+                                   config.remote_scanner,
                                    options.config_path.string()));
-  logger.info("Wrote the map to {}: {} points, {} bytes",
-              options.save_map_path.string(), map_cloud.size(),
-              static_cast<std::uintmax_t>(bytes));
+  logger.info("Wrote the map to {}: {} points, {} bytes", path,
+              map_cloud.size(), bytes);
 }
 
 // What -t and --save-map ask for, once the run is over and this thread is the
@@ -436,7 +441,7 @@ int writeRunOutputs(std::ofstream &tum_file, const Options &options,
   }
   if (!options.save_map_path.empty()) {
     try {
-      writeMap(options, config, server, logger);
+      writeMap(options, config, pipeline, server, logger);
     } catch (const std::exception &error) {
       logger.error("Cannot write the map to {}: {}",
                    options.save_map_path.string(), error.what());

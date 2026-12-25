@@ -24,6 +24,7 @@ struct SlamParameters {
   // Threads for the correspondence search and normal estimation: 1 runs
   // sequentially, 0 uses every hardware thread. Results do not depend on it.
   unsigned int num_threads = 1;
+  bool operator==(const SlamParameters &) const = default;
 };
 
 /**
@@ -85,6 +86,7 @@ struct PoseGraphParameters {
   // true: run the back end inline on the SLAM thread so a replay does not
   // depend on timing (bench_slam, integration test); false: worker thread.
   bool synchronous = false;
+  bool operator==(const PoseGraphParameters &) const = default;
 };
 
 /// Where the sensor is in the map's frame at the start of a localization: a
@@ -96,6 +98,7 @@ struct InitialPose {
   double y = 0.0;       // m
   double z = 0.0;       // m
   double heading = 0.0; // rad
+  bool operator==(const InitialPose &) const = default;
 };
 
 /// What the caller knows about where the sensor is: the hint of the config
@@ -211,6 +214,7 @@ struct LocalizationParameters {
   double recover_max_rms = 0.05;             // m, <= the lost one
   unsigned int recover_scans = 5;
   double lost_timeout_s = 10.0; // s lost before waiting for a pose
+  bool operator==(const LocalizationParameters &) const = default;
 };
 
 /**
@@ -240,6 +244,7 @@ struct PreprocessorParameters {
   // of this struct stays false, so a configuration built in code (the unit
   // tests) keeps the rotation-only path unless it sets the field.
   bool deskew_translation = false;
+  bool operator==(const PreprocessorParameters &) const = default;
 };
 
 /**
@@ -259,6 +264,7 @@ struct MapParameters {
   int search_radius = 1;
   /// Largest accepted search_radius (= VoxelHashMap::kMaxAdjacentVoxels).
   static constexpr int kMaxSearchRadius = 8;
+  bool operator==(const MapParameters &) const = default;
 };
 
 /**
@@ -281,6 +287,7 @@ struct ImuExtrinsic {
               << "] m, rotation [" << r[0] << " " << r[1] << " " << r[2]
               << "] rad";
   }
+  bool operator==(const ImuExtrinsic &) const = default;
 };
 
 /**
@@ -308,6 +315,7 @@ struct SlamConfiguration {
   PoseGraphParameters pose_graph;      // used when strategy == PoseGraph
   SlamMode mode = SlamMode::Mapping;   // the start mode
   LocalizationParameters localization; // used when mode == Localization
+  bool operator==(const SlamConfiguration &) const = default;
 };
 
 /// Writes the settings, one per line (library mslam_config). The localization

@@ -6,6 +6,7 @@
 #include "mslam/slam/ImuExtrinsic.hh"
 #include "mslam/slam/ImuScanSync.hh"
 #include "mslam/slam/Preprocessor.hh"
+#include "mslam/slam/RunGraph.hh"
 #include "mslam/slam/ScanTrajectory.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamOutput.hh"
@@ -257,6 +258,11 @@ public:
   std::shared_ptr<const PoseGraphResult> backendResult() const {
     return graph_ ? graph_->backend().latestResult() : nullptr;
   }
+  /// The keyframes and edges of the run since the start or the last reset(),
+  /// over all its mapping segments: those of the segments a switch to
+  /// localization ended, then the current back end's latest result. Final
+  /// after finish(). Empty for the odometry strategy. The clouds are shared.
+  RunGraph runGraph() const;
   /// Correction of the odom frame into the map frame (identity for odometry).
   const Eigen::Affine3d &mapFromOdom() const;
 
@@ -334,7 +340,7 @@ private:
   using Clouds = PoseGraphPublisher::Clouds;
 
   /// What the localization runs leave behind, apart from the Localizer. A
-  /// reset() that leaves localization restores the defaults.
+  /// reset() restores the defaults.
   struct LocalizationRun {
     std::string map_path; ///< LocalizationStart::map_path and map_hash
     std::string map_hash;
@@ -499,6 +505,9 @@ private:
   Clouds background_;
   Segment segment_;
   std::vector<ModeSegment> mode_segments_;
+  /// The graphs of the mapping segments that a switch to localization ended
+  /// (runGraph()).
+  RunGraph finished_graph_;
 
   /// Set only with the pose-graph strategy while mapping.
   std::unique_ptr<PoseGraphPublisher> graph_;

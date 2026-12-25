@@ -10,6 +10,7 @@
 #include "mslam/slam/Transform.hh"
 #include "mslam/slam/localization/InitialAligner.hh"
 #include "mslam/slam/localization/Localizer.hh"
+#include "mslam/slam/run/RunWriter.hh"
 
 #include <gtest/gtest.h>
 #include <spdlog/sinks/ostream_sink.h>
@@ -3648,6 +3649,122 @@ TEST(SlamRunnerRequests, ARequestRacesFreelyWithScanProcessing) {
   asker.join();
   r.join();
   EXPECT_EQ(r.runner->processedScans(), 12U);
+}
+
+// --- the graph and the description of a saved run ----------------------------
+
+// Every keyframe is the pose of its opening scan's row and has a view; ids and
+// edges are consistent.
+void expectGraphFitsTheRows(const mslam::SlamPipeline &pipeline) {
+  const mslam::RunGraph graph = pipeline.runGraph();
+  const auto rows = mslam::resolveTrajectory(pipeline.scanRecords(),
+                                             pipeline.backendResult().get());
+  for (std::size_t k = 0; k < graph.keyframes.size(); ++k) {
+    const auto &keyframe = graph.keyframes[k];
+    ASSERT_NE(keyframe.view, nullptr) << k;
+    EXPECT_FALSE(keyframe.view->empty()) << k;
+    const auto row = std::find_if(rows.begin(), rows.end(),
+                                  [&keyframe](const mslam::StampedPose &pose) {
+                                    return pose.stamp_ns == keyframe.stamp_ns;
+                                  });
+    ASSERT_NE(row, rows.end()) << k;
+    EXPECT_LT((row->pose.matrix() - keyframe.pose.matrix()).norm(), 1e-9) << k;
+  }
+  for (const auto &edge : graph.edges) {
+    EXPECT_LT(edge.from, edge.to);
+    EXPECT_LT(edge.to, graph.keyframes.size());
+  }
+}
+
+std::size_t odometryEdges(const mslam::RunGraph &graph) {
+  return static_cast<std::size_t>(std::ranges::count(
+      graph.edges, mslam::EdgeKind::Odometry, &mslam::PoseEdge::kind));
+}
+
+TEST(SlamPipelineRunGraph, KeepsTheKeyframesOfEveryMappingSegment) {
+  auto config = switchConfig(mslam::SlamStrategy::PoseGraph);
+  config.pose_graph.keyframe_max_interval_s = 0.5;
+  LocalizationFixture f(config, false);
+  f.sampling = true;
+  int index = 0;
+  const auto run = [&](int count) {
+    for (int i = 0; i < count; ++i) {
+      f.feed(index++);
+    }
+  };
+  run(kSeeds + 20);
+  ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Localization).switched());
+  const mslam::RunGraph first = f.pipeline->runGraph();
+  ASSERT_GE(first.keyframes.size(), 3U);
+  EXPECT_EQ(odometryEdges(first), first.keyframes.size() - 1);
+  expectGraphFitsTheRows(*f.pipeline);
+  run(6);
+  EXPECT_EQ(f.pipeline->runGraph().keyframes.size(), first.keyframes.size());
+
+  ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Mapping).switched());
+  f.seed_base = 200;
+  run(20);
+  f.pipeline->finish();
+  const mslam::RunGraph both = f.pipeline->runGraph();
+  const std::size_t n = first.keyframes.size();
+  ASSERT_GE(both.keyframes.size(), n + 3);
+  // No edge joins the segments, and the second one's ids go on.
+  EXPECT_EQ(odometryEdges(both), both.keyframes.size() - 2);
+  for (const auto &edge : both.edges) {
+    EXPECT_EQ(edge.from < n, edge.to < n);
+  }
+  // The second segment's edges follow the first's.
+  EXPECT_EQ(both.edges[first.edges.size()].from, n);
+  EXPECT_EQ(both.edges[first.edges.size()].to, n + 1);
+  for (std::size_t k = 1; k < both.keyframes.size(); ++k) {
+    EXPECT_GT(both.keyframes[k].stamp_ns, both.keyframes[k - 1].stamp_ns);
+  }
+  expectGraphFitsTheRows(*f.pipeline);
+  const auto tum = mslam::describeTumExport(f.config, "", *f.pipeline);
+  EXPECT_EQ(tum.keyframes, both.keyframes.size());
+
+  f.pipeline->reset();
+  EXPECT_TRUE(f.pipeline->runGraph().keyframes.empty());
+  EXPECT_TRUE(f.pipeline->runGraph().edges.empty());
+}
+
+TEST(SlamPipelineRunGraph, AResetOfALocalizationStartNamesNoMap) {
+  for (const bool switched : {false, true}) {
+    SCOPED_TRACE(switched ? "after a switch to mapping" : "while localizing");
+    LocalizationFixture f(switchConfig(mslam::SlamStrategy::Odometry));
+    startTracking(f);
+
+    const auto before =
+        mslam::collectRun(*f.pipeline, f.config,
+                          {.path = "c.jsonc", .text = {}, .overrides = {}}, {});
+    ASSERT_TRUE(before.info.loaded_map);
+    EXPECT_EQ(before.info.loaded_map->path, "room.ply");
+    EXPECT_TRUE(before.info.map_frame);
+    EXPECT_FALSE(before.has_map); // no mapping segment
+
+    if (switched) {
+      ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Mapping).switched());
+    }
+    f.pipeline->reset();
+    f.sampling = true;
+    f.seed_base = 900;
+    f.feed(7);
+    const auto run =
+        mslam::collectRun(*f.pipeline, f.config,
+                          {.path = "c.jsonc", .text = {}, .overrides = {}}, {});
+    EXPECT_FALSE(run.info.loaded_map);
+    EXPECT_FALSE(run.info.map_frame);
+    EXPECT_TRUE(run.has_map);
+    std::string header;
+    for (const auto &line : mslam::tumHeaderLines(run.tum)) {
+      header += line + '\n';
+    }
+    EXPECT_NE(header.find("# frame = odom"), std::string::npos) << header;
+    EXPECT_EQ(header.find("room.ply"), std::string::npos) << header;
+    EXPECT_EQ(std::count(run.map_comments.begin(), run.map_comments.end(),
+                         "mslam frame = odom"),
+              1);
+  }
 }
 
 } // namespace

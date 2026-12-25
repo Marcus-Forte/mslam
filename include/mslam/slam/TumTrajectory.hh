@@ -70,6 +70,10 @@ TumExportInfo describeTumExport(const SlamConfiguration &config,
 /// about half a scan) or `off` (each pose is an average over the scan).
 std::vector<std::string> tumHeaderLines(const TumExportInfo &info);
 
+/// The `x y z qx qy qz qw` of a row, @p separator between them: 9 decimals,
+/// the quaternion normalised with qw >= 0.
+std::string formatTumPose(const Eigen::Affine3d &pose, char separator);
+
 /// Writes the header lines and one row `t x y z qx qy qz qw` per pose: exactly
 /// 8 columns, `t` in seconds formatted from the integer nanoseconds (never a
 /// double), 9 decimals everywhere, the quaternion normalised with qw >= 0. If

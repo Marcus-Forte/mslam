@@ -99,12 +99,9 @@ void SlamRunner::applyPendingRequests() {
   }
 }
 
-bool SlamRunner::applyPendingReset() {
-  if (reset_requested_.exchange(false)) {
-    pipeline_.reset();
-    return true;
-  }
-  return false;
+bool SlamRunner::passSavePoint() {
+  takeFrames(); // a save has what arrived until now
+  return !options_.save_point || options_.save_point(pipeline_);
 }
 
 void SlamRunner::takeFrames() {
@@ -172,6 +169,7 @@ void SlamRunner::processHeldScan(const Scan &scan) {
   if (options_.before_scan) {
     options_.before_scan(processed_scans_.load() + 1);
   }
+  passSavePoint();
   applyPendingRequests();
 
   pipeline_.processSyncedScan(scan);
@@ -190,10 +188,18 @@ void SlamRunner::run(const std::atomic<bool> &stop_requested) {
   std::size_t reported_drops = 0;
 
   while (!stop_requested.load()) {
-    if (applyPendingReset()) {
+    // The flag first, then the save point: a save asked for before a Reset is
+    // copied before the run is dropped.
+    const bool reset = reset_requested_.load();
+    if (!passSavePoint() && reset) {
+      std::this_thread::sleep_for(1ms);
+      continue;
+    }
+    if (reset) {
+      reset_requested_.store(false); // only this thread clears it
+      pipeline_.reset();
       held.scan.reset(); // belongs to the state that was just cleared
     }
-    takeFrames();
     // Also while stopped, and without stopping: a request is not a reset.
     applyPendingRequests();
 

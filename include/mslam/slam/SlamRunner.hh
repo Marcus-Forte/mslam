@@ -54,6 +54,12 @@ struct SlamRunnerOptions {
   /// Camera frames for the keyframes' images, polled by the loop without ever
   /// waiting; those that arrive while it is stopped are discarded. Null: none.
   std::shared_ptr<msensor::Subscription<msensor::CameraFrame>> camera;
+  /// Called on the loop thread between two scans, also while stopped, and right
+  /// before the requests of the scan about to be processed, each time after the
+  /// queued camera frames: a save of the run takes its copy here
+  /// (RunSaver::poll()). False: the copy could not be taken yet, so a pending
+  /// Reset waits, and with it the loop. Null: none.
+  std::function<bool(const SlamPipeline &)> save_point;
 };
 
 /**
@@ -126,9 +132,6 @@ private:
 
   // The steps of the loop, run()'s thread only.
 
-  /// Applies a pending reset request, returns whether there was one.
-  bool applyPendingReset();
-
   /// Applies the pending set-mode, then set-pose request, and reports the
   /// superseded ones. Loop thread only; takes the request mutex briefly and
   /// never holds it while calling the pipeline.
@@ -146,7 +149,10 @@ private:
   /// Whether the held scan is to be processed now: the IMU covers it, or it
   /// has waited max_imu_wait (counted and logged).
   bool imuWaitOver(const HeldScan &held);
-  /// The seam, the pending requests, then the scan.
+  /// Takes the queued frames, then calls the save point; false while a Reset
+  /// must wait.
+  bool passSavePoint();
+  /// The seam, the save point, the pending requests, then the scan.
   void processHeldScan(const Scan &scan);
 
   struct PendingPose {

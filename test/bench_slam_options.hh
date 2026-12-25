@@ -27,11 +27,18 @@ struct ModeSwitch {
   SlamMode mode = SlamMode::Mapping;
 };
 
-/// Parses `400=localization,800=mapping`; nullopt when malformed or not
+struct SaveAt {
+  std::size_t scan = 0; ///< 1-based processed scan the save comes before
+  std::string folder;
+};
+
+/// Parses `<scan>=<value>[,...]` into Items {scan, value}; @p parse gives the
+/// value, or nullopt. nullopt when malformed or the scans are not from 1 and
 /// strictly increasing.
-inline std::optional<std::vector<ModeSwitch>>
-parseSwitches(std::string_view text) {
-  std::vector<ModeSwitch> out;
+template <typename Item, typename Parse>
+std::optional<std::vector<Item>> parseAtScans(std::string_view text,
+                                              const Parse &parse) {
+  std::vector<Item> out;
   while (!text.empty()) {
     const auto comma = text.find(',');
     const std::string_view item = text.substr(0, comma);
@@ -45,16 +52,31 @@ parseSwitches(std::string_view text) {
     if (!scan || *scan == 0) {
       return std::nullopt;
     }
-    const auto mode = parseSlamMode(std::string(item.substr(eq + 1)));
-    if (!mode || (!out.empty() && *scan <= out.back().scan)) {
+    auto value = parse(item.substr(eq + 1));
+    if (!value || (!out.empty() && *scan <= out.back().scan)) {
       return std::nullopt;
     }
-    out.push_back({*scan, *mode});
+    out.push_back({*scan, std::move(*value)});
   }
   if (out.empty()) {
     return std::nullopt;
   }
   return out;
+}
+
+/// Parses `400=localization,800=mapping`.
+inline std::optional<std::vector<ModeSwitch>>
+parseSwitches(std::string_view text) {
+  return parseAtScans<ModeSwitch>(text, [](std::string_view mode) {
+    return parseSlamMode(std::string(mode));
+  });
+}
+
+/// Parses `400=runs/a,800=runs/b`; a folder name has no comma.
+inline std::optional<std::vector<SaveAt>> parseSaves(std::string_view text) {
+  return parseAtScans<SaveAt>(text, [](std::string_view folder) {
+    return folder.empty() ? std::nullopt : std::optional<std::string>(folder);
+  });
 }
 
 struct SlamBenchOptions {
@@ -71,6 +93,7 @@ struct SlamBenchOptions {
   std::optional<unsigned> num_threads;
   std::optional<SlamStrategy> strategy;
   std::vector<ModeSwitch> switches;
+  std::vector<SaveAt> saves;
   LocalizationOverrides localization;
   std::optional<spdlog::level::level_enum> log_level;
 };
@@ -87,6 +110,7 @@ inline int usage(const char *program) {
                "[--mode mapping|localization] [--map map.ply] "
                "[--initial-pose x,y,z,heading] "
                "[--switch scan=mode[,scan=mode...]] "
+               "[--save-run-at scan=folder[,scan=folder...]] "
                "[--log-level level]\n"
                "  --save-map writes the final map (all published increments) "
                "of the last run\n"
@@ -113,6 +137,9 @@ inline int usage(const char *program) {
                "  --switch 400=localization,800=mapping switches the mode "
                "before the given (1-based) processed scans; a refused switch "
                "is printed and the run goes on\n"
+               "  --save-run-at 400=a,800=b saves the run into a new folder "
+               "before the given (1-based) processed scans, while the replay "
+               "goes on (last run)\n"
                "  --log-level trace|debug|info|warning|error shows the log "
                "(default: off)\n",
                program);
@@ -205,6 +232,17 @@ inline bool applyOption(std::string_view option, const char *value,
       return false;
     }
     options.switches = std::move(*switches);
+  } else if (option == "--save-run-at") {
+    auto saves = parseSaves(value);
+    if (!saves) {
+      std::fprintf(stderr,
+                   "error: invalid --save-run-at %s: expected "
+                   "<scan>=<folder>[,...] with 1-based, strictly increasing "
+                   "scans\n",
+                   value);
+      return false;
+    }
+    options.saves = std::move(*saves);
   } else if (option == "--log-level") {
     try {
       options.log_level = parseLogLevel(value);

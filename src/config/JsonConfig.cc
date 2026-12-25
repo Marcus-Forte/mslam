@@ -383,21 +383,33 @@ void count(Section &block, const char *key, unsigned int &value) {
   block.count(key, value, 0, 1000000000);
 }
 
-// The map and the hint. `config_dir` is the directory of the config file: a
-// relative `map` is relative to it, not to the working directory.
+// The optional path at @p key; empty without it. A relative one is relative to
+// @p directory, that of the config file, not to the working directory.
+std::string parsePath(Section &block, const char *key,
+                      const std::filesystem::path &directory) {
+  const Json::Value &node = block.at(key);
+  if (node.isNull()) {
+    return {};
+  }
+  if (!node.isString()) {
+    block.invalid(key, "a path string");
+  }
+  std::filesystem::path path = node.asString();
+  // It would name a folder "~" beside the config file.
+  if (path == "~" || path.string().starts_with("~/")) {
+    block.invalid(key, "a path (~ is not expanded)");
+  }
+  if (!path.empty() && path.is_relative()) {
+    path = directory / path;
+  }
+  return path.string();
+}
+
+// The map and the hint.
 void parseLocalizationStart(Section &block,
                             const std::filesystem::path &config_dir,
                             LocalizationParameters &loc) {
-  if (const Json::Value &node = block.at("map"); !node.isNull()) {
-    if (!node.isString()) {
-      block.invalid("map", "a path string");
-    }
-    std::filesystem::path map = node.asString();
-    if (!map.empty() && map.is_relative()) {
-      map = config_dir / map;
-    }
-    loc.map = map.string();
-  }
+  loc.map = parsePath(block, "map", config_dir);
 
   if (const Json::Value &node = block.at("initial_pose"); !node.isNull()) {
     std::array<double, 4> pose{};
@@ -531,11 +543,13 @@ void rejectRemovedKeys(const Section &root, const Section &slam) {
 
 // The order of the calls is the order in which errors are reported.
 SlamConfiguration parseRoot(Json::Value &json,
+                            const std::filesystem::path &directory,
                             const std::filesystem::path &map_directory) {
   Section root(json);
 
   SlamConfiguration config;
   parseTopLevel(root, config);
+  config.runs_folder = parsePath(root, "runs_folder", directory);
   parsePreprocessor(root.section("preprocessor"), config);
   validateDeskewTranslation(config);
   parseMap(root.section("map"), config.map_parameters);
@@ -598,7 +612,7 @@ SlamConfiguration parseConfig(const std::string &text,
       map_directory.clear();
     }
   }
-  return parseRoot(json, map_directory);
+  return parseRoot(json, directory, map_directory);
 }
 
 SlamConfiguration loadConfig(const std::filesystem::path &path) {

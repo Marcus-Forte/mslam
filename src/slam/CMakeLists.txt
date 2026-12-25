@@ -78,7 +78,9 @@ target_include_directories(slam_dense PUBLIC ${CMAKE_SOURCE_DIR}/include)
 # A run saved as one folder: the writer and the readers. It needs both `slam`
 # (the pipeline) and `slam_io` (the PLY writer).
 add_library(slam_run
+run/RequestedSaves.cc
 run/RunFolder.cc
+run/RunSaver.cc
 run/RunWriter.cc)
 target_link_libraries(slam_run
   PUBLIC slam slam_io mslam::config

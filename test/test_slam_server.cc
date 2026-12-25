@@ -1,9 +1,14 @@
+#include "RunSession.hh"
+
 #include "mslam/slam/SlamServer.hh"
+#include "mslam/slam/run/RequestedSaves.hh"
+#include "mslam/slam/run/RunFolder.hh"
 
 #include <Eigen/Geometry>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>
@@ -787,6 +792,70 @@ TEST(SlamServerStatus, ReportsTheModeOverTheWire) {
   EXPECT_EQ(get().mode(), sensors::SLAM_MODE_LOCALIZATION);
   rs.server.updateMode(mslam::SlamMode::Mapping);
   EXPECT_EQ(get().mode(), sensors::SLAM_MODE_MAPPING);
+}
+
+grpc::Status saveRun(RunningServer &rs, sensors::SaveRunReply &reply) {
+  grpc::ClientContext context;
+  context.set_deadline(std::chrono::system_clock::now() + 5s);
+  return rs.stub->SaveRun(&context, sensors::Empty{}, &reply);
+}
+
+sensors::SlamStatus statusOf(RunningServer &rs) {
+  grpc::ClientContext context;
+  context.set_deadline(std::chrono::system_clock::now() + 5s);
+  sensors::SlamStatus status;
+  EXPECT_TRUE(rs.stub->GetStatus(&context, sensors::Empty{}, &status).ok());
+  return status;
+}
+
+TEST(SlamServerSaveRun, IsRefusedWithoutARunsFolder) {
+  RunningServer rs;
+  sensors::SaveRunReply reply;
+  const grpc::Status refused = saveRun(rs, reply);
+  EXPECT_EQ(refused.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
+  EXPECT_NE(refused.error_message().find("runs_folder"), std::string::npos);
+  EXPECT_FALSE(statusOf(rs).has_save());
+}
+
+TEST(SlamServerSaveRun, SavesTheRunIntoTheFolderItNames) {
+  const std::filesystem::path runs =
+      std::filesystem::temp_directory_path() /
+      ("mslam_save_rpc_" + std::to_string(::getpid()));
+  std::filesystem::remove_all(runs);
+  test::Session run;
+  run.feed(3);
+  run.settings.runs_folder = runs.string();
+  const auto saves = std::make_shared<mslam::RequestedSaves>(
+      run.settings, test::k_source, test::k_recording, test::silentLogger());
+  saves->open();
+  RunningServer rs;
+  rs.server.setRunSaving(saves);
+  EXPECT_TRUE(statusOf(rs).has_save());
+  EXPECT_EQ(statusOf(rs).save().state(), sensors::SAVE_STATE_NONE);
+
+  sensors::SaveRunReply reply;
+  ASSERT_TRUE(saveRun(rs, reply).ok());
+  EXPECT_EQ(statusOf(rs).save().state(), sensors::SAVE_STATE_SAVING);
+  EXPECT_EQ(statusOf(rs).save().folder(), reply.folder());
+
+  sensors::SaveRunReply second;
+  const grpc::Status refused = saveRun(rs, second);
+  EXPECT_EQ(refused.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
+  EXPECT_EQ(refused.error_message(),
+            "another save is under way: " + reply.folder());
+
+  EXPECT_TRUE(saves->saver().poll(run.pipeline));
+  saves->saver().wait();
+  EXPECT_EQ(statusOf(rs).save().state(), sensors::SAVE_STATE_SAVED);
+  EXPECT_EQ(statusOf(rs).save().folder(), reply.folder());
+  EXPECT_EQ(mslam::openRun(runs / reply.folder()).counts.poses, 3U);
+
+  saves->close();
+  const grpc::Status ending = saveRun(rs, second);
+  EXPECT_EQ(ending.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
+  EXPECT_EQ(ending.error_message(), "mslam is starting or ending");
+  EXPECT_EQ(statusOf(rs).save().state(), sensors::SAVE_STATE_SAVED);
+  std::filesystem::remove_all(runs);
 }
 
 TEST(SlamServerStatus, IsServedOverTheWire) {

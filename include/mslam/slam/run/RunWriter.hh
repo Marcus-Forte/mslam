@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -22,8 +23,8 @@ namespace mslam {
 
 class SlamPipeline;
 
-/// What is saved of a finished run. Plain data, no pipeline: save() may run on
-/// any thread.
+/// What is saved of a run. Plain data that owns or shares all of it: save() may
+/// run on any thread, whatever happens to the pipeline meanwhile.
 struct RunData {
   RunInfo info; ///< save() fills the counts
   std::string config_text;
@@ -31,15 +32,17 @@ struct RunData {
   std::vector<StampedPose> trajectory;
   bool has_map = false; ///< a mapping segment has a scan: map.ply is written
   std::vector<std::string> map_comments;
-  std::span<const PointCloud> map; ///< not owned: must outlive save()
+  std::vector<std::shared_ptr<const PointCloud>> map; ///< only with has_map
   RunGraph graph;
 };
 
-/// What to save of @p pipeline's run. Call it from the SLAM thread, after
-/// SlamPipeline::finish(). The caller adds the map's points (RunData::map).
-RunData collectRun(const SlamPipeline &pipeline,
-                   const SlamConfiguration &config, const ConfigSource &source,
-                   RunSource run_source);
+/// What to save of @p pipeline's run as it is (SlamPipeline::snapshot()). Call
+/// it from the SLAM thread, between two scans. nullopt while the back end is
+/// behind; never after SlamPipeline::finish().
+std::optional<RunData> collectRun(const SlamPipeline &pipeline,
+                                  const SlamConfiguration &config,
+                                  const ConfigSource &source,
+                                  RunSource run_source);
 
 /// Checks that a run folder would describe @p config: that the file's text and
 /// the recorded overrides give it again.
@@ -85,8 +88,9 @@ void writeTrajectoryFile(std::ofstream &file, const std::string &path,
 /// Writes @p chunks as a PLY into @p file (opened binary), closes it and checks
 /// it. Returns the number of bytes.
 /// \throws std::runtime_error naming @p path.
-std::uintmax_t writeMapFile(std::ofstream &file, const std::string &path,
-                            std::span<const PointCloud> chunks,
-                            std::span<const std::string> comments);
+std::uintmax_t
+writeMapFile(std::ofstream &file, const std::string &path,
+             std::span<const std::shared_ptr<const PointCloud>> chunks,
+             std::span<const std::string> comments);
 
 } // namespace mslam

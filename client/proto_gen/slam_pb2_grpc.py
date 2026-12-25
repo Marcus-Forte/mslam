@@ -32,7 +32,8 @@ class SlamServiceStub(object):
     sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
     Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
     available". No client of this port changes what the SLAM computes: only
-    Start, Stop, Reset, SetPose and SetMode act on it.
+    Start, Stop, Reset, SetPose and SetMode act on it; SaveRun only reads the
+    run.
     """
 
     def __init__(self, channel):
@@ -86,6 +87,11 @@ class SlamServiceStub(object):
                 request_serializer=slam__pb2.Empty.SerializeToString,
                 response_deserializer=slam__pb2.Empty.FromString,
                 _registered_method=True)
+        self.SaveRun = channel.unary_unary(
+                '/sensors.SlamService/SaveRun',
+                request_serializer=slam__pb2.Empty.SerializeToString,
+                response_deserializer=slam__pb2.SaveRunReply.FromString,
+                _registered_method=True)
         self.SetPose = channel.unary_unary(
                 '/sensors.SlamService/SetPose',
                 request_serializer=slam__pb2.SetPoseRequest.SerializeToString,
@@ -109,7 +115,8 @@ class SlamServiceServicer(object):
     sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
     Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
     available". No client of this port changes what the SLAM computes: only
-    Start, Stop, Reset, SetPose and SetMode act on it.
+    Start, Stop, Reset, SetPose and SetMode act on it; SaveRun only reads the
+    run.
     """
 
     def GetMap(self, request, context):
@@ -170,6 +177,20 @@ class SlamServiceServicer(object):
 
     def Reset(self, request, context):
         """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SaveRun(self, request, context):
+        """Saves the run so far, while it goes on, into a new folder on the server
+        (in its "runs_folder"; a client never sends a path). Returns at once with
+        the folder's name. The SLAM thread copies the run between two scans and
+        another thread writes it, which GetStatus.save follows. It changes nothing
+        in the run. A Reset sent after it waits for the copy.
+
+        FAILED_PRECONDITION, with the reason, when refused: no folder for runs,
+        another save under way, or the folder cannot be created.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -265,6 +286,11 @@ def add_SlamServiceServicer_to_server(servicer, server):
                     request_deserializer=slam__pb2.Empty.FromString,
                     response_serializer=slam__pb2.Empty.SerializeToString,
             ),
+            'SaveRun': grpc.unary_unary_rpc_method_handler(
+                    servicer.SaveRun,
+                    request_deserializer=slam__pb2.Empty.FromString,
+                    response_serializer=slam__pb2.SaveRunReply.SerializeToString,
+            ),
             'SetPose': grpc.unary_unary_rpc_method_handler(
                     servicer.SetPose,
                     request_deserializer=slam__pb2.SetPoseRequest.FromString,
@@ -294,7 +320,8 @@ class SlamService(object):
     sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
     Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
     available". No client of this port changes what the SLAM computes: only
-    Start, Stop, Reset, SetPose and SetMode act on it.
+    Start, Stop, Reset, SetPose and SetMode act on it; SaveRun only reads the
+    run.
     """
 
     @staticmethod
@@ -530,6 +557,33 @@ class SlamService(object):
             '/sensors.SlamService/Reset',
             slam__pb2.Empty.SerializeToString,
             slam__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SaveRun(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/sensors.SlamService/SaveRun',
+            slam__pb2.Empty.SerializeToString,
+            slam__pb2.SaveRunReply.FromString,
             options,
             channel_credentials,
             insecure,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mslam/config/Configuration.hh"
+#include "mslam/slam/RunGraph.hh"
 #include "mslam/slam/ScanTrajectory.hh"
 
 #include <cstddef>
@@ -68,6 +69,12 @@ SlamConfiguration startConfiguration(SlamConfiguration config,
 TumExportInfo describeTumExport(const SlamConfiguration &config,
                                 std::string config_path,
                                 const SlamPipeline &pipeline);
+/// The same, with the counts of @p graph in place of the pipeline's runGraph():
+/// for a header of a run that is still going on.
+TumExportInfo describeTumExport(const SlamConfiguration &config,
+                                std::string config_path,
+                                const SlamPipeline &pipeline,
+                                const RunGraph &graph);
 
 /// The `# ...` lines (without the line break) for @p info, in file order. The
 /// line `# deskew = <mode>: ...` starts with a stable token that tools read:

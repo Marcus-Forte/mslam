@@ -307,6 +307,8 @@ struct SlamConfiguration {
   std::optional<ImuExtrinsic> imu_extrinsic;
   spdlog::level::level_enum log_level = spdlog::level::info;
   std::string remote_scanner = "local";
+  /// Where the runs that clients ask for (SaveRun) are saved; empty: nowhere.
+  std::string runs_folder;
 
   PreprocessorParameters preprocessor;
   SlamParameters parameters;

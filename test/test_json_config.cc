@@ -9,6 +9,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -579,6 +580,50 @@ TEST(ValidateDeskewTranslation, ChecksTheKeysTheFlagNeeds) {
   // Off needs nothing.
   without.preprocessor.deskew_translation = false;
   EXPECT_NO_THROW(mslam::validateDeskewTranslation(without));
+}
+
+// --- runs_folder ---------------------------------------------------------
+
+TEST_F(JsonConfigTest, RunsFolderIsNoneWhenAbsentOrEmpty) {
+  EXPECT_EQ(load("").runs_folder, "");
+  EXPECT_EQ(load("", "", R"(, "runs_folder": "")").runs_folder, "");
+}
+
+TEST_F(JsonConfigTest, RunsFolderIsRelativeToTheConfigFile) {
+  EXPECT_EQ(load("", "", R"(, "runs_folder": "runs")").runs_folder,
+            (dir_ / "runs").string());
+  EXPECT_EQ(load("", "", R"(, "runs_folder": "/data/runs")").runs_folder,
+            "/data/runs");
+
+  // --map on the command line is relative to the working directory; this key
+  // stays relative to the file.
+  const std::vector<mslam::ConfigOverride> overrides = {
+      {"localization.map", "map.ply", "--map"}};
+  const auto config = mslam::parseConfig(
+      configText("", "", R"(, "runs_folder": "runs")"), dir_, overrides);
+  EXPECT_EQ(config.localization.map, "map.ply");
+  EXPECT_EQ(config.runs_folder, (dir_ / "runs").string());
+}
+
+TEST_F(JsonConfigTest, RunsFolderThatIsNotAStringNamesTheKey) {
+  try {
+    load("", "", R"(, "runs_folder": true)");
+    FAIL() << "expected an error";
+  } catch (const std::exception &error) {
+    EXPECT_NE(std::string(error.what()).find("runs_folder"), std::string::npos)
+        << error.what();
+  }
+}
+
+TEST_F(JsonConfigTest, ATildeIsRefusedInBothPaths) {
+  for (const char *extra :
+       {R"(, "runs_folder": "~")", R"(, "runs_folder": "~/runs")",
+        R"(, "localization": { "map": "~/a.ply" })"}) {
+    EXPECT_THROW(load("", "", extra), std::exception) << extra;
+  }
+  // Only as the home directory's name.
+  EXPECT_EQ(load("", "", R"(, "runs_folder": "~runs")").runs_folder,
+            (dir_ / "~runs").string());
 }
 
 // --- slam.mode and the localization block -------------------------------

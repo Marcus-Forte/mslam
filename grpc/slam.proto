@@ -260,6 +260,29 @@ message CameraStatus {
 	uint32 height = 7;
 }
 
+enum SaveState {
+	// No client asked for a save yet.
+	SAVE_STATE_NONE = 0;
+	// Asked for: waiting for the SLAM thread's copy, or being written.
+	SAVE_STATE_SAVING = 1;
+	SAVE_STATE_SAVED = 2;
+	SAVE_STATE_FAILED = 3;
+}
+
+// The last save a client asked for (SaveRun).
+message SaveStatus {
+	SaveState state = 1;
+	// The name of its folder, without the path.
+	string folder = 2;
+	// FAILED: why.
+	string error = 3;
+}
+
+message SaveRunReply {
+	// The name of the new folder, without the path; the status follows it.
+	string folder = 1;
+}
+
 message SlamStatus {
 	SensorLink sensor_link = 1;
 	// Sensor server the SLAM server connects to ("host:port"); empty when none.
@@ -289,6 +312,9 @@ message SlamStatus {
 	// registered scan, after a reset, and in localization unless Tracking. Also
 	// absent from an older server.
 	PoseTrust trust = 14;
+	// Absent when the server cannot save a run for a client ("runs_folder" is
+	// not set), and from an older server.
+	SaveStatus save = 15;
 }
 
 // How far the pose of the latest registered scan can be trusted: how tightly
@@ -342,7 +368,8 @@ message SetModeReply {
 // sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
 // Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
 // available". No client of this port changes what the SLAM computes: only
-// Start, Stop, Reset, SetPose and SetMode act on it.
+// Start, Stop, Reset, SetPose and SetMode act on it; SaveRun only reads the
+// run.
 service SlamService {
 	// Deprecated: use StreamMap. Joins the whole map into one message.
 	rpc GetMap(Empty) returns (PointCloud3);
@@ -361,6 +388,15 @@ service SlamService {
 	rpc Stop(Empty) returns (Empty);
 	rpc Start(Empty) returns (Empty);
 	rpc Reset(Empty) returns (Empty);
+	// Saves the run so far, while it goes on, into a new folder on the server
+	// (in its "runs_folder"; a client never sends a path). Returns at once with
+	// the folder's name. The SLAM thread copies the run between two scans and
+	// another thread writes it, which GetStatus.save follows. It changes nothing
+	// in the run. A Reset sent after it waits for the copy.
+	//
+	// FAILED_PRECONDITION, with the reason, when refused: no folder for runs,
+	// another save under way, or the folder cannot be created.
+	rpc SaveRun(Empty) returns (SaveRunReply);
 	// Localization: starts a new initialization at the given hint, from any
 	// state (the way out of Lost and WaitingForPose). Returns at once with a
 	// request id; the SLAM thread applies it between two scans and does not

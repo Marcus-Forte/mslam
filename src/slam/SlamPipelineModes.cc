@@ -91,9 +91,7 @@ ModeChange SlamPipeline::switchToLocalization() {
     result = graph_->backend().latestResult();
   }
 
-  Clouds clouds = background_;
-  const Clouds &segment = graph_ ? result->map_clouds : segment_.increments;
-  clouds.insert(clouds.end(), segment.begin(), segment.end());
+  const Clouds clouds = mapClouds(result.get());
 
   // The frozen map's build (ModeChange::build_ms): the fine and the coarse map.
   const auto build_start = std::chrono::steady_clock::now();

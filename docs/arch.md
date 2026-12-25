@@ -35,8 +35,9 @@ At a high level:
   layers: `SlamServer` serves it with msensor's `CameraServiceImpl` on the same
   port and reads its `ICameraStatus` for `GetStatus`. It has its own reader
   thread and connection, one subscription whatever the number of viewers. The
-  SLAM thread takes nothing from it, except with `--save-run`: then `SlamRunner`
-  polls a subscription of its own for the images of the keyframes ("Saved runs").
+  SLAM thread takes nothing from it, unless the run can be saved (`--save-run` or
+  `runs_folder`): then `SlamRunner` polls a subscription of its own for the images
+  of the keyframes ("Saved runs").
 - In localization (`slam.mode`, readme "Localization") the pipeline also owns a
   `Localizer`: a state machine with no I/O that holds a `LocalizationMap` (the
   loaded map, frozen) and an `IInitialAligner`, and decides when the estimator may
@@ -45,8 +46,10 @@ At a high level:
 - With the pose-graph strategy the pipeline owns a `PoseGraphPublisher`: the back
   end (`PoseGraphBackend`), the correction it gives to everything published, and
   the record of what the output already has. See "Pose-graph strategy".
-- `RunWriter` (library `slam_run`) saves a run as one folder when it is over, and
-  `RunFolder.hh` reads it back. See "Saved runs".
+- The library `slam_run` saves a run as one folder: `RunWriter` writes the files,
+  `RunSaver` has them written on a thread of its own, also while the run goes on,
+  `RequestedSaves` makes the folders of the saves clients ask for, and
+  `RunFolder.hh` reads them back. See "Saved runs".
 - `VoxelHashMap` is the `IMap` implementation. Its points live in one contiguous
   pool, one fixed-size chunk per voxel, behind a `tsl::robin_map`.
 - Registration: `PointToPlaneRegistration` registers a scan from a first guess;
@@ -119,6 +122,13 @@ class KeyframeImages {
 class RunWriter {
 	a run as one folder
 }
+class RunSaver
+class RequestedSaves {
+	saves clients ask for
+}
+class IRunSaving {
+	<<interface>>
+}
 class Localizer {
 	state machine
 }
@@ -145,6 +155,7 @@ class CameraRelay
 SlamRunner *-- SensorInput
 SlamRunner --> SlamPipeline : feeds
 ISlamControl <|.. SlamRunner
+SlamRunner ..> RunSaver : save point, between two scans
 SlamPipeline *-- ImuScanSynchronizer
 SlamPipeline *-- Preprocessor
 SlamPipeline *-- TrustMonitor
@@ -153,7 +164,10 @@ SlamPipeline --> IMap : inserts scans (mapping only)
 SlamPipeline o-- PoseGraphPublisher : pose_graph only
 SlamPipeline o-- Localizer : localization only
 SlamPipeline *-- KeyframeImages
-RunWriter ..> SlamPipeline : saves it at the end
+RunSaver ..> SlamPipeline : copies the run
+RunSaver --> RunWriter : on its own thread
+IRunSaving <|.. RequestedSaves
+RequestedSaves *-- RunSaver
 SlamPipeline --> ISlamOutput : publishes
 PoseGraphPublisher *-- PoseGraphBackend
 PoseGraphPublisher --> ISlamOutput : keyframes, map re-sends
@@ -169,6 +183,7 @@ IInitialAligner <|.. InitialAligner
 LocalizationMap *-- VoxelHashMap
 ISlamOutput <|.. SlamServer
 SlamServer --> ISlamControl : control RPCs
+SlamServer --> IRunSaving : SaveRun, GetStatus
 SlamServer *-- MapStream
 SlamServer *-- KeyframeStream
 SlamServer --> CameraRelay : serves its frames
@@ -457,12 +472,16 @@ The trust numbers stay the scan's.
   copies chunk pointers under the mutex (a bounded number at a time) and concatenates and
   writes outside it, and `reset()` bumps the epoch in O(1) so open streams
   announce it; see the readme.
-- With `--save-run` and a camera the loop also takes the queued camera frames,
-  each time round (`SlamRunnerOptions::camera`, an msensor `Subscription` that
-  holds 64). It never waits for one, and a slow viewer cannot reach it: every
-  viewer has a subscription of its own. While processing is stopped the frames are
-  dropped, as the scans are. Frames the queue lost are reported when the run is
-  saved.
+- A save of the run takes its copy at the loop's save point
+  (`SlamRunnerOptions::save_point`): between two scans, also while stopped. A Reset
+  asked for after a save waits until the copy is taken; nothing else waits for it
+  ("Saved runs").
+- With a camera and a run that can be saved (`--save-run` or `runs_folder`) the
+  loop also takes the queued camera frames, each time round, before the save point
+  (`SlamRunnerOptions::camera`, an msensor `Subscription` that holds 64). It never
+  waits for one, and a slow viewer cannot reach it: every viewer has a subscription
+  of its own. While processing is stopped the frames are dropped, as the scans are.
+  Frames the queue lost are reported when the run ends.
 
 ## Pose-graph strategy
 
@@ -607,7 +626,7 @@ re-send.
 `.pbscan` synchronously and drives `SlamPipeline` as fast as possible; see the
 readme for how to run it. `--strategy pose_graph` adds the back end's counters
 and the final pose in both frames. Camera frames are skipped, except with
-`--save-run`.
+`--save-run` and `--save-run-at`.
 
 ## Trajectory export
 
@@ -631,15 +650,52 @@ the records, so no pose changes. Readme, "Trajectory export (TUM)".
 run"). The library `slam_run` writes and reads it for `bench_slam`, `mslam` and
 `dense_cloud`; it links `slam` and `slam_io`, and neither knows of it.
 
-**Writing.** `RunWriter` creates the folder before the run starts, so an existing
-one is refused before any work is done. At the end `collectRun()` takes the
-trajectory, the graph and the description of the run from the pipeline, the
-program adds the map that its output kept, and `RunWriter::save()` writes the
-files. `--save-map`, `--tum` and `-t` use the same functions (`writeMapFile()`,
-`writeTrajectoryFile()`), so a loose file equals the folder's. `run.json` comes
-last, once the file system has the others: it is there only if they are. After
-that nothing changes the folder: every program that writes a file asks
-`refuseToOverwriteRunFile()` first.
+**Writing.** `RunWriter` creates the folder. `--save-run` does so before the run
+starts, so an existing one is refused before any work is done. `collectRun()` takes
+what is to be saved from the pipeline, all of one moment: `SlamPipeline::snapshot()`
+makes the trajectory, the graph and the map from one and the same result of the back
+end. What it returns owns or shares all of it, so `RunWriter::save()` can run on any
+thread. `--save-map`, `--tum` and `-t` use the same functions (`writeMapFile()`,
+`writeTrajectoryFile()`). `run.json` comes last, once the file system has the
+others: it is there only if they are. After that nothing changes the folder: every
+program that writes a file asks `refuseToOverwriteRunFile()` first.
+
+**While the run goes on.** `RunSaver` saves a run without ending it, one save at a
+time. `request()`, from any thread, gives it the writer of a new folder. The SLAM
+thread calls `poll()` between two scans, which copies the run (pointers, the scan
+records, the points of the open keyframe); a thread of the saver writes it. The
+live loop calls it through its save point, so `slam` does not know `slam_run`.
+Three rules:
+
+- *A save never changes the run.* The pipeline is only read. The open keyframe is
+  copied, not closed: `PoseGraphBackend::snapshot()` appends it, with its odometry
+  edge, to a copy of the latest result. `finish()` would close it and move every
+  keyframe after it.
+- *The SLAM thread waits for nothing.* If the back end still has closed keyframes
+  to work through, `poll()` returns false and the save is taken at a later scan. So
+  a save has the loops of every closed keyframe, and does not depend on how far
+  the worker happened to be.
+- *A save is the run stopped at that scan*, byte for byte, but for the loops of the
+  open keyframe: they are looked for when it closes.
+
+Only a Reset drops data, so only a Reset waits: the loop reads the reset flag,
+then passes the save point, then resets. A save asked for before the Reset is seen
+in that order whatever the timing between the threads.
+
+**Who asks.** `mslam --save-run` saves at the end, after `finish()`, and
+`bench_slam --save-run-at` at given scans of a replay. With `runs_folder` clients ask
+a live `mslam`: `SaveRun` reaches `RequestedSaves` through the interface
+`IRunSaving`, so the server does not know `slam_run`.
+`RequestedSaves` makes the folder, named after the time, and gives its writer to a
+`RunSaver` of its own, whose `poll()` is the loop's save point. The handler returns the
+name without waiting for the copy, and `GetStatus` reads `RunSaver::status()`, which
+never waits either.
+
+Requests are taken only while the loop runs, from `open()` to `close()`: before it no
+scan has a pose, and after it nobody would take the copy. A save still under way at the
+end is completed before the program exits, and one that was not copied yet has the
+finished run. What the command line asked for is written first, and `--save-run` uses a
+`RunSaver` of its own: no client can be in its way.
 
 **Reading.** `openRun()` is the only way in, and refuses a folder without
 `run.json`, another `format_version` or a missing field. `resolveMapFile()` gives

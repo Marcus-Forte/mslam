@@ -31,6 +31,8 @@ ctest --preset gcc-integration                           # replays of the record
   remote sensor server to viewers. The estimator does not use them; a saved run
   keeps one per keyframe, see "Saving a run". With `"remote_scanner": "local"` it
   logs a warning and runs without)
+- `runs_folder` (optional): a client may save the run of a live `mslam` into
+  this folder, see "Saving a run". Without it no client can
 - sensor source (local or remote)
 - logging level
 - remote scanner address for live SLAM
@@ -251,7 +253,7 @@ the mapped area (docs/localization_history.md, Step 4e).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `map` | none | PLY of the map, in the frame of the session that made it; a relative path is relative to the config file's directory |
+| `map` | none | PLY of the map, in the frame of the session that made it; a relative path is relative to the config file's directory, and one that begins with `~` is refused |
 | `initial_pose` | `[0, 0, 0, 0]` | where the sensor starts in the map frame: `[x, y, z, heading]` (m, rad; exactly 4 numbers) |
 | `initial_position_sigma` / `initial_heading_sigma` | 0.5 m / 0.26 rad | the hint's search window |
 | `init_scans` / `init_attempts` | 10 / 3 | scans in the still window; windows tried before waiting for a pose |
@@ -300,6 +302,10 @@ program after 10 s, and a run is written when it stops, so give it longer:
 docker run -it --rm --stop-timeout 60 -v ./config/:/config/ -v ./runs/:/runs/ \
     mslam mslam -c /config/mslam.jsonc --save-run /runs/2026-12-25-house
 ```
+
+With the same mount, `"runs_folder": "/runs"` in the configuration lets clients
+save while it runs. Those folders are named after the time, which is UTC in the
+container unless you pass a zone (`-e TZ=America/Fortaleza`).
 
 The image is built with the `pi5` preset: GCC for the Cortex-A76, with oneTBB
 (`libtbb12` in the runtime stage), so `slam.num_threads` can use several
@@ -819,7 +825,7 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
 | `run.json` | How the run was made, see below. Written last. |
 | `config.jsonc` | The configuration file, byte for byte. |
 | `trajectory.tum` | One pose per scan: the file `--tum` and `-t` write ("Trajectory export (TUM)"). |
-| `map.ply` | The merged cloud: the file `--save-map` writes. |
+| `map.ply` | The merged cloud: what `--save-map` writes (to within 1 µm if a pose-graph run ends in localization). |
 | `keyframes.csv` | One row per keyframe: `id`, `timestamp_ns` (the scan that opened it), its pose `x,y,z,qx,qy,qz,qw`, and the name and stamp of its image. |
 | `edges.csv` | One row per link between two keyframes: `from`, `to`, `kind` (`odometry` or `loop`), the measured pose of `to` in the frame of `from`, and for a loop the fit that confirmed it (`rms` in m, `matched_fraction`). |
 | `keyframes/0012.ply` | What keyframe 12 saw, thinned, in its own frame. |
@@ -828,8 +834,8 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
 - **What a run is.** It goes from the start, or the last Reset, to the end. A
   Reset drops everything before it, and what comes in while processing is stopped
   is not in it.
-- **Always a new folder.** It is created before the run starts, with its
-  parents, and an existing one is refused, even an empty one. A run without a
+- **Always a new folder.** `--save-run` creates it before the run starts, with its
+  parents, and refuses an existing one, even an empty one. A run without a
   single pose is not saved: the folder is removed again and the program exits
   with 1. Only Ctrl-C while `mslam` is still starting can leave an empty folder:
   delete it. Afterwards no program overwrites a file of a saved run: `-o`, `-t`,
@@ -852,8 +858,7 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
   because it was busy.
 - **The recording stays outside.** `run.json` has its path, as typed, and its
   hash. Keep it: a replay with the same configuration and build gives the same
-  folder, byte for byte. One exception: with `pose_graph.synchronous` off and a
-  switch to localization, some points of `map.ply` can differ.
+  folder, byte for byte.
 
 `run.json` holds:
 
@@ -876,6 +881,46 @@ Reading a run back:
   trajectory").
 
 `runs/` is in `.gitignore`: runs show rooms, and people if they have images.
+
+### While `mslam` runs
+
+With `runs_folder` in its configuration a live `mslam` saves the run whenever a
+client asks, and goes on mapping:
+
+```jsonc
+"runs_folder": "../runs",   // relative to this file; made if it does not exist
+```
+
+The viewer has no button for it yet. From `client/`:
+
+```bash
+uv run python -c '
+import grpc
+from proto_gen import slam_pb2, slam_pb2_grpc
+slam = slam_pb2_grpc.SlamServiceStub(grpc.insecure_channel("127.0.0.1:50052"))
+print(slam.SaveRun(slam_pb2.Empty()).folder)'
+```
+
+- **Name and result.** Each save is a new folder in `runs_folder`, named after the
+  local time: `2026-12-25_16-43-55`. `SaveRun` returns the name at once, and `save`
+  in `GetStatus` tells how it goes: `SAVE_STATE_SAVING`, then `SAVE_STATE_SAVED`, or
+  `SAVE_STATE_FAILED` with the reason, for example that no scan has a pose yet.
+- **What is in it.** The run as if it had been stopped at that moment, but for the
+  loop closures of the newest keyframe: they are looked for when it is complete. The
+  viewer does not show them at that moment either.
+- **The run goes on** as if nobody had saved. A Reset sent after a save waits until
+  the run is copied, so "save, then reset" loses nothing.
+- **One at a time,** whoever asks: the next one is refused until the folder is
+  written.
+- **Ctrl-C during a save:** `mslam` completes it before it ends, and exits with 1 if
+  it fails. A second Ctrl-C does not wait.
+- **At the start** `mslam` refuses a folder it cannot make, a path that begins with
+  `~` (nothing expands it), and a configuration that cannot be saved
+  (`points_per_second` 0 or the LiDAR off).
+- **Memory:** with `"camera": true` it then keeps one image per keyframe from the
+  start, whether anybody saves or not.
+- **Disk:** the port has no authentication, so whoever can reset the run can also
+  save it, as often as they like.
 
 ## Browser viewer
 
@@ -1394,6 +1439,20 @@ with the images of the recording if it has any, and prints a line `run: <folder>
 poses=... map_points=... keyframes=... loop_closures=... images=...`. The other
 options stay as they are and can be given with it.
 
+`--save-run-at <scan>=<folder>[,<scan>=<folder>...]` saves the run as it is before
+the given processed scans (1-based, increasing), while the replay goes on (last run
+only). It changes nothing in the run. Each save prints a line `run at <scan>:
+<folder> ...` with the same counts and `copy_ms`, the time the SLAM thread needed
+for it: a thread of its own writes the files. Such a folder is a run like any
+other. It is what the run would have left if it had stopped there, but for the loop
+closures of the newest keyframe, which are looked for only when that one is
+complete.
+
+```bash
+build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc \
+    test/data/living_room_garden.pbscan 1 --save-run-at 400=runs/half,1000=runs/most
+```
+
 `--deskew-translation <on|off>` overrides `preprocessor.deskew_translation`
 (see "Deskew"; the config's own value is on unless the key says `false`,
 whenever `deskew`, `imu` and `points_per_second` allow it, so `off` is what
@@ -1651,12 +1710,16 @@ received and lost (sequence number gaps), the rate over about 3 s and the image
 size. The relay has its own thread and connection and takes no lock of the SLAM
 thread. Stopping the server cancels camera streams still open after 1 s.
 
+`save` is the last save of the run a client asked for (`SaveRun`, see "Saving a
+run"): its state, the folder's name and, if it failed, why. It is absent when the
+server has no `runs_folder`.
+
 ## Control requests (`SetPose`, `SetMode`) and the localization status
 
 `SlamService` (`grpc/slam.proto`) has these RPCs: `GetMap` and `GetMapIncrements`
 (deprecated), `StreamMap`, `StreamKeyframes`, `GetTransformedScan`,
-`GetPose` (a stream), `Start`, `Stop`, `Reset`, `GetStatus`, and the two
-below.
+`GetPose` (a stream), `Start`, `Stop`, `Reset`, `GetStatus`, `SaveRun` ("Saving a
+run"), and the two below.
 
 - **`SetPose(x, y, [z], heading, position_sigma_m, heading_sigma_rad)`**
   (localization): a new initialization at that hint, from any state; the way out

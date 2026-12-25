@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -243,6 +244,16 @@ void SlamServer::setSensorStatus(std::shared_ptr<const ISensorStatus> source) {
   sensor_status_ = std::move(source);
 }
 
+void SlamServer::setRunSaving(std::shared_ptr<IRunSaving> saving) {
+  const std::lock_guard lock(run_saving_mutex_);
+  run_saving_ = std::move(saving);
+}
+
+std::shared_ptr<IRunSaving> SlamServer::runSaving() const {
+  const std::lock_guard lock(run_saving_mutex_);
+  return run_saving_;
+}
+
 grpc::Status SlamServer::Stop(grpc::ServerContext *, const sensors::Empty *,
                               sensors::Empty *) {
   if (auto *control = control_.load()) {
@@ -266,6 +277,21 @@ grpc::Status SlamServer::Reset(grpc::ServerContext *, const sensors::Empty *,
                                sensors::Empty *) {
   if (auto *control = control_.load()) {
     control->requestReset();
+  }
+  return grpc::Status::OK;
+}
+
+grpc::Status SlamServer::SaveRun(grpc::ServerContext *, const sensors::Empty *,
+                                 sensors::SaveRunReply *response) {
+  const auto saving = runSaving();
+  if (!saving) {
+    return {grpc::StatusCode::FAILED_PRECONDITION,
+            "this server saves no runs: \"runs_folder\" is not set"};
+  }
+  try {
+    response->set_folder(saving->requestSave());
+  } catch (const std::exception &error) {
+    return {grpc::StatusCode::FAILED_PRECONDITION, error.what()};
   }
   return grpc::Status::OK;
 }
@@ -310,6 +336,9 @@ grpc::Status SlamServer::GetStatus(grpc::ServerContext *,
   fillSensorAndCamera(*response);
   fillGraphAndTrust(*response);
   fillLocalization(*response);
+  if (const auto saving = runSaving()) {
+    fill(response->mutable_save(), saving->saveStatus());
+  }
   return grpc::Status::OK;
 }
 

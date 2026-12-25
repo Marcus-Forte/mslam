@@ -274,6 +274,14 @@ SlamConfiguration startConfiguration(SlamConfiguration config,
 TumExportInfo describeTumExport(const SlamConfiguration &as_configured,
                                 std::string config_path,
                                 const SlamPipeline &pipeline) {
+  return describeTumExport(as_configured, std::move(config_path), pipeline,
+                           pipeline.runGraph());
+}
+
+TumExportInfo describeTumExport(const SlamConfiguration &as_configured,
+                                std::string config_path,
+                                const SlamPipeline &pipeline,
+                                const RunGraph &graph) {
   const SlamConfiguration config = startConfiguration(as_configured, pipeline);
   TumExportInfo info;
   info.strategy = config.strategy;
@@ -291,7 +299,6 @@ TumExportInfo describeTumExport(const SlamConfiguration &as_configured,
     info.seed_rows += record.seed ? 1 : 0;
   }
   // Of the whole run: a switch to localization ends the back end.
-  const RunGraph graph = pipeline.runGraph();
   info.keyframes = graph.keyframes.size();
   info.loop_edges = static_cast<std::size_t>(
       std::ranges::count(graph.edges, EdgeKind::Loop, &PoseEdge::kind));

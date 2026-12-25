@@ -2,6 +2,7 @@
 
 #include "mslam/common/Points.hh"
 #include "mslam/common/State.hh"
+#include "mslam/slam/RunSaving.hh"
 #include "mslam/slam/SensorStatus.hh"
 #include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/server/KeyframeStream.hh"
@@ -58,6 +59,10 @@ public:
   /// in flight never outlives it; nullptr detaches (GetStatus then reports
   /// SENSOR_LINK_UNKNOWN).
   void setSensorStatus(std::shared_ptr<const ISensorStatus> source);
+
+  /// What the SaveRun RPC asks and GetStatus.save reads. Shared, as above;
+  /// without it SaveRun is refused and the status has no `save`.
+  void setRunSaving(std::shared_ptr<IRunSaving> saving);
 
   /// A subscription of its own to the camera's frames, holding the newest
   /// @p capacity; null without a camera. Its owner polls it: a mutex held for
@@ -137,6 +142,9 @@ private:
 
   grpc::Status Reset(grpc::ServerContext *, const sensors::Empty *,
                      sensors::Empty *response) override;
+  grpc::Status SaveRun(grpc::ServerContext *context,
+                       const sensors::Empty *request,
+                       sensors::SaveRunReply *response) override;
 
   grpc::Status GetStatus(grpc::ServerContext *, const sensors::Empty *,
                          sensors::SlamStatus *response) override;
@@ -149,6 +157,9 @@ private:
 
   grpc::Status SetMode(grpc::ServerContext *, const sensors::SetModeRequest *,
                        sensors::SetModeReply *response) override;
+
+  /// What setRunSaving() set; the RPCs call it outside the lock.
+  std::shared_ptr<IRunSaving> runSaving() const;
 
   // The parts of GetStatus, one lock at a time.
   void fillSensorAndCamera(sensors::SlamStatus &response) const;
@@ -170,6 +181,8 @@ private:
   std::atomic<ISlamControl *> control_{nullptr};
   mutable std::mutex sensor_status_mutex_;
   std::shared_ptr<const ISensorStatus> sensor_status_;
+  mutable std::mutex run_saving_mutex_;
+  std::shared_ptr<IRunSaving> run_saving_;
 
   // What the streams serve. Each owns its lock.
   MapStream map_;            // StreamMap and GetMap

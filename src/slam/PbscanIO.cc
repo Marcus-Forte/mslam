@@ -2,6 +2,7 @@
 
 #include "msensor/conversions/lidar_imu_conversions.hh"
 #include "msensor/recorder/scan_player.hh"
+#include "mslam/slam/CameraFrames.hh"
 
 namespace mslam {
 
@@ -52,7 +53,8 @@ PointCloud readPbscanFirstScans(const std::filesystem::path &path,
 void replayRecording(
     const std::filesystem::path &path,
     const std::function<void(const msensor::IMUData &)> &on_imu,
-    const std::function<void(Scan &&)> &on_scan) {
+    const std::function<void(Scan &&)> &on_scan,
+    const std::function<void(msensor::CameraFrame &&)> &on_frame) {
   msensor::ScanPlayer player{path};
   while (player.next()) {
     const auto &entry = player.getLastEntry();
@@ -60,6 +62,10 @@ void replayRecording(
       on_imu(msensor::fromProtobuf(entry.imu()));
     } else if (entry.entry_case() == sensors::RecordingEntry::kScan) {
       on_scan(msensor::fromProtobuf(entry.scan()));
+    } else if (on_frame &&
+               entry.entry_case() == sensors::RecordingEntry::kCamera &&
+               isUsableFrame(entry.camera())) {
+      on_frame(toCameraFrame(entry.camera()));
     }
   }
 }

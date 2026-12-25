@@ -1,9 +1,11 @@
 #pragma once
 
-// `.pbscan` recordings (library slam_io): msensor's scans and IMU samples.
+// `.pbscan` recordings (library slam_io): msensor's scans, IMU samples and
+// camera frames.
 
 #include "mslam/common/Points.hh"
 
+#include "msensor/interface/ICamera.hh"
 #include "msensor/interface/IImu.hh"
 
 #include <cstddef>
@@ -33,10 +35,13 @@ PointCloud readPbscanFirstScans(const std::filesystem::path &path,
 
 /// Replays a `.pbscan` recording in file order: every IMU entry goes to
 /// @p on_imu and every LiDAR scan entry to @p on_scan (moved; the callback may
-/// keep it). Throws std::runtime_error if the file cannot be read.
+/// keep it). With @p on_frame every camera entry that is MJPEG with bytes goes
+/// to it (the frames CameraRelay takes); without it they are passed over.
+/// Throws std::runtime_error if the file cannot be read.
 void replayRecording(
     const std::filesystem::path &path,
     const std::function<void(const msensor::IMUData &)> &on_imu,
-    const std::function<void(Scan &&)> &on_scan);
+    const std::function<void(Scan &&)> &on_scan,
+    const std::function<void(msensor::CameraFrame &&)> &on_frame = {});
 
 } // namespace mslam

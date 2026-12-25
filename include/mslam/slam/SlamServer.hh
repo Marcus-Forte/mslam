@@ -19,7 +19,10 @@
 
 namespace msensor {
 class CameraServiceImpl;
-}
+struct CameraFrame;
+class SensorBus;
+template <class T> class Subscription;
+} // namespace msensor
 
 namespace mslam {
 
@@ -28,7 +31,9 @@ class CameraRelay;
 /// gRPC front end: streams the SLAM output (as the pipeline's ISlamOutput) to
 /// clients and forwards their start / stop / reset requests to an
 /// ISlamControl. The same port serves sensors.CameraService with the frames of
-/// the camera relay, on a path that shares nothing with the SLAM thread.
+/// the camera relay. Its streams share nothing with the SLAM thread; the one
+/// thing shared is the subscription of subscribeCamera(), if the owner takes
+/// one.
 class SlamServer : public sensors::SlamService::Service, public ISlamOutput {
 public:
   /// `camera` is the source of the camera stream and of GetStatus.camera;
@@ -53,6 +58,12 @@ public:
   /// in flight never outlives it; nullptr detaches (GetStatus then reports
   /// SENSOR_LINK_UNKNOWN).
   void setSensorStatus(std::shared_ptr<const ISensorStatus> source);
+
+  /// A subscription of its own to the camera's frames, holding the newest
+  /// @p capacity; null without a camera. Its owner polls it: a mutex held for
+  /// O(1), which no viewer's subscription shares.
+  std::unique_ptr<msensor::Subscription<msensor::CameraFrame>>
+  subscribeCamera(std::size_t capacity);
 
   // ISlamOutput. Called from the SLAM thread.
   void updatePose(const Pose3D &pose) override;
@@ -150,8 +161,9 @@ private:
 
   std::shared_ptr<spdlog::logger> logger_;
   std::string address_;
-  // Both outlive server_, whose camera streams refer to them.
+  // All outlive server_, whose camera streams refer to them.
   const std::shared_ptr<CameraRelay> camera_;
+  const std::shared_ptr<msensor::SensorBus> camera_bus_; // null: no camera
   const std::unique_ptr<msensor::CameraServiceImpl> camera_service_;
   std::unique_ptr<grpc::Server> server_;
   std::atomic<bool> stopping_{false};

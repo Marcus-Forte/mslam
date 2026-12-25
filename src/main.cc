@@ -14,9 +14,11 @@
 #include "mslam/slam/SlamRunner.hh"
 #include "mslam/slam/SlamServer.hh"
 #include "mslam/slam/TumTrajectory.hh"
+#include "mslam/slam/run/RunFolder.hh"
 #include "mslam/slam/run/RunWriter.hh"
 #include "sensors_remote_client.hh"
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <exception>
@@ -40,6 +42,10 @@ namespace {
 // newest scan, so a deeper scan queue would be discarded on arrival.
 constexpr uint32_t k_remote_imu_queue = 1000;
 constexpr uint32_t k_remote_scan_queue = 5;
+
+// Camera frames held for the loop with --save-run: seconds of a 10 Hz camera,
+// far more than a scan takes.
+constexpr std::size_t k_run_camera_queue = 64;
 
 // Sensor link reported by the GetStatus RPC for a remote sensor server.
 class RemoteSensorStatus final : public mslam::ISensorStatus {
@@ -88,7 +94,7 @@ void printUsage(const char *program_name) {
       << "Usage: " << program_name
       << " [-c config.json] [-t trajectory.tum] [--mode mapping|localization]"
          " [--map map.ply] [--initial-pose x,y,z,heading]"
-         " [--save-map map.ply] [-h]\n"
+         " [--save-map map.ply] [--save-run folder] [-h]\n"
       << "  -c, --config <file>      Load SLAM configuration from JSON\n"
       << "  -t, --trajectory <file>  On exit (SIGINT/SIGTERM), write the "
          "loop-corrected trajectory in the TUM format\n"
@@ -106,6 +112,9 @@ void printUsage(const char *program_name) {
          "                           On exit (SIGINT/SIGTERM), write the "
          "accumulated map, as GetMap serves it, as a binary PLY. Allowed in "
          "every mode; not the file --map reads\n"
+      << "      --save-run <folder>  On exit (SIGINT/SIGTERM), save the run as "
+         "one new folder: configuration, trajectory, map, keyframes and, with "
+         "the camera on, their images. Needs -c\n"
       << "  -h, --help               Show this help message\n";
 }
 
@@ -127,10 +136,11 @@ struct Options {
   std::filesystem::path config_path;
   std::filesystem::path tum_path;
   std::filesystem::path save_map_path;
+  std::filesystem::path save_run_path;
   mslam::LocalizationOverrides localization;
 };
 
-enum LongOnly { kMode = 256, kMap, kInitialPose, kSaveMap };
+enum LongOnly { kMode = 256, kMap, kInitialPose, kSaveMap, kSaveRun };
 
 // Fills `options`; a value returned is the exit code with which the program
 // ends here (--help, or an error already reported).
@@ -142,6 +152,7 @@ std::optional<int> parseCommandLine(int argc, char **argv, Options &options) {
       {"map", required_argument, nullptr, kMap},
       {"initial-pose", required_argument, nullptr, kInitialPose},
       {"save-map", required_argument, nullptr, kSaveMap},
+      {"save-run", required_argument, nullptr, kSaveRun},
       {"help", no_argument, nullptr, 'h'},
       {nullptr, 0, nullptr, 0}};
 
@@ -177,6 +188,13 @@ std::optional<int> parseCommandLine(int argc, char **argv, Options &options) {
     case kSaveMap:
       options.save_map_path = optarg;
       break;
+    case kSaveRun:
+      if (*optarg == '\0') {
+        std::cerr << "error: --save-run needs the name of a folder\n";
+        return 1;
+      }
+      options.save_run_path = optarg;
+      break;
 
     case 'h':
       printUsage(argv[0]);
@@ -190,17 +208,45 @@ std::optional<int> parseCommandLine(int argc, char **argv, Options &options) {
   return std::nullopt;
 }
 
-// The config file (the defaults without -c) with the command line's
-// localization options on top. Errors are thrown, as in the steps below:
-// main() reports them.
-mslam::SlamConfiguration loadConfiguration(const Options &options) {
+struct LoadedConfiguration {
   mslam::SlamConfiguration config;
+  /// Empty path and text without -c.
+  mslam::ConfigSource source;
+};
+
+// The config file (the defaults without -c) with the command line's
+// localization options on top, and where it came from, from one read of the
+// file. Errors are thrown, as in the steps below: main() reports them.
+LoadedConfiguration loadConfiguration(const Options &options) {
+  LoadedConfiguration loaded;
   if (!options.config_path.empty()) {
     std::cout << "Using config: " << options.config_path.string() << std::endl;
-    config = mslam::loadConfig(options.config_path);
+    loaded.source.path = options.config_path.string();
+    loaded.source.text = mslam::readConfigText(options.config_path);
+    loaded.config = mslam::parseConfig(loaded.source.text,
+                                       options.config_path.parent_path());
   }
-  mslam::applyLocalizationOverrides(config, options.localization);
-  return config;
+  loaded.source.overrides =
+      mslam::applyLocalizationOverrides(loaded.config, options.localization);
+  return loaded;
+}
+
+// --save-run: refuses what a run folder cannot hold before any output file is
+// opened, then creates the folder (removed again if nothing is saved into it).
+void openRunFolder(std::optional<mslam::RunWriter> &writer,
+                   const Options &options, const LoadedConfiguration &loaded) {
+  if (options.save_run_path.empty()) {
+    return;
+  }
+  if (options.config_path.empty()) {
+    throw std::runtime_error("--save-run needs -c <config>: the run folder "
+                             "keeps a copy of the file");
+  }
+  if (const auto refusal = mslam::tumExportRefusal(loaded.config)) {
+    throw std::runtime_error("--save-run: " + *refusal);
+  }
+  mslam::checkConfigSource(loaded.config, loaded.source);
+  writer.emplace(options.save_run_path);
 }
 
 // --save-map: never over the map being localized in, and writable now rather
@@ -284,8 +330,9 @@ StartMap makeStartMap(const mslam::SlamConfiguration &config,
   return start;
 }
 
-// The camera relay has its own connection and thread and nothing to do with
-// the SLAM: the server forwards its frames to whoever watches. Null when off.
+// The camera relay has its own connection and thread: the server forwards its
+// frames to whoever watches, and with --save-run the loop polls a subscription
+// of its own for the keyframes' images. No frame touches a pose. Null when off.
 std::shared_ptr<mslam::CameraRelay>
 startCameraRelay(const mslam::SlamConfiguration &config,
                  const std::shared_ptr<spdlog::logger> &logger) {
@@ -383,8 +430,7 @@ void writeTrajectory(std::ofstream &file, const Options &options,
       mslam::resolveTrajectory(pipeline.scanRecords(), result.get());
   mslam::writeTrajectoryFile(
       file, options.tum_path.string(),
-      mslam::describeTumExport(mslam::startConfiguration(config, pipeline),
-                               options.config_path.string(), pipeline),
+      mslam::describeTumExport(config, options.config_path.string(), pipeline),
       rows);
   logger.info("Wrote the trajectory to {}: {} rows", options.tum_path.string(),
               rows.size());
@@ -393,8 +439,7 @@ void writeTrajectory(std::ofstream &file, const Options &options,
 // --save-map: the accumulated map, as GetMap serves it.
 void writeMap(const Options &options, const mslam::SlamConfiguration &config,
               const mslam::SlamPipeline &pipeline,
-              const mslam::SlamServer &server, spdlog::logger &logger) {
-  const mslam::PointCloud map_cloud = server.accumulatedMap();
+              const mslam::PointCloud &map_cloud, spdlog::logger &logger) {
   const std::string path = options.save_map_path.string();
   std::ofstream file(path, std::ios::binary | std::ios::trunc);
   if (!file) {
@@ -410,13 +455,43 @@ void writeMap(const Options &options, const mslam::SlamConfiguration &config,
               map_cloud.size(), bytes);
 }
 
-// What -t and --save-map ask for, once the run is over and this thread is the
-// SLAM thread. Returns the exit code; a failed file does not stop the other.
-int writeRunOutputs(std::ofstream &tum_file, const Options &options,
-                    const mslam::SlamConfiguration &config,
+// --save-run: the whole run as one folder. @p map gives the accumulated map,
+// and is only asked for if the run has one.
+template <typename AccumulatedMap>
+void saveRun(mslam::RunWriter &writer, const LoadedConfiguration &loaded,
+             const mslam::SlamPipeline &pipeline, AccumulatedMap &&map,
+             spdlog::logger &logger) {
+  const std::string folder = writer.folder().string();
+  logger.info("Saving the run to {}", folder);
+  const auto start = std::chrono::steady_clock::now();
+  mslam::RunData run = mslam::collectRun(
+      pipeline, loaded.config, loaded.source,
+      {.live = true, .name = loaded.config.remote_scanner, .hash = {}});
+  if (run.has_map) {
+    run.map = {&map(), 1};
+  }
+  if (const auto warning =
+          mslam::cameraClockWarning(pipeline.keyframeImages().counts())) {
+    logger.warn("{}", *warning);
+  }
+  const mslam::RunCounts counts = writer.save(run);
+  const std::chrono::duration<double> seconds =
+      std::chrono::steady_clock::now() - start;
+  logger.info("Saved the run to {}: {} poses, {} map points, {} keyframes, {} "
+              "loop closures, {} images, in {:.2f} s",
+              folder, counts.poses, counts.map_points, counts.keyframes,
+              counts.loop_closures, counts.images, seconds.count());
+}
+
+// What -t, --save-map and --save-run ask for, once the run is over and this
+// thread is the SLAM thread. Returns the exit code; a failed output does not
+// stop the others.
+int writeRunOutputs(std::ofstream &tum_file,
+                    std::optional<mslam::RunWriter> &run_writer,
+                    const Options &options, const LoadedConfiguration &loaded,
                     mslam::SlamPipeline &pipeline,
                     const mslam::SlamServer &server, spdlog::logger &logger) {
-  if (!tum_file.is_open() && options.save_map_path.empty()) {
+  if (!tum_file.is_open() && options.save_map_path.empty() && !run_writer) {
     return 0;
   }
   // A second Ctrl-C must kill the process if the final optimization takes long.
@@ -429,10 +504,19 @@ int writeRunOutputs(std::ofstream &tum_file, const Options &options,
     return 1;
   }
 
+  // Copied once, for whichever asks first.
+  std::optional<mslam::PointCloud> map_cloud;
+  const auto map = [&]() -> const mslam::PointCloud & {
+    if (!map_cloud) {
+      map_cloud = server.accumulatedMap();
+    }
+    return *map_cloud;
+  };
+
   int exit_code = 0;
   if (tum_file.is_open()) {
     try {
-      writeTrajectory(tum_file, options, config, pipeline, logger);
+      writeTrajectory(tum_file, options, loaded.config, pipeline, logger);
     } catch (const std::exception &error) {
       logger.error("Cannot write the trajectory to {}: {}",
                    options.tum_path.string(), error.what());
@@ -441,10 +525,19 @@ int writeRunOutputs(std::ofstream &tum_file, const Options &options,
   }
   if (!options.save_map_path.empty()) {
     try {
-      writeMap(options, config, pipeline, server, logger);
+      writeMap(options, loaded.config, pipeline, map(), logger);
     } catch (const std::exception &error) {
       logger.error("Cannot write the map to {}: {}",
                    options.save_map_path.string(), error.what());
+      exit_code = 1;
+    }
+  }
+  if (run_writer) {
+    try {
+      saveRun(*run_writer, loaded, pipeline, map, logger);
+    } catch (const std::exception &error) {
+      logger.error("Cannot save the run to {}: {}",
+                   options.save_run_path.string(), error.what());
       exit_code = 1;
     }
   }
@@ -461,7 +554,15 @@ static int runMslam(int argc, char **argv) {
   if (const auto exit_code = parseCommandLine(argc, argv, options)) {
     return *exit_code;
   }
-  const mslam::SlamConfiguration config = loadConfiguration(options);
+  const LoadedConfiguration loaded = loadConfiguration(options);
+  const mslam::SlamConfiguration &config = loaded.config;
+  for (const auto &file : {options.tum_path, options.save_map_path}) {
+    if (!file.empty()) {
+      mslam::refuseToOverwriteRunFile(file);
+    }
+  }
+  std::optional<mslam::RunWriter> run_writer;
+  openRunFolder(run_writer, options, loaded);
   if (!options.save_map_path.empty()) {
     checkSaveMapPath(options.save_map_path, config);
   }
@@ -480,8 +581,13 @@ static int runMslam(int argc, char **argv) {
   mslam::Slam slam(logger, config, start.map);
   mslam::SlamPipeline pipeline(slam, config, logger, slam_server,
                                std::move(start.localization));
-  mslam::SlamRunner runner(pipeline, sensors.lidar, sensors.imu, config,
-                           logger);
+  mslam::SlamRunnerOptions runner_options;
+  if (run_writer) {
+    // Only a saved run has a use for the frames.
+    runner_options.camera = slam_server.subscribeCamera(k_run_camera_queue);
+  }
+  mslam::SlamRunner runner(pipeline, sensors.lidar, sensors.imu, config, logger,
+                           std::move(runner_options));
   slam_server.setControl(&runner);
 
   std::signal(SIGINT, onTerminationSignal);
@@ -490,8 +596,8 @@ static int runMslam(int argc, char **argv) {
   runner.run(g_stop_requested);
   logger->info("Trust, whole run: {}", pipeline.trustMonitor().summary());
 
-  const int exit_code = writeRunOutputs(tum_file, options, config, pipeline,
-                                        slam_server, *logger);
+  const int exit_code = writeRunOutputs(tum_file, run_writer, options, loaded,
+                                        pipeline, slam_server, *logger);
 
   // The runner is about to be destroyed: detach it from the server.
   slam_server.setControl(nullptr);

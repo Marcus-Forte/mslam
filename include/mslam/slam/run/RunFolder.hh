@@ -65,6 +65,14 @@ RunInfo openRun(const std::filesystem::path &folder);
 /// \throws std::runtime_error as openRun(), and for a run without a map.
 std::filesystem::path resolveMapFile(const std::filesystem::path &path);
 
+/// For a program about to write @p file: a file that exists and belongs to a
+/// saved run is not overwritten. It belongs to one if its folder, or the one
+/// above its `keyframes/` or `images/`, has a run.json; symbolic links are
+/// followed. A new file in a run folder is allowed. Call it before anything is
+/// opened.
+/// \throws std::runtime_error naming the file and the run.
+void refuseToOverwriteRunFile(const std::filesystem::path &file);
+
 /// The configuration of the run: config.jsonc with the overrides of @p info, a
 /// relative path of the file resolved as for the original one.
 /// \throws std::runtime_error naming the file.

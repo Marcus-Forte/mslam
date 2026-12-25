@@ -97,8 +97,11 @@ void writeKeyframes(const std::filesystem::path &folder,
         provenanceLine("format_version", std::to_string(kRunFormatVersion)),
         provenanceLine("frame", "keyframe"),
         provenanceLine("keyframe", std::to_string(id))};
-    writePlyPointCloud(folder / "keyframes" / (keyframeNumber(id) + ".ply"),
-                       keyframe.view ? *keyframe.view : empty, comments);
+    const std::filesystem::path path =
+        folder / "keyframes" / (keyframeNumber(id) + ".ply");
+    std::ofstream file = openNewFile(path);
+    writeMapFile(file, path.string(),
+                 {keyframe.view ? keyframe.view.get() : &empty, 1}, comments);
   }
   writeBytes(folder / "keyframes.csv", csv);
 }
@@ -196,21 +199,6 @@ std::string runJson(const RunInfo &info, const RunCounts &counts) {
 
 } // namespace
 
-SlamConfiguration startConfiguration(SlamConfiguration config,
-                                     const SlamPipeline &pipeline) {
-  if (config.mode != SlamMode::Localization) {
-    return config;
-  }
-  if (pipeline.modeSegments().front().mode == SlamMode::Mapping) {
-    config.mode = SlamMode::Mapping; // Reset: the map is gone
-    config.localization.map.clear();
-  } else if (!pipeline.localizationMapPath().empty()) {
-    // The file that was read, where the setting names a run folder.
-    config.localization.map = pipeline.localizationMapPath();
-  }
-  return config;
-}
-
 RunData collectRun(const SlamPipeline &pipeline,
                    const SlamConfiguration &config, const ConfigSource &source,
                    RunSource run_source) {
@@ -232,7 +220,7 @@ RunData collectRun(const SlamPipeline &pipeline,
   }
 
   run.config_text = source.text;
-  run.tum = describeTumExport(start, source.path, pipeline);
+  run.tum = describeTumExport(config, source.path, pipeline);
   const auto result = pipeline.backendResult();
   run.trajectory = resolveTrajectory(pipeline.scanRecords(), result.get());
   run.has_map = std::ranges::any_of(info.modes, [](const ModeSegment &segment) {
@@ -263,6 +251,22 @@ void checkConfigSource(const SlamConfiguration &config,
   }
 }
 
+std::optional<std::string>
+cameraClockWarning(const KeyframeImages::Counts &counts) {
+  if (counts.outside == 0) {
+    return std::nullopt;
+  }
+  std::string text = std::to_string(counts.outside) + " of " +
+                     std::to_string(counts.frames) +
+                     " camera frames are stamped outside the run and were "
+                     "left out";
+  if (counts.inside == 0) {
+    text += "; none is inside it: the camera seems to be on another clock "
+            "than the LiDAR";
+  }
+  return text;
+}
+
 RunWriter::RunWriter(std::filesystem::path folder) {
   std::string name = folder.string();
   while (name.size() > 1 && name.back() == '/') {
@@ -272,25 +276,30 @@ RunWriter::RunWriter(std::filesystem::path folder) {
   if (folder_.empty()) {
     throw std::runtime_error("the run folder has no name");
   }
+  // The creation is the check: of two programs saving under one name, only one
+  // creates the folder.
   std::error_code error;
-  // symlink_status: a link that leads nowhere is in the way too.
-  if (std::filesystem::exists(
-          std::filesystem::symlink_status(folder_, error))) {
-    const bool empty = std::filesystem::is_directory(folder_, error) &&
-                       std::filesystem::is_empty(folder_, error);
-    throw std::runtime_error(name + " already exists" +
-                             (empty ? " (it is an empty folder)" : "") +
-                             "; a run is saved into a new folder");
-  }
+  bool created = false;
   if (folder_.has_parent_path()) {
     std::filesystem::create_directories(folder_.parent_path(), error);
   }
   if (!error) {
-    std::filesystem::create_directory(folder_, error);
+    created = std::filesystem::create_directory(folder_, error);
   }
-  if (error) {
-    throw std::runtime_error("cannot create " + name + ": " + error.message());
+  if (created) {
+    return;
   }
+  std::error_code ignored;
+  // symlink_status: a link that leads nowhere is in the way too.
+  if (std::filesystem::exists(
+          std::filesystem::symlink_status(folder_, ignored))) {
+    const bool empty = std::filesystem::is_directory(folder_, ignored) &&
+                       std::filesystem::is_empty(folder_, ignored);
+    throw std::runtime_error(name + " already exists" +
+                             (empty ? " (it is an empty folder)" : "") +
+                             "; a run is saved into a new folder");
+  }
+  throw std::runtime_error("cannot create " + name + ": " + error.message());
 }
 
 RunWriter::~RunWriter() {

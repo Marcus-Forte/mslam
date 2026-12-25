@@ -1,6 +1,7 @@
 #include "mslam/slam/CameraRelay.hh"
 
 #include "camera.grpc.pb.h"
+#include "msensor/bus/topic.hh"
 #include "mslam/slam/SlamServer.hh"
 
 #include <atomic>
@@ -348,6 +349,33 @@ TEST_F(CameraRelayTest, AViewerThatDoesNotReadHoldsUpNobody) {
   }
 }
 
+TEST_F(CameraRelayTest, TheRunsSubscriptionAndAViewerBothGetEveryFrame) {
+  start();
+  Viewer viewer(slam_address_);
+  const std::uint32_t last = attach(viewer, 1);
+  ASSERT_TRUE(
+      waitFor([&] { return relay_->cameraStatus().frames_received == last; }));
+  const auto run = server_->subscribeCamera(64);
+  ASSERT_NE(run, nullptr);
+
+  for (std::uint32_t sequence = last + 1; sequence <= last + 5; ++sequence) {
+    deliver(frameOf(sequence));
+    Frame seen;
+    ASSERT_TRUE(readUpTo(viewer, sequence, seen));
+    std::shared_ptr<const msensor::CameraFrame> frame;
+    ASSERT_TRUE(waitFor([&] {
+      frame = run->tryPop();
+      // One of the attaching frames may still have been on its way.
+      return frame && frame->header.sequence_number > last;
+    }));
+    EXPECT_EQ(frame->header.sequence_number, sequence);
+    EXPECT_EQ(std::string(frame->jpeg.begin(), frame->jpeg.end()),
+              frameOf(sequence).image_data());
+  }
+  EXPECT_EQ(run->dropped(), 0U);
+  EXPECT_EQ(status().frames_received(), last + 5);
+}
+
 TEST_F(CameraRelayTest, StopIsPromptWithOpenCameraStreams) {
   start();
   Viewer blocked(slam_address_);
@@ -400,6 +428,7 @@ TEST(SlamServerWithoutCamera, TheStreamIsUnavailableAndTheStatusSaysOff) {
   const std::string address = socketAddress();
   mslam::SlamServer server(spdlog::default_logger(), address);
   server.start();
+  EXPECT_EQ(server.subscribeCamera(4), nullptr);
 
   Viewer viewer(address);
   Frame frame;

@@ -1,5 +1,7 @@
+#include "mslam/slam/PbscanIO.hh"
 #include "mslam/slam/PointCloudIO.hh"
 
+#include "camera.pb.h"
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_recorder.hh"
 
@@ -205,6 +207,47 @@ TEST(PointCloudIOPbscan, ConcatenatesTheScansInOrderAndSkipsImuEntries) {
       ++index;
     }
   }
+}
+
+TEST(PointCloudIOPbscan, ReplayHandsOutTheUsableCameraFramesOnRequest) {
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("mslam_frames_" + std::to_string(::getpid()) + ".pbscan");
+  {
+    msensor::ScanRecorder recorder(std::make_shared<msensor::File>());
+    recorder.start(path.string());
+    const auto camera = [&recorder](std::uint64_t stamp,
+                                    sensors::CameraEncoding encoding,
+                                    const char *bytes) {
+      sensors::CameraStreamReply frame;
+      frame.mutable_header()->set_timestamp(stamp);
+      frame.mutable_header()->set_sequence_number(
+          static_cast<std::uint32_t>(stamp + 1));
+      frame.set_encoding(encoding);
+      frame.set_image_data(bytes);
+      recorder.record(frame);
+    };
+    camera(10, sensors::MJPEG, "one");
+    camera(20, sensors::RGB8, "raw");
+    camera(30, sensors::MJPEG, "");
+    recorder.record(makeScan(1, 3));
+    camera(40, sensors::MJPEG, "two");
+  }
+  std::vector<msensor::CameraFrame> frames;
+  std::size_t scans = 0;
+  const auto on_imu = [](const msensor::IMUData &) {};
+  const auto on_scan = [&scans](mslam::Scan &&) { ++scans; };
+  mslam::replayRecording(path, on_imu, on_scan,
+                         [&frames](msensor::CameraFrame &&frame) {
+                           frames.push_back(std::move(frame));
+                         });
+  ASSERT_EQ(frames.size(), 2U);
+  EXPECT_EQ(frames[0].header.timestamp, 10U);
+  EXPECT_EQ(frames[0].header.sequence_number, 11U);
+  EXPECT_EQ(frames[1].header.timestamp, 40U);
+  EXPECT_EQ(std::string(frames[1].jpeg.begin(), frames[1].jpeg.end()), "two");
+  mslam::replayRecording(path, on_imu, on_scan);
+  EXPECT_EQ(scans, 2U);
+  std::filesystem::remove(path);
 }
 
 TEST(PointCloudIOPbscan, AnEmptyRecordingIsAnEmptyCloud) {

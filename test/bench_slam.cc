@@ -21,6 +21,7 @@
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/slam/TumTrajectory.hh"
+#include "mslam/slam/run/RunFolder.hh"
 #include "mslam/slam/run/RunWriter.hh"
 #include "mslam/utils/FileHash.hh"
 
@@ -118,11 +119,13 @@ public:
   /// Replays the whole recording, timed, with the switches of --switch.
   void play() {
     const auto wall_start = Clock::now();
-    mslam::replay::replayThroughPipeline(pipeline_, options_.recording_path,
-                                         [this](const mslam::Scan &scan) {
-                                           process(scan);
-                                           return true;
-                                         });
+    mslam::replay::replayThroughPipeline(
+        pipeline_, options_.recording_path,
+        [this](const mslam::Scan &scan) {
+          process(scan);
+          return true;
+        },
+        options_.save_run_path.has_value());
     total_ms_ = toMs(std::chrono::duration_cast<std::chrono::nanoseconds>(
         Clock::now() - wall_start));
   }
@@ -236,9 +239,7 @@ void writeTum(const SlamBenchOptions &options,
       mslam::resolveTrajectory(pipeline.scanRecords(), graph.get());
   mslam::writeTrajectoryFile(
       file, path,
-      mslam::describeTumExport(mslam::startConfiguration(config, pipeline),
-                               options.config_path, pipeline),
-      rows);
+      mslam::describeTumExport(config, options.config_path, pipeline), rows);
   std::printf("tum: %s rows=%zu\n", path.c_str(), rows.size());
   if (graph) {
     mslam::bench::printSeams(pipeline.scanRecords(), rows);
@@ -285,6 +286,10 @@ void saveRun(const mslam::SlamConfiguration &config,
   mslam::RunData run =
       mslam::collectRun(repetition.pipeline(), config, source, recording);
   run.map = repetition.output().chunks();
+  if (const auto warning = mslam::cameraClockWarning(
+          repetition.pipeline().keyframeImages().counts())) {
+    std::fprintf(stderr, "warning: %s\n", warning->c_str());
+  }
   const mslam::RunCounts counts = writer.save(run);
   std::printf("run: %s poses=%zu map_points=%zu keyframes=%zu "
               "loop_closures=%zu images=%zu\n",
@@ -303,6 +308,12 @@ int runBench(const SlamBenchOptions &options) {
   };
   if (options.tum_path) {
     refuseExport("--tum");
+  }
+  for (const auto *file :
+       {&options.save_map_path, &options.tum_path, &options.trajectory_path}) {
+    if (*file) {
+      mslam::refuseToOverwriteRunFile(**file);
+    }
   }
   OutputFiles files;
   mslam::RunSource recording{

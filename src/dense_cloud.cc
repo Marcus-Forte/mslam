@@ -203,6 +203,17 @@ bool checkRunArguments(const Arguments &arguments) {
                 "--deskew-translation");
 }
 
+/// The command line is read outside main()'s try: a path that cannot be
+/// looked at (a link loop, a name too long) counts as not there.
+bool exists(const std::filesystem::path &path) {
+  std::error_code error;
+  return std::filesystem::exists(path, error);
+}
+bool isDirectory(const std::filesystem::path &path) {
+  std::error_code error;
+  return std::filesystem::is_directory(path, error);
+}
+
 /// What must hold once every argument is read.
 bool checkArguments(const Arguments &arguments) {
   const auto require = [](bool present, const char *what) {
@@ -216,6 +227,13 @@ bool checkArguments(const Arguments &arguments) {
           require(!arguments.output_path.empty(), "-o <out.ply>"))) {
       return false;
     }
+  } else if (arguments.config_path.empty() &&
+             arguments.trajectory_path.empty() && arguments.recording_path &&
+             !exists(*arguments.recording_path)) {
+    // Neither form of the command: most likely a mistyped run folder.
+    std::fprintf(stderr, "error: no such run folder or recording: %s\n",
+                 arguments.recording_path->c_str());
+    return false;
   } else if (!(require(!arguments.config_path.empty(), "-c <config>") &&
                require(!arguments.trajectory_path.empty(), "-t <trajectory>") &&
                require(!arguments.output_path.empty(), "-o <out.ply>") &&
@@ -249,7 +267,7 @@ bool parseArguments(int argc, char **argv, Arguments &arguments) {
       if (value == nullptr || !applyOption(argument, value, arguments)) {
         return false;
       }
-    } else if (std::filesystem::is_directory(argument)) {
+    } else if (isDirectory(argument)) {
       if (arguments.run_folder) {
         std::fprintf(stderr, "error: only one run folder is accepted\n");
         return false;
@@ -529,6 +547,8 @@ int main(int argc, char **argv) {
     return usage(argv[0]);
   }
   try {
+    // Before anything is opened.
+    mslam::refuseToOverwriteRunFile(arguments.output_path);
     return run(arguments);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "error: %s\n", error.what());

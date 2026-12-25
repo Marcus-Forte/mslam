@@ -66,10 +66,15 @@ public:
   std::vector<mslam::PointCloud> chunks;
 };
 
+// The run's configuration: the file's, without the translation deskew.
+const std::vector<mslam::ConfigOverride> k_overrides = {
+    {"preprocessor.deskew_translation", false, "command line"}};
+
 // Replays into `folder` and writes the loose map and trajectory beside it.
 void saveReplay(const fs::path &folder) {
   const std::string text = mslam::readConfigText(k_config);
-  const auto config = mslam::parseConfig(text, k_config.parent_path());
+  const auto config =
+      mslam::parseConfig(text, k_config.parent_path(), k_overrides);
   auto logger = spdlog::default_logger();
   logger->set_level(spdlog::level::off);
   mslam::Slam slam(logger, config, mslam::replay::makeMappingMap(config));
@@ -83,7 +88,7 @@ void saveReplay(const fs::path &folder) {
 
   mslam::RunData run = mslam::collectRun(
       pipeline, config,
-      {.path = k_config.string(), .text = text, .overrides = {}},
+      {.path = k_config.string(), .text = text, .overrides = k_overrides},
       {.live = false,
        .name = k_recording.string(),
        .hash = mslam::fnv1a64HexOfFile(k_recording)});
@@ -201,8 +206,12 @@ TEST_F(SlamRunFolder, TheDenseCloudOfTheFolderIsThatOfTheLooseFiles) {
   const std::string from_folder =
       denseCloud(mslam::loadRunConfiguration(dir_ / "a", info),
                  dir_ / "a" / "trajectory.tum", dir_ / "folder.ply");
-  const std::string from_files = denseCloud(mslam::loadConfig(k_config),
-                                            dir_ / "a.tum", dir_ / "files.ply");
+  // The loose form, with `--deskew-translation off`.
+  auto config = mslam::loadConfig(k_config);
+  ASSERT_TRUE(config.preprocessor.deskew_translation);
+  config.preprocessor.deskew_translation = false;
+  const std::string from_files =
+      denseCloud(config, dir_ / "a.tum", dir_ / "files.ply");
   EXPECT_GT(from_folder.size(), 100'000U);
   EXPECT_TRUE(from_folder == from_files);
 }

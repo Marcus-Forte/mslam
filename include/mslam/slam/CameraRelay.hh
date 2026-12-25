@@ -24,7 +24,7 @@ namespace mslam {
 
 /// The camera of a remote sensor server as a local msensor::ICamera, so that
 /// SlamServer can serve it on its own port. It has its own connection and
-/// reader thread and shares nothing with the SLAM: it takes one subscription
+/// reader thread and waits for nothing of the SLAM: it takes one subscription
 /// from the sensor server whether or not anybody watches, counts what arrives,
 /// and hands each frame (stamp, sequence number and JPEG bytes unchanged) to
 /// the consumer without waiting for it.

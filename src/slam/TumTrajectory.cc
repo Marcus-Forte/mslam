@@ -256,9 +256,25 @@ std::optional<std::string> tumExportRefusal(const SlamConfiguration &config) {
   return std::nullopt;
 }
 
-TumExportInfo describeTumExport(const SlamConfiguration &config,
+SlamConfiguration startConfiguration(SlamConfiguration config,
+                                     const SlamPipeline &pipeline) {
+  if (config.mode != SlamMode::Localization) {
+    return config;
+  }
+  if (pipeline.modeSegments().front().mode == SlamMode::Mapping) {
+    config.mode = SlamMode::Mapping; // Reset: the map is gone
+    config.localization.map.clear();
+  } else if (!pipeline.localizationMapPath().empty()) {
+    // The file that was read, where the setting names a run folder.
+    config.localization.map = pipeline.localizationMapPath();
+  }
+  return config;
+}
+
+TumExportInfo describeTumExport(const SlamConfiguration &as_configured,
                                 std::string config_path,
                                 const SlamPipeline &pipeline) {
+  const SlamConfiguration config = startConfiguration(as_configured, pipeline);
   TumExportInfo info;
   info.strategy = config.strategy;
   info.mode = config.mode;

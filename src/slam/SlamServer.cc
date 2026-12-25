@@ -20,6 +20,16 @@ constexpr int g_max_grpc_message_size = 64 * 1024 * 1024;
 // msensor's SensorsServer).
 constexpr std::chrono::seconds g_shutdown_grace{1};
 
+std::shared_ptr<msensor::SensorBus>
+makeCameraBus(std::shared_ptr<msensor::ICamera> camera) {
+  if (!camera) {
+    return nullptr;
+  }
+  msensor::Sensors sensors;
+  sensors.camera = std::move(camera);
+  return std::make_shared<msensor::SensorBus>(std::move(sensors));
+}
+
 } // namespace
 
 namespace mslam {
@@ -28,8 +38,9 @@ SlamServer::SlamServer(std::shared_ptr<spdlog::logger> logger,
                        std::string address, std::shared_ptr<CameraRelay> camera)
     : logger_(std::move(logger)),
       address_(address.empty() ? g_default_slam_server_address : address),
-      camera_(std::move(camera)),
-      camera_service_(std::make_unique<msensor::CameraServiceImpl>(camera_)) {}
+      camera_(std::move(camera)), camera_bus_(makeCameraBus(camera_)),
+      camera_service_(std::make_unique<msensor::CameraServiceImpl>(
+          camera_bus_, msensor::kDefaultMaxClientsPerStream)) {}
 
 SlamServer::~SlamServer() { stop(); }
 
@@ -71,6 +82,14 @@ void SlamServer::stop() {
 
   server_->Shutdown(std::chrono::system_clock::now() + g_shutdown_grace);
   server_.reset();
+}
+
+std::unique_ptr<msensor::Subscription<msensor::CameraFrame>>
+SlamServer::subscribeCamera(std::size_t capacity) {
+  if (!camera_bus_) {
+    return nullptr;
+  }
+  return camera_bus_->camera()->subscribe(capacity);
 }
 
 void SlamServer::updatePose(const Pose3D &pose) { pose_.publish(pose); }

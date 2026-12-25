@@ -5,6 +5,8 @@
 #include "mslam/slam/StageTimer.hh"
 #include "mslam/slam/Transform.hh"
 
+#include <cmath>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -252,12 +254,35 @@ void SlamPipeline::publishTrust(std::size_t scan, std::int64_t stamp_ns) {
 // --- Mapping ---------------------------------------------------------------
 
 void SlamPipeline::processSyncedScan(const Scan &scan) {
+  const std::size_t records = records_.size();
   if (localizer_) {
-    return processLocalizedScan(scan);
+    processLocalizedScan(scan);
+  } else {
+    sync_.take(scan, window_);
+    predictWindow();
+    processScan(scan, window_.samples);
   }
-  sync_.take(scan, window_);
-  predictWindow();
-  processScan(scan, window_.samples);
+  addImageScan(scan, records);
+}
+
+void SlamPipeline::addImageScan(const Scan &scan, std::size_t records) {
+  KeyframeImages::ScanWindow window{
+      .start_ns = static_cast<std::int64_t>(scan.header.timestamp),
+      .end_ns = scanEndNs(scan),
+      .keyframe = std::nullopt,
+      .turn_rate = std::numeric_limits<double>::infinity()};
+  if (!localizer_ && graph_ && records_.size() > records) {
+    window.keyframe = finished_graph_.keyframes.size() +
+                      static_cast<std::size_t>(records_.back().keyframe_id);
+  }
+  if (!window_.samples.empty()) {
+    double sum = 0.0;
+    for (const auto &imu : window_.samples) {
+      sum += std::hypot(imu.gx, imu.gy, imu.gz);
+    }
+    window.turn_rate = sum / static_cast<double>(window_.samples.size());
+  }
+  keyframe_images_.addScan(window);
 }
 
 void SlamPipeline::processImu(const msensor::IMUData &imu) {
@@ -457,6 +482,9 @@ RunGraph SlamPipeline::runGraph() const {
   if (graph_) {
     appendGraph(graph, *graph_->backend().latestResult());
   }
+  for (std::size_t i = 0; i < graph.keyframes.size(); ++i) {
+    graph.keyframes[i].image = keyframe_images_.image(i);
+  }
   return graph;
 }
 
@@ -517,6 +545,7 @@ void SlamPipeline::resetHistory() {
   background_.clear();
   segment_ = {};
   finished_graph_ = {};
+  keyframe_images_.clear();
   mode_segments_.assign(1, ModeSegment{SlamMode::Mapping, std::nullopt});
 }
 

@@ -1,7 +1,12 @@
 // A run saved as one folder: what the writer puts there, what the readers take
 // back and refuse, and that the recorded overrides give the run's
 // configuration again.
+#include "PipelineReplay.hh"
 #include "bench_slam_options.hh"
+
+#include "camera.pb.h"
+#include "msensor/file/file.hh"
+#include "msensor/recorder/scan_recorder.hh"
 
 #include "mslam/slam/PlyIO.hh"
 #include "mslam/slam/run/RunFolder.hh"
@@ -15,6 +20,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -203,7 +209,7 @@ TEST_F(RunFolderTest, TheFolderHoldsTheRun) {
   EXPECT_EQ(readFile(folder / "run.json").back(), '\n');
 }
 
-TEST_F(RunFolderTest, ARunWithoutMapOrKeyframesHasFourFiles) {
+TEST_F(RunFolderTest, ARunWithoutMapOrKeyframesHasThreeFiles) {
   mslam::RunData run = runData();
   run.has_map = false;
   run.graph = {};
@@ -220,6 +226,21 @@ TEST_F(RunFolderTest, ARunWithoutMapOrKeyframesHasFourFiles) {
   EXPECT_EQ(info.source.name, "10.0.0.2:50051");
   EXPECT_FALSE(info.loaded_map);
   EXPECT_EQ(info.counts.map_points, 0U);
+}
+
+// A name without a parent folder, relative to the working directory.
+TEST_F(RunFolderTest, ABareRelativeNameIsCreatedThere) {
+  const fs::path before = fs::current_path();
+  fs::current_path(dir_);
+  const std::string first = errorOf([&] {
+    mslam::RunWriter writer("garden");
+    writer.save(runData());
+  });
+  const std::string again = errorOf([] { mslam::RunWriter writer("garden"); });
+  fs::current_path(before);
+  EXPECT_EQ(first, "(no error)");
+  EXPECT_NE(again.find("garden already exists"), std::string::npos) << again;
+  EXPECT_TRUE(fs::exists(dir_ / "garden" / "run.json"));
 }
 
 TEST_F(RunFolderTest, AnExistingFolderOrFileIsRefused) {
@@ -259,17 +280,65 @@ TEST_F(RunFolderTest, ARunWithoutARowSavesNothingAndLeavesNoFolder) {
   EXPECT_FALSE(fs::exists(dir_ / "run"));
 }
 
+// /dev/full opens and fails when written to, as a full disk does.
 TEST_F(RunFolderTest, AFailedWriteNamesTheFileAndLeavesNoRunJson) {
-  for (const char *name : {"map.ply", "trajectory.tum", "keyframes.csv"}) {
+  if (!fs::exists("/dev/full")) {
+    GTEST_SKIP() << "no /dev/full";
+  }
+  int run = 0;
+  for (const char *name :
+       {"config.jsonc", "trajectory.tum", "map.ply", "keyframes/0000.ply",
+        "images/0001.jpg", "keyframes.csv", "edges.csv"}) {
     SCOPED_TRACE(name);
-    const fs::path folder = dir_ / (std::string("run_") + name);
+    const fs::path folder = dir_ / ("run" + std::to_string(run++));
     mslam::RunWriter writer(folder);
-    fs::create_directory(folder / name); // in the way of the file
+    fs::create_directories((folder / name).parent_path());
+    fs::create_symlink("/dev/full", folder / name);
     const std::string error = errorOf([&] { writer.save(runData()); });
-    EXPECT_NE(error.find(name), std::string::npos) << error;
+    EXPECT_NE(error.find((folder / name).string()), std::string::npos) << error;
     EXPECT_FALSE(fs::exists(folder / "run.json"));
     EXPECT_THROW(mslam::openRun(folder), std::runtime_error);
   }
+}
+
+TEST_F(RunFolderTest, AFileOfASavedRunIsNotOverwritten) {
+  const fs::path folder = save(runData());
+  fs::create_symlink(folder / "map.ply", dir_ / "link.ply");
+  for (const fs::path &file :
+       {folder / "map.ply", folder / "run.json", folder / "trajectory.tum",
+        folder / "keyframes" / "0000.ply", folder / "images" / "0001.jpg",
+        folder / "keyframes" / ".." / "map.ply", dir_ / "link.ply"}) {
+    const std::string error =
+        errorOf([&file] { mslam::refuseToOverwriteRunFile(file); });
+    EXPECT_NE(error.find("is a file of the saved run"), std::string::npos)
+        << file << ": " << error;
+  }
+  // By a name relative to the run folder too.
+  const fs::path before = fs::current_path();
+  fs::current_path(folder);
+  const std::string relative =
+      errorOf([] { mslam::refuseToOverwriteRunFile("map.ply"); });
+  fs::current_path(before);
+  EXPECT_NE(relative, "(no error)");
+
+  // A new file in a run folder, and files elsewhere, are allowed.
+  writeFile(dir_ / "elsewhere.ply", "x");
+  fs::create_directories(dir_ / "images");
+  writeFile(dir_ / "images" / "a.jpg", "x");
+  for (const fs::path &file :
+       {folder / "dense.ply", folder / "keyframes" / "new.ply",
+        dir_ / "elsewhere.ply", dir_ / "images" / "a.jpg", dir_ / "none"}) {
+    EXPECT_NO_THROW(mslam::refuseToOverwriteRunFile(file)) << file;
+  }
+}
+
+TEST_F(RunFolderTest, ADeletedMapIsReportedAsMissing) {
+  const fs::path folder = save(runData());
+  fs::remove(folder / "map.ply");
+  const std::string error =
+      errorOf([&folder] { mslam::resolveMapFile(folder); });
+  EXPECT_NE(error.find("map.ply of the run"), std::string::npos) << error;
+  EXPECT_NE(error.find("is missing"), std::string::npos) << error;
 }
 
 TEST_F(RunFolderTest, ReadersRefuseWhatIsNotACompleteRun) {
@@ -333,8 +402,63 @@ TEST_F(RunFolderTest, OnlyTheRunsRecordingPasses) {
 
 TEST(BuildInfo, IsACommitOrUnknown) {
   const std::string commit(mslam::buildCommit());
-  if (commit != "unknown") {
-    EXPECT_FALSE(commit.empty());
+  EXPECT_TRUE(
+      std::regex_match(commit, std::regex("unknown|[0-9a-f]{40}(-dirty)?")))
+      << commit;
+}
+
+// --- Camera frames -----------------------------------------------------------
+
+TEST(CameraClockWarning, OnlyForFramesOutsideTheRun) {
+  EXPECT_FALSE(mslam::cameraClockWarning({}));
+  EXPECT_FALSE(mslam::cameraClockWarning({.frames = 4, .inside = 3}));
+  const auto some =
+      mslam::cameraClockWarning({.frames = 9, .inside = 5, .outside = 2});
+  ASSERT_TRUE(some);
+  EXPECT_NE(some->find("2 of 9 camera frames"), std::string::npos) << *some;
+  EXPECT_EQ(some->find("another clock"), std::string::npos) << *some;
+  const auto all =
+      mslam::cameraClockWarning({.frames = 9, .inside = 0, .outside = 9});
+  ASSERT_TRUE(all);
+  EXPECT_NE(all->find("another clock"), std::string::npos) << *all;
+}
+
+// The replay hands the recording's frames to the pipeline only when asked to.
+TEST_F(RunFolderTest, TheReplayPushesTheRecordingsFramesOnRequest) {
+  const fs::path recording = dir_ / "frames.pbscan";
+  {
+    msensor::ScanRecorder recorder(std::make_shared<msensor::File>());
+    recorder.start(recording.string());
+    for (int i = 0; i < 3; ++i) {
+      mslam::Scan scan;
+      scan.header.timestamp = 1'000'000'000ULL + i * 100'000'000ULL;
+      scan.points = cloud(2.0F, 100);
+      sensors::CameraStreamReply frame;
+      frame.mutable_header()->set_timestamp(scan.header.timestamp);
+      frame.set_encoding(sensors::MJPEG);
+      frame.set_image_data("jpeg");
+      recorder.record(frame);
+      recorder.record(scan);
+    }
+  }
+  mslam::SlamConfiguration config;
+  config.with_imu = false;
+  for (const bool with_frames : {false, true}) {
+    const auto map = mslam::replay::makeMappingMap(config);
+    mslam::Slam slam(spdlog::default_logger(), config, map);
+    mslam::replay::SilentOutput output;
+    mslam::SlamPipeline pipeline(slam, config, spdlog::default_logger(),
+                                 output);
+    mslam::replay::replayThroughPipeline(
+        pipeline, recording,
+        [&pipeline](const mslam::Scan &scan) {
+          pipeline.processSyncedScan(scan);
+          return true;
+        },
+        with_frames);
+    const auto counts = pipeline.keyframeImages().counts();
+    EXPECT_EQ(counts.frames, with_frames ? 3U : 0U);
+    EXPECT_EQ(counts.inside, with_frames ? 3U : 0U);
   }
 }
 
@@ -384,6 +508,32 @@ TEST_F(RunConfiguration, TheOverridesGiveTheRunsConfigurationAgain) {
     EXPECT_NO_THROW(mslam::checkConfigSource(config, source));
     EXPECT_TRUE(mslam::parseConfig(source.text, dir_ / "cfg",
                                    source.overrides) == config);
+  }
+}
+
+TEST_F(RunConfiguration, TheRunsConfigurationHasItsOverrides) {
+  mslam::RunData run;
+  run.info.config_path = "cfg/run.jsonc";
+  run.info.overrides = {
+      {"preprocessor.deskew_translation", false, "command line"}};
+  run.config_text = kConfig;
+  run.trajectory = {{1, Eigen::Affine3d::Identity()}};
+  mslam::RunWriter writer(dir_ / "run");
+  writer.save(run);
+  ASSERT_TRUE(
+      mslam::parseConfig(kConfig, "cfg").preprocessor.deskew_translation);
+  const auto info = mslam::openRun(writer.folder());
+  EXPECT_FALSE(mslam::loadRunConfiguration(writer.folder(), info)
+                   .preprocessor.deskew_translation);
+}
+
+TEST_F(RunConfiguration, ARepeatCountBelowOneIsRefused) {
+  for (const char *repeats : {"0", "-1", "x", "2x"}) {
+    std::vector<const char *> argv = {"bench_slam", "c.jsonc", "r.pbscan",
+                                      repeats};
+    EXPECT_FALSE(mslam::bench::parseOptions(static_cast<int>(argv.size()),
+                                            const_cast<char **>(argv.data())))
+        << repeats;
   }
 }
 

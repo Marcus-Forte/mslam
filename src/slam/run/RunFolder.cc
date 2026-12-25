@@ -10,6 +10,7 @@
 #include <fstream>
 #include <spdlog/fmt/fmt.h>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 namespace mslam {
@@ -166,12 +167,38 @@ std::filesystem::path resolveMapFile(const std::filesystem::path &path) {
   const RunInfo info = openRun(path);
   const std::filesystem::path map = path / "map.ply";
   if (!std::filesystem::is_regular_file(map)) {
+    if (info.counts.map_points > 0) {
+      throw std::runtime_error("the map.ply of the run " + path.string() +
+                               " is missing");
+    }
     throw std::runtime_error(
         "the run " + path.string() + " has no map of its own" +
         (info.loaded_map ? "; it localized in " + info.loaded_map->path
                          : std::string()));
   }
   return map;
+}
+
+void refuseToOverwriteRunFile(const std::filesystem::path &file) {
+  // A path that cannot be followed is left to the open that will fail on it.
+  std::error_code error;
+  const std::filesystem::path target = std::filesystem::canonical(file, error);
+  if (error) {
+    return; // no such file: a new one
+  }
+  std::filesystem::path run = target.parent_path();
+  if (!std::filesystem::exists(run / "run.json", error)) {
+    if (run.filename() != "keyframes" && run.filename() != "images") {
+      return;
+    }
+    run = run.parent_path();
+    if (!std::filesystem::exists(run / "run.json", error)) {
+      return;
+    }
+  }
+  throw std::runtime_error(file.string() + " is a file of the saved run " +
+                           run.string() +
+                           " and is not overwritten; choose another name");
 }
 
 SlamConfiguration loadRunConfiguration(const std::filesystem::path &folder,

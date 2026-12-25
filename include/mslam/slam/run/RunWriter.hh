@@ -5,6 +5,7 @@
 
 #include "mslam/common/Points.hh"
 #include "mslam/config/JsonConfig.hh"
+#include "mslam/slam/KeyframeImages.hh"
 #include "mslam/slam/RunGraph.hh"
 #include "mslam/slam/TumTrajectory.hh"
 #include "mslam/slam/run/RunFolder.hh"
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -33,12 +35,6 @@ struct RunData {
   RunGraph graph;
 };
 
-/// @p config with the start mode and the loaded map the pipeline has now: a
-/// Reset turns a localization run into a mapping run that no longer has the
-/// map. What the headers of a run's files are made from.
-SlamConfiguration startConfiguration(SlamConfiguration config,
-                                     const SlamPipeline &pipeline);
-
 /// What to save of @p pipeline's run. Call it from the SLAM thread, after
 /// SlamPipeline::finish(). The caller adds the map's points (RunData::map).
 RunData collectRun(const SlamPipeline &pipeline,
@@ -50,6 +46,11 @@ RunData collectRun(const SlamPipeline &pipeline,
 /// \throws std::runtime_error if they do not.
 void checkConfigSource(const SlamConfiguration &config,
                        const ConfigSource &source);
+
+/// The warning for camera frames stamped outside the run, so left out of its
+/// images; nullopt if there are none.
+std::optional<std::string>
+cameraClockWarning(const KeyframeImages::Counts &counts);
 
 /// Writes one run into a new folder. Not copyable.
 class RunWriter {

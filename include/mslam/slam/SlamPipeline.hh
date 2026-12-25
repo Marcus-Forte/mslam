@@ -5,6 +5,7 @@
 #include "mslam/map/LocalizationMap.hh"
 #include "mslam/slam/ImuExtrinsic.hh"
 #include "mslam/slam/ImuScanSync.hh"
+#include "mslam/slam/KeyframeImages.hh"
 #include "mslam/slam/Preprocessor.hh"
 #include "mslam/slam/RunGraph.hh"
 #include "mslam/slam/ScanTrajectory.hh"
@@ -209,6 +210,16 @@ public:
   /// as it is.
   void pushImu(const msensor::IMUData &imu);
 
+  /// A camera frame (never null), for the image of the keyframe whose scans it
+  /// was taken during; in any order with the scans (KeyframeImages). It never
+  /// moves a pose.
+  void pushFrame(std::shared_ptr<const msensor::CameraFrame> frame) {
+    keyframe_images_.addFrame(std::move(frame));
+  }
+  /// The frames pushed since the start or the last reset(), matched against the
+  /// scans given to processSyncedScan().
+  const KeyframeImages &keyframeImages() const { return keyframe_images_; }
+
   /// True if the IMU stream has reached the end of @p scan, i.e. the scan's
   /// window is complete. Always true when the IMU is disabled or the
   /// preprocessor has no `points_per_second` (no scan end to wait for).
@@ -261,7 +272,8 @@ public:
   /// The keyframes and edges of the run since the start or the last reset(),
   /// over all its mapping segments: those of the segments a switch to
   /// localization ended, then the current back end's latest result. Final
-  /// after finish(). Empty for the odometry strategy. The clouds are shared.
+  /// after finish(). Empty for the odometry strategy. The clouds and images are
+  /// shared.
   RunGraph runGraph() const;
   /// Correction of the odom frame into the map frame (identity for odometry).
   const Eigen::Affine3d &mapFromOdom() const;
@@ -362,6 +374,10 @@ private:
     /// Points published, to refuse a freeze of nothing.
     std::size_t points = 0;
   };
+
+  /// Tells the keyframe images of @p scan, just processed; @p records: the
+  /// records there were before it.
+  void addImageScan(const Scan &scan, std::size_t records);
 
   // Construction.
   void startMapping();
@@ -508,6 +524,8 @@ private:
   /// The graphs of the mapping segments that a switch to localization ended
   /// (runGraph()).
   RunGraph finished_graph_;
+  /// The images of the run's keyframes, and the frames waiting for their scan.
+  KeyframeImages keyframe_images_;
 
   /// Set only with the pose-graph strategy while mapping.
   std::unique_ptr<PoseGraphPublisher> graph_;

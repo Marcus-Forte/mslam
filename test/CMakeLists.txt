@@ -55,10 +55,11 @@ mslam_add_test(test_slam slam)
 mslam_add_test(test_trust_monitor slam)
 mslam_add_test(test_status_report slam)
 mslam_add_test(test_sensor_queue slam)
-mslam_add_test(test_slam_pipeline slam slam_run maps)
+mslam_add_test(test_slam_pipeline slam slam_run maps msensor::bus)
+mslam_add_test(test_keyframe_images slam msensor::interface)
 mslam_add_test(test_slam_server slam slam_io)
 mslam_add_test(test_server_streams slam_io)
-mslam_add_test(test_camera_relay slam slam_io msensor::sensors_grpc)
+mslam_add_test(test_camera_relay slam slam_io msensor::sensors_grpc msensor::bus)
 
 # Pose graph.
 mslam_add_test(test_pose_graph_keyframes slam)
@@ -75,10 +76,10 @@ mslam_add_test(test_localization_map_loader slam slam_io slam_loader slam_run ma
 mslam_add_test(test_map_provenance slam slam_io)
 
 # Files: point clouds, trajectories and the dense cloud.
-mslam_add_test(test_point_cloud_io slam slam_io msensor::scan_recorder)
+mslam_add_test(test_point_cloud_io slam slam_io msensor::scan_recorder msensor::sensors_proto)
 mslam_add_test(test_trajectory_export slam)
 mslam_add_test(test_dense_cloud slam slam_io slam_dense msensor::scan_recorder)
-mslam_add_test(test_run_folder slam slam_io slam_run maps mslam::config msensor::scan_recorder)
+mslam_add_test(test_run_folder slam slam_io slam_run maps mslam::config msensor::scan_recorder msensor::sensors_proto)
 
 # Offline replay benchmark (not registered with CTest, built by default):
 #   cmake --build --preset build-gcc --target bench_slam

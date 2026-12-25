@@ -5,6 +5,8 @@
 #include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/SlamPipeline.hh"
 
+#include "msensor/bus/topic.hh"
+#include "msensor/interface/ICamera.hh"
 #include "msensor/interface/IImu.hh"
 #include "msensor/interface/ILidar.hh"
 
@@ -49,6 +51,9 @@ struct SlamRunnerOptions {
   /// run can be compared with the synchronous replay bit for bit. Not for
   /// production: the hook runs inside the loop and must be quick.
   std::function<void(std::size_t next_scan)> before_scan;
+  /// Camera frames for the keyframes' images, polled by the loop without ever
+  /// waiting; those that arrive while it is stopped are discarded. Null: none.
+  std::shared_ptr<msensor::Subscription<msensor::CameraFrame>> camera;
 };
 
 /**
@@ -129,6 +134,9 @@ private:
   /// never holds it while calling the pipeline.
   void applyPendingRequests();
 
+  /// Takes the queued camera frames: to the pipeline while running, else
+  /// dropped.
+  void takeFrames();
   /// Gives the pipeline every queued IMU sample.
   void takeImuSamples(SensorInput &sensors);
   /// Logs the scans dropped since @p reported, and updates it.

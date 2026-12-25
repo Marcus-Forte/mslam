@@ -67,9 +67,6 @@ add_custom_target(mslam-build-info
     -P ${CMAKE_SOURCE_DIR}/cmake/build_info.cmake
   BYPRODUCTS ${MSLAM_BUILD_INFO}
   VERBATIM)
-if(TARGET format-mslam)
-  add_dependencies(mslam-build-info format-mslam)
-endif()
 add_library(mslam_build_info STATIC ${MSLAM_BUILD_INFO})
 target_include_directories(mslam_build_info PUBLIC ${CMAKE_SOURCE_DIR}/include)
 add_dependencies(mslam_build_info mslam-build-info)

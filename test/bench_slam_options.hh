@@ -240,7 +240,13 @@ inline std::optional<SlamBenchOptions> parseOptions(int argc, char **argv) {
   options.config_path = positional[0];
   options.recording_path = positional[1];
   if (positional.size() > 2) {
-    options.repeats = std::atoi(positional[2]);
+    const auto repeats = cli::parseNumber<int>(positional[2]);
+    if (!repeats || *repeats < 1) {
+      std::fprintf(stderr, "error: repeats must be a number from 1, not %s\n",
+                   positional[2]);
+      return std::nullopt;
+    }
+    options.repeats = *repeats;
   }
   return options;
 }

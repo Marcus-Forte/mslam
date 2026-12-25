@@ -33,6 +33,7 @@ SlamRunner.cc
 Slam.cc
 MapProvenance.cc
 RunGraph.cc
+KeyframeImages.cc
 posegraph/PoseGraphOptimizer.cc
 posegraph/KeyframeBuilder.cc
 posegraph/LoopCloser.cc

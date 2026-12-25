@@ -12,6 +12,7 @@
 #include "mslam/slam/localization/Localizer.hh"
 #include "mslam/slam/run/RunWriter.hh"
 
+#include "msensor/bus/topic.hh"
 #include <gtest/gtest.h>
 #include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
@@ -3765,6 +3766,248 @@ TEST(SlamPipelineRunGraph, AResetOfALocalizationStartNamesNoMap) {
                          "mslam frame = odom"),
               1);
   }
+}
+
+// --- Camera frames -----------------------------------------------------------
+
+// A frame taken half way through scan @p index; its byte is the index.
+std::shared_ptr<const msensor::CameraFrame> frameInScan(int index) {
+  auto frame = std::make_shared<msensor::CameraFrame>();
+  frame->header.timestamp =
+      timedRoomScan(index).header.timestamp + kScanPeriodNs / 2;
+  frame->jpeg = {static_cast<std::uint8_t>(index)};
+  return frame;
+}
+
+// The image of each keyframe is the frame of its opening scan (no rotation, so
+// the earliest of the keyframe's frames).
+void expectImagesOfTheOpeningScans(const mslam::RunGraph &graph) {
+  for (std::size_t k = 0; k < graph.keyframes.size(); ++k) {
+    const auto &keyframe = graph.keyframes[k];
+    ASSERT_NE(keyframe.image, nullptr) << k;
+    EXPECT_EQ(static_cast<std::int64_t>(keyframe.image->header.timestamp),
+              keyframe.stamp_ns - static_cast<std::int64_t>(kScanPeriodNs / 2))
+        << k;
+  }
+}
+
+TEST(SlamPipelineImages, FramesBecomeTheImagesOfTheirKeyframesAndMoveNothing) {
+  auto config = switchConfig(mslam::SlamStrategy::PoseGraph);
+  config.pose_graph.keyframe_max_interval_s = 0.5;
+  LocalizationFixture f(config, false);
+  LocalizationFixture plain(config, false);
+  f.sampling = plain.sampling = true;
+  int index = 0;
+  const auto run = [&](int count) {
+    for (int i = 0; i < count; ++i, ++index) {
+      f.pipeline->pushFrame(frameInScan(index));
+      f.feed(index);
+      plain.feed(index);
+    }
+  };
+  const auto expectSamePoses = [&] {
+    ASSERT_EQ(f.pipeline->scanRecords().size(),
+              plain.pipeline->scanRecords().size());
+    for (std::size_t i = 0; i < f.pipeline->scanRecords().size(); ++i) {
+      EXPECT_EQ(f.pipeline->scanRecords()[i].T_odom_scan.matrix(),
+                plain.pipeline->scanRecords()[i].T_odom_scan.matrix())
+          << i;
+    }
+    EXPECT_EQ(f.slam->getPose(), plain.slam->getPose());
+  };
+  const auto switchBoth = [&](mslam::SlamMode mode) {
+    ASSERT_TRUE(f.pipeline->setMode(mode).switched());
+    ASSERT_TRUE(plain.pipeline->setMode(mode).switched());
+  };
+
+  run(kSeeds + 20);
+  switchBoth(mslam::SlamMode::Localization);
+  const std::size_t first = f.pipeline->runGraph().keyframes.size();
+  ASSERT_GE(first, 3U);
+  const std::size_t inside = f.pipeline->keyframeImages().counts().inside;
+  run(6); // localizing: inside the run, images of no keyframe
+  EXPECT_EQ(f.pipeline->keyframeImages().counts().inside, inside + 6);
+  expectImagesOfTheOpeningScans(f.pipeline->runGraph());
+  switchBoth(mslam::SlamMode::Mapping);
+  run(20);
+  f.pipeline->finish();
+  plain.pipeline->finish();
+  const mslam::RunGraph both = f.pipeline->runGraph();
+  ASSERT_GE(both.keyframes.size(), first + 3);
+  expectImagesOfTheOpeningScans(both);
+  EXPECT_EQ(f.pipeline->keyframeImages().counts().outside, 0U);
+  for (const auto &keyframe : plain.pipeline->runGraph().keyframes) {
+    EXPECT_EQ(keyframe.image, nullptr);
+  }
+  expectSamePoses();
+
+  f.pipeline->reset();
+  plain.pipeline->reset();
+  EXPECT_EQ(f.pipeline->keyframeImages().counts().frames, 0U);
+  for (int i = 0; i < 12; ++i, ++index) {
+    f.feed(index);
+    plain.feed(index);
+  }
+  f.pipeline->finish();
+  plain.pipeline->finish();
+  const mslam::RunGraph after = f.pipeline->runGraph();
+  ASSERT_FALSE(after.keyframes.empty());
+  for (const auto &keyframe : after.keyframes) {
+    EXPECT_EQ(keyframe.image, nullptr);
+  }
+  expectSamePoses();
+}
+
+TEST(SlamPipelineImages, TheFrameOfAStillScanIsPreferred) {
+  auto config = switchConfig(mslam::SlamStrategy::PoseGraph);
+  LocalizationFixture f(config, false);
+  // The seed scans are one keyframe. The gyro turns until scan 4's samples,
+  // which end inside scan 5.
+  for (int i = 0; i < kSeeds; ++i) {
+    f.pipeline->pushFrame(frameInScan(i));
+    f.feed(i, 0.0F, i < 5 ? 0.5F : 0.0F);
+  }
+  f.pipeline->finish();
+  const mslam::RunGraph graph = f.pipeline->runGraph();
+  ASSERT_EQ(graph.keyframes.size(), 1U);
+  ASSERT_NE(graph.keyframes[0].image, nullptr);
+  EXPECT_EQ(graph.keyframes[0].image->jpeg.front(), 6);
+}
+
+mslam::SlamConfiguration cameraConfig() {
+  auto config = imuConfig();
+  const auto pose_graph = poseGraphConfig();
+  config.strategy = pose_graph.strategy;
+  config.pose_graph = pose_graph.pose_graph;
+  config.pose_graph.mini_map_voxel_size = config.map_parameters.resolution;
+  config.pose_graph.max_points_per_voxel =
+      config.map_parameters.max_points_per_voxel;
+  return config;
+}
+
+// The live loop with a camera topic.
+struct CameraLoop {
+  explicit CameraLoop(std::function<void(std::size_t)> before_scan = nullptr) {
+    mslam::SlamRunnerOptions options;
+    options.camera = camera.subscribe(64);
+    subscription = options.camera;
+    options.before_scan = std::move(before_scan);
+    options.max_imu_wait = 10s;
+    sensors = std::make_shared<FakeSensors>();
+    runner = std::make_unique<mslam::SlamRunner>(f.pipeline, sensors, sensors,
+                                                 f.config, silentLogger(),
+                                                 std::move(options));
+    thread = std::thread([this] { runner->run(stop); });
+    while (!sensors->hasScanCallback()) {
+      std::this_thread::sleep_for(1ms);
+    }
+  }
+  ~CameraLoop() { join(); }
+
+  void join() {
+    stop.store(true);
+    if (thread.joinable()) {
+      thread.join();
+    }
+  }
+  void publish(int index) { camera.publish(*frameInScan(index)); }
+  void pushImuThrough(int index) {
+    const auto end = timedRoomScan(index).header.timestamp + kScanPeriodNs;
+    for (; next_imu <= end + kImuPeriodNs; next_imu += kImuPeriodNs) {
+      sensors->pushImu(stationaryImu(next_imu));
+    }
+  }
+  void waitForTaken() {
+    while (subscription->size() != 0) {
+      std::this_thread::sleep_for(1ms);
+    }
+  }
+
+  Fixture f{cameraConfig()};
+  msensor::Topic<msensor::CameraFrame> camera;
+  std::shared_ptr<msensor::Subscription<msensor::CameraFrame>> subscription;
+  std::shared_ptr<FakeSensors> sensors;
+  std::unique_ptr<mslam::SlamRunner> runner;
+  std::atomic<bool> stop{false};
+  std::uint64_t next_imu = kScanBaseNs;
+  std::thread thread;
+};
+
+constexpr int kCameraScans = 30;
+
+TEST(SlamRunnerImages, AreThoseOfTheSynchronousReplay) {
+  Fixture replay{cameraConfig()};
+  std::uint64_t next_imu = kScanBaseNs;
+  for (int i = 0; i < kCameraScans; ++i) {
+    const auto scan = timedRoomScan(i);
+    for (; next_imu <= scan.header.timestamp + kScanPeriodNs + kImuPeriodNs;
+         next_imu += kImuPeriodNs) {
+      replay.pipeline.pushImu(stationaryImu(next_imu));
+    }
+    replay.pipeline.pushFrame(frameInScan(i));
+    replay.pipeline.processSyncedScan(scan);
+  }
+  replay.pipeline.finish();
+
+  CameraLoop live;
+  for (int i = 0; i < kCameraScans; ++i) {
+    live.publish(i);
+    live.pushImuThrough(i);
+    live.sensors->pushScan(timedRoomScan(i));
+    ASSERT_TRUE(live.f.output.waitFor(
+        [i](const RecordingOutput &o) { return o.scans_ == i + 1; }));
+  }
+  live.join();
+  live.f.pipeline.finish();
+
+  const auto expected = replay.pipeline.runGraph();
+  const auto graph = live.f.pipeline.runGraph();
+  ASSERT_GE(expected.keyframes.size(), 3U);
+  ASSERT_EQ(graph.keyframes.size(), expected.keyframes.size());
+  expectImagesOfTheOpeningScans(expected);
+  expectImagesOfTheOpeningScans(graph);
+  for (std::size_t k = 0; k < graph.keyframes.size(); ++k) {
+    EXPECT_EQ(graph.keyframes[k].image->jpeg,
+              expected.keyframes[k].image->jpeg);
+  }
+}
+
+TEST(SlamRunnerImages, FramesTakenWhileStoppedNeverGetIn) {
+  CameraLoop live;
+  live.runner->stopProcessing();
+  std::this_thread::sleep_for(30ms);
+  // Stamps inside the scans that follow the reset.
+  for (int i = 0; i < 3; ++i) {
+    live.publish(i);
+  }
+  live.waitForTaken();
+  live.runner->requestReset();
+  ASSERT_TRUE(live.f.output.waitFor(
+      [](const RecordingOutput &o) { return o.resets_ == 1; }));
+  live.runner->startProcessing();
+  for (int i = 0; i < 3; ++i) {
+    live.pushImuThrough(i);
+    live.sensors->pushScan(timedRoomScan(i));
+    ASSERT_TRUE(live.f.output.waitFor(
+        [i](const RecordingOutput &o) { return o.scans_ == i + 1; }));
+  }
+  live.join();
+  EXPECT_EQ(live.f.pipeline.keyframeImages().counts().frames, 0U);
+}
+
+TEST(SlamRunnerImages, FramesQueuedAtTheEndAreTaken) {
+  CameraLoop *loop = nullptr;
+  // After the loop's last take before the scan, and the loop ends after it.
+  CameraLoop live([&loop](std::size_t) {
+    loop->publish(0);
+    loop->stop.store(true);
+  });
+  loop = &live;
+  live.pushImuThrough(0);
+  live.sensors->pushScan(timedRoomScan(0));
+  live.thread.join();
+  EXPECT_EQ(live.f.pipeline.keyframeImages().counts().frames, 1U);
+  EXPECT_EQ(live.f.pipeline.keyframeImages().counts().inside, 1U);
 }
 
 } // namespace

@@ -57,8 +57,14 @@ struct TumExportInfo {
   std::size_t points_deskewed = 0;
 };
 
-/// The header of a finished run: @p config as it was run, the pipeline's
-/// records, back-end result and preprocessing counters.
+/// @p config with the start mode and the loaded map the pipeline has now: a
+/// Reset turns a localization run into a mapping run that no longer has the
+/// map. What the headers of a run's files are made from.
+SlamConfiguration startConfiguration(SlamConfiguration config,
+                                     const SlamPipeline &pipeline);
+
+/// The header of a finished run: startConfiguration() of @p config, the
+/// pipeline's records, back-end result and preprocessing counters.
 TumExportInfo describeTumExport(const SlamConfiguration &config,
                                 std::string config_path,
                                 const SlamPipeline &pipeline);

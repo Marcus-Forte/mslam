@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -20,6 +21,16 @@ constexpr int g_max_grpc_message_size = 64 * 1024 * 1024;
 // msensor's SensorsServer).
 constexpr std::chrono::seconds g_shutdown_grace{1};
 
+std::shared_ptr<msensor::SensorBus>
+makeCameraBus(std::shared_ptr<msensor::ICamera> camera) {
+  if (!camera) {
+    return nullptr;
+  }
+  msensor::Sensors sensors;
+  sensors.camera = std::move(camera);
+  return std::make_shared<msensor::SensorBus>(std::move(sensors));
+}
+
 } // namespace
 
 namespace mslam {
@@ -28,8 +39,9 @@ SlamServer::SlamServer(std::shared_ptr<spdlog::logger> logger,
                        std::string address, std::shared_ptr<CameraRelay> camera)
     : logger_(std::move(logger)),
       address_(address.empty() ? g_default_slam_server_address : address),
-      camera_(std::move(camera)),
-      camera_service_(std::make_unique<msensor::CameraServiceImpl>(camera_)) {}
+      camera_(std::move(camera)), camera_bus_(makeCameraBus(camera_)),
+      camera_service_(std::make_unique<msensor::CameraServiceImpl>(
+          camera_bus_, msensor::kDefaultMaxClientsPerStream)) {}
 
 SlamServer::~SlamServer() { stop(); }
 
@@ -71,6 +83,14 @@ void SlamServer::stop() {
 
   server_->Shutdown(std::chrono::system_clock::now() + g_shutdown_grace);
   server_.reset();
+}
+
+std::unique_ptr<msensor::Subscription<msensor::CameraFrame>>
+SlamServer::subscribeCamera(std::size_t capacity) {
+  if (!camera_bus_) {
+    return nullptr;
+  }
+  return camera_bus_->camera()->subscribe(capacity);
 }
 
 void SlamServer::updatePose(const Pose3D &pose) { pose_.publish(pose); }
@@ -224,6 +244,16 @@ void SlamServer::setSensorStatus(std::shared_ptr<const ISensorStatus> source) {
   sensor_status_ = std::move(source);
 }
 
+void SlamServer::setRunSaving(std::shared_ptr<IRunSaving> saving) {
+  const std::lock_guard lock(run_saving_mutex_);
+  run_saving_ = std::move(saving);
+}
+
+std::shared_ptr<IRunSaving> SlamServer::runSaving() const {
+  const std::lock_guard lock(run_saving_mutex_);
+  return run_saving_;
+}
+
 grpc::Status SlamServer::Stop(grpc::ServerContext *, const sensors::Empty *,
                               sensors::Empty *) {
   if (auto *control = control_.load()) {
@@ -247,6 +277,21 @@ grpc::Status SlamServer::Reset(grpc::ServerContext *, const sensors::Empty *,
                                sensors::Empty *) {
   if (auto *control = control_.load()) {
     control->requestReset();
+  }
+  return grpc::Status::OK;
+}
+
+grpc::Status SlamServer::SaveRun(grpc::ServerContext *, const sensors::Empty *,
+                                 sensors::SaveRunReply *response) {
+  const auto saving = runSaving();
+  if (!saving) {
+    return {grpc::StatusCode::FAILED_PRECONDITION,
+            "this server saves no runs: \"runs_folder\" is not set"};
+  }
+  try {
+    response->set_folder(saving->requestSave());
+  } catch (const std::exception &error) {
+    return {grpc::StatusCode::FAILED_PRECONDITION, error.what()};
   }
   return grpc::Status::OK;
 }
@@ -291,6 +336,9 @@ grpc::Status SlamServer::GetStatus(grpc::ServerContext *,
   fillSensorAndCamera(*response);
   fillGraphAndTrust(*response);
   fillLocalization(*response);
+  if (const auto saving = runSaving()) {
+    fill(response->mutable_save(), saving->saveStatus());
+  }
   return grpc::Status::OK;
 }
 

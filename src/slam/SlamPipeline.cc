@@ -5,6 +5,8 @@
 #include "mslam/slam/StageTimer.hh"
 #include "mslam/slam/Transform.hh"
 
+#include <cmath>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -252,12 +254,35 @@ void SlamPipeline::publishTrust(std::size_t scan, std::int64_t stamp_ns) {
 // --- Mapping ---------------------------------------------------------------
 
 void SlamPipeline::processSyncedScan(const Scan &scan) {
+  const std::size_t records = records_.size();
   if (localizer_) {
-    return processLocalizedScan(scan);
+    processLocalizedScan(scan);
+  } else {
+    sync_.take(scan, window_);
+    predictWindow();
+    processScan(scan, window_.samples);
   }
-  sync_.take(scan, window_);
-  predictWindow();
-  processScan(scan, window_.samples);
+  addImageScan(scan, records);
+}
+
+void SlamPipeline::addImageScan(const Scan &scan, std::size_t records) {
+  KeyframeImages::ScanWindow window{
+      .start_ns = static_cast<std::int64_t>(scan.header.timestamp),
+      .end_ns = scanEndNs(scan),
+      .keyframe = std::nullopt,
+      .turn_rate = std::numeric_limits<double>::infinity()};
+  if (!localizer_ && graph_ && records_.size() > records) {
+    window.keyframe = finished_graph_.keyframes.size() +
+                      static_cast<std::size_t>(records_.back().keyframe_id);
+  }
+  if (!window_.samples.empty()) {
+    double sum = 0.0;
+    for (const auto &imu : window_.samples) {
+      sum += std::hypot(imu.gx, imu.gy, imu.gz);
+    }
+    window.turn_rate = sum / static_cast<double>(window_.samples.size());
+  }
+  keyframe_images_.addScan(window);
 }
 
 void SlamPipeline::processImu(const msensor::IMUData &imu) {
@@ -452,6 +477,44 @@ void SlamPipeline::finish() {
   applyBackendResult(true);
 }
 
+RunGraph SlamPipeline::runGraph() const {
+  return runGraph(backendResult().get());
+}
+
+RunGraph SlamPipeline::runGraph(const PoseGraphResult *result) const {
+  RunGraph graph = finished_graph_;
+  if (result != nullptr) {
+    appendGraph(graph, *result);
+  }
+  for (std::size_t i = 0; i < graph.keyframes.size(); ++i) {
+    graph.keyframes[i].image = keyframe_images_.image(i);
+  }
+  return graph;
+}
+
+std::optional<RunSnapshot> SlamPipeline::snapshot() const {
+  // One result for all three: the worker may publish another in between.
+  std::shared_ptr<const PoseGraphResult> result;
+  if (graph_) {
+    result = graph_->backend().snapshot();
+    if (!result) {
+      return std::nullopt;
+    }
+  }
+  return RunSnapshot{.trajectory = resolveTrajectory(records_, result.get()),
+                     .graph = runGraph(result.get()),
+                     .map = mapClouds(result.get())};
+}
+
+SlamPipeline::Clouds
+SlamPipeline::mapClouds(const PoseGraphResult *result) const {
+  Clouds clouds = background_;
+  const Clouds &segment =
+      result != nullptr ? result->map_clouds : segment_.increments;
+  clouds.insert(clouds.end(), segment.begin(), segment.end());
+  return clouds;
+}
+
 // --- Reset -----------------------------------------------------------------
 
 void SlamPipeline::reset() {
@@ -459,9 +522,10 @@ void SlamPipeline::reset() {
   if (was_localizing) {
     // The released map is cleared below: it is the mapping run's empty map.
     releaseLocalizer("reset");
-    // The map is gone: the TUM header must not name it.
-    localization_ = {};
   }
+  // The map is gone, also after a switch back to mapping: a saved run must not
+  // name it.
+  localization_ = {};
   resetEstimator();
   resetPoseGraph();
   resetHistory();
@@ -507,6 +571,8 @@ void SlamPipeline::resetHistory() {
   // mapping (from localization too; no seed scans, see init_scan_count_).
   background_.clear();
   segment_ = {};
+  finished_graph_ = {};
+  keyframe_images_.clear();
   mode_segments_.assign(1, ModeSegment{SlamMode::Mapping, std::nullopt});
 }
 

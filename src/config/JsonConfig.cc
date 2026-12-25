@@ -11,6 +11,7 @@
 #include <iostream>
 #include <limits>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 
 namespace mslam {
@@ -382,21 +383,33 @@ void count(Section &block, const char *key, unsigned int &value) {
   block.count(key, value, 0, 1000000000);
 }
 
-// The map and the hint. `config_dir` is the directory of the config file: a
-// relative `map` is relative to it, not to the working directory.
+// The optional path at @p key; empty without it. A relative one is relative to
+// @p directory, that of the config file, not to the working directory.
+std::string parsePath(Section &block, const char *key,
+                      const std::filesystem::path &directory) {
+  const Json::Value &node = block.at(key);
+  if (node.isNull()) {
+    return {};
+  }
+  if (!node.isString()) {
+    block.invalid(key, "a path string");
+  }
+  std::filesystem::path path = node.asString();
+  // It would name a folder "~" beside the config file.
+  if (path == "~" || path.string().starts_with("~/")) {
+    block.invalid(key, "a path (~ is not expanded)");
+  }
+  if (!path.empty() && path.is_relative()) {
+    path = directory / path;
+  }
+  return path.string();
+}
+
+// The map and the hint.
 void parseLocalizationStart(Section &block,
                             const std::filesystem::path &config_dir,
                             LocalizationParameters &loc) {
-  if (const Json::Value &node = block.at("map"); !node.isNull()) {
-    if (!node.isString()) {
-      block.invalid("map", "a path string");
-    }
-    std::filesystem::path map = node.asString();
-    if (!map.empty() && map.is_relative()) {
-      map = config_dir / map;
-    }
-    loc.map = map.string();
-  }
+  loc.map = parsePath(block, "map", config_dir);
 
   if (const Json::Value &node = block.at("initial_pose"); !node.isNull()) {
     std::array<double, 4> pose{};
@@ -528,17 +541,15 @@ void rejectRemovedKeys(const Section &root, const Section &slam) {
   }
 }
 
-} // namespace
-
 // The order of the calls is the order in which errors are reported.
-SlamConfiguration loadConfig(const std::filesystem::path &path) {
-  Json::Value json;
-  std::ifstream file(path);
-  file >> json;
+SlamConfiguration parseRoot(Json::Value &json,
+                            const std::filesystem::path &directory,
+                            const std::filesystem::path &map_directory) {
   Section root(json);
 
   SlamConfiguration config;
   parseTopLevel(root, config);
+  config.runs_folder = parsePath(root, "runs_folder", directory);
   parsePreprocessor(root.section("preprocessor"), config);
   validateDeskewTranslation(config);
   parseMap(root.section("map"), config.map_parameters);
@@ -549,7 +560,7 @@ SlamConfiguration loadConfig(const std::filesystem::path &path) {
   // Parsed in every mode, so a typo is found before a runtime switch needs the
   // block.
   config.localization =
-      parseLocalization(root.section("localization"), path.parent_path());
+      parseLocalization(root.section("localization"), map_directory);
   validateLocalization(config);
   // Keyframe mini maps are thinned at the registration map's resolution (there
   // is no separate pose_graph key for it).
@@ -564,6 +575,48 @@ SlamConfiguration loadConfig(const std::filesystem::path &path) {
                              std::to_string(config.parameters.opt_iterations));
   }
   return config;
+}
+
+// Sets the member the dotted `key` names, making the objects on the way.
+void setMember(Json::Value &json, std::string_view key,
+               const Json::Value &value) {
+  const std::size_t dot = key.find('.');
+  if (dot == std::string_view::npos) {
+    json[std::string(key)] = value;
+    return;
+  }
+  setMember(json[std::string(key.substr(0, dot))], key.substr(dot + 1), value);
+}
+
+} // namespace
+
+std::string readConfigText(const std::filesystem::path &path) {
+  std::ifstream file(path, std::ios::binary);
+  std::ostringstream text;
+  if (!file || !(text << file.rdbuf())) {
+    Json::throwRuntimeError("cannot read the config file " + path.string());
+  }
+  return std::move(text).str();
+}
+
+SlamConfiguration parseConfig(const std::string &text,
+                              const std::filesystem::path &directory,
+                              std::span<const ConfigOverride> overrides) {
+  Json::Value json;
+  std::istringstream stream(text);
+  stream >> json;
+  std::filesystem::path map_directory = directory;
+  for (const ConfigOverride &override : overrides) {
+    setMember(json, override.key, override.value);
+    if (override.key == "localization.map") {
+      map_directory.clear();
+    }
+  }
+  return parseRoot(json, directory, map_directory);
+}
+
+SlamConfiguration loadConfig(const std::filesystem::path &path) {
+  return parseConfig(readConfigText(path), path.parent_path());
 }
 
 } // namespace mslam

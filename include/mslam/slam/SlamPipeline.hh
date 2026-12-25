@@ -5,7 +5,9 @@
 #include "mslam/map/LocalizationMap.hh"
 #include "mslam/slam/ImuExtrinsic.hh"
 #include "mslam/slam/ImuScanSync.hh"
+#include "mslam/slam/KeyframeImages.hh"
 #include "mslam/slam/Preprocessor.hh"
+#include "mslam/slam/RunGraph.hh"
 #include "mslam/slam/ScanTrajectory.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamOutput.hh"
@@ -83,6 +85,14 @@ struct LocalizationStart {
   /// The aligner. Null: the real InitialAligner of the config's `init_*` keys
   /// with `slam.num_threads` threads. Tests inject a scripted one.
   std::unique_ptr<IInitialAligner> aligner;
+};
+
+/// The run so far, all of one moment (SlamPipeline::snapshot()).
+struct RunSnapshot {
+  std::vector<StampedPose> trajectory; ///< one row per scan record
+  RunGraph graph;                      ///< runGraph() with the open keyframe
+  /// The map in the map frame: its clouds in order, shared.
+  std::vector<std::shared_ptr<const PointCloud>> map;
 };
 
 /**
@@ -208,6 +218,16 @@ public:
   /// as it is.
   void pushImu(const msensor::IMUData &imu);
 
+  /// A camera frame (never null), for the image of the keyframe whose scans it
+  /// was taken during; in any order with the scans (KeyframeImages). It never
+  /// moves a pose.
+  void pushFrame(std::shared_ptr<const msensor::CameraFrame> frame) {
+    keyframe_images_.addFrame(std::move(frame));
+  }
+  /// The frames pushed since the start or the last reset(), matched against the
+  /// scans given to processSyncedScan().
+  const KeyframeImages &keyframeImages() const { return keyframe_images_; }
+
   /// True if the IMU stream has reached the end of @p scan, i.e. the scan's
   /// window is complete. Always true when the IMU is disabled or the
   /// preprocessor has no `points_per_second` (no scan end to wait for).
@@ -257,6 +277,16 @@ public:
   std::shared_ptr<const PoseGraphResult> backendResult() const {
     return graph_ ? graph_->backend().latestResult() : nullptr;
   }
+  /// The keyframes and edges of the run since the start or the last reset(),
+  /// over all its mapping segments: those of the segments a switch to
+  /// localization ended, then the current back end's latest result. Final
+  /// after finish(). Empty for the odometry strategy. The clouds and images are
+  /// shared.
+  RunGraph runGraph() const;
+  /// What finish() would leave to save, without finishing, changing or waiting
+  /// for anything; it differs from that only when the loop check of the open
+  /// keyframe would find a loop. nullopt while the back end is behind.
+  std::optional<RunSnapshot> snapshot() const;
   /// Correction of the odom frame into the map frame (identity for odometry).
   const Eigen::Affine3d &mapFromOdom() const;
 
@@ -334,7 +364,7 @@ private:
   using Clouds = PoseGraphPublisher::Clouds;
 
   /// What the localization runs leave behind, apart from the Localizer. A
-  /// reset() that leaves localization restores the defaults.
+  /// reset() restores the defaults.
   struct LocalizationRun {
     std::string map_path; ///< LocalizationStart::map_path and map_hash
     std::string map_hash;
@@ -356,6 +386,17 @@ private:
     /// Points published, to refuse a freeze of nothing.
     std::size_t points = 0;
   };
+
+  /// The map in the map frame: the background, then the current segment's
+  /// clouds, those of @p result with a back end (null: none).
+  Clouds mapClouds(const PoseGraphResult *result) const;
+
+  /// runGraph() with the current back end at @p result (null: none).
+  RunGraph runGraph(const PoseGraphResult *result) const;
+
+  /// Tells the keyframe images of @p scan, just processed; @p records: the
+  /// records there were before it.
+  void addImageScan(const Scan &scan, std::size_t records);
 
   // Construction.
   void startMapping();
@@ -499,6 +540,11 @@ private:
   Clouds background_;
   Segment segment_;
   std::vector<ModeSegment> mode_segments_;
+  /// The graphs of the mapping segments that a switch to localization ended
+  /// (runGraph()).
+  RunGraph finished_graph_;
+  /// The images of the run's keyframes, and the frames waiting for their scan.
+  KeyframeImages keyframe_images_;
 
   /// Set only with the pose-graph strategy while mapping.
   std::unique_ptr<PoseGraphPublisher> graph_;

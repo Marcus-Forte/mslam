@@ -12,6 +12,7 @@
 
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <utility>
 
@@ -51,10 +52,11 @@ public:
 /// processSyncedScan() and does what the caller does around it. Returning
 /// false ends the replay: nothing more reaches the pipeline. Either way the
 /// pipeline is finished (SlamPipeline::finish()) before the call returns.
+/// @p with_frames: the recording's camera frames go to pushFrame().
 template <typename Process>
 void replayThroughPipeline(SlamPipeline &pipeline,
                            const std::filesystem::path &recording,
-                           Process &&process) {
+                           Process &&process, bool with_frames = false) {
   std::deque<Scan> pending;
   bool stopped = false;
   const auto drain = [&](bool flush) {
@@ -64,6 +66,15 @@ void replayThroughPipeline(SlamPipeline &pipeline,
       pending.pop_front();
     }
   };
+  std::function<void(msensor::CameraFrame &&)> on_frame;
+  if (with_frames) {
+    on_frame = [&](msensor::CameraFrame &&frame) {
+      if (!stopped) {
+        pipeline.pushFrame(
+            std::make_shared<const msensor::CameraFrame>(std::move(frame)));
+      }
+    };
+  }
   replayRecording(
       recording,
       [&](const msensor::IMUData &imu) {
@@ -77,7 +88,8 @@ void replayThroughPipeline(SlamPipeline &pipeline,
           pending.push_back(std::move(scan));
           drain(false);
         }
-      });
+      },
+      on_frame);
   drain(true);
   pipeline.finish(); // pose graph: seal the last keyframe (no-op otherwise)
 }

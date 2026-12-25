@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iosfwd>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -52,6 +53,11 @@ std::uintmax_t plyFileSize(std::size_t num_points,
 std::uintmax_t writePlyPointCloud(std::ostream &out,
                                   std::span<const PointCloud> chunks,
                                   std::span<const std::string> comments = {});
+/// The same file for shared clouds; a null one adds nothing.
+std::uintmax_t
+writePlyPointCloud(std::ostream &out,
+                   std::span<const std::shared_ptr<const PointCloud>> chunks,
+                   std::span<const std::string> comments = {});
 
 /// Writes `cloud` to `path` (overwriting), with the header @p comments as
 /// above. Throws std::runtime_error if the file cannot be opened or written,

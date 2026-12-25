@@ -326,7 +326,44 @@ TEST(OwnedMapBuilder, KeyframeBuilderReportsTheNewlyOwnedPointsPerScan) {
   EXPECT_EQ(fresh.size(), 2U);
   // The open keyframe owns just those two.
   EXPECT_EQ(builder.openMiniMap().size(), 2U);
-  EXPECT_EQ(builder.openView().size(), 10U);
+  EXPECT_EQ(builder.openKeyframe().view->size(), 10U);
+}
+
+TEST(KeyframeBuilder, TheOpenKeyframeIsWhatFinishHandsOut) {
+  for (const unsigned int per_voxel : {1U, 3U}) {
+    SCOPED_TRACE(per_voxel);
+    auto settings = parameters(0.5, 3.0, 0.0);
+    settings.max_points_per_voxel = per_voxel;
+    KeyframeBuilder builder(settings);
+    // The second keyframe is open: owned and seen points differ.
+    builder.onScan(0, poseAt(0.0), wall(8, 0.0));
+    builder.onScan(kStep, poseAt(0.7, 0.1), wall(8, 0.0));
+    builder.onScan(2 * kStep, poseAt(0.8, 0.1),
+                   joined(wall(8, 0.01), wall(3, 9.0)));
+
+    const mslam::SealedKeyframe open = builder.openKeyframe();
+    ASSERT_TRUE(builder.hasOpenKeyframe());
+    const auto sealed = builder.finish();
+    ASSERT_TRUE(sealed.has_value());
+    EXPECT_EQ(open.stamp_ns, sealed->stamp_ns);
+    EXPECT_EQ(open.last_stamp_ns, sealed->last_stamp_ns);
+    EXPECT_EQ(open.scan_count, sealed->scan_count);
+    EXPECT_EQ(open.close_reason, sealed->close_reason);
+    EXPECT_TRUE(open.pose_odom.matrix() == sealed->pose_odom.matrix());
+    const auto same = [](const PointCloud &a, const PointCloud &b) {
+      ASSERT_EQ(a.size(), b.size());
+      for (std::size_t i = 0; i < a.size(); ++i) {
+        EXPECT_EQ(a[i].x, b[i].x) << i;
+        EXPECT_EQ(a[i].y, b[i].y) << i;
+        EXPECT_EQ(a[i].z, b[i].z) << i;
+        EXPECT_EQ(a[i].intensity, b[i].intensity) << i;
+      }
+    };
+    ASSERT_FALSE(open.mini_map->empty());
+    EXPECT_NE(open.view->size(), open.mini_map->size());
+    same(*open.view, *sealed->view);
+    same(*open.mini_map, *sealed->mini_map);
+  }
 }
 
 TEST(OwnedMapBuilder, FinishThenTheNextScanOpensANewKeyframe) {

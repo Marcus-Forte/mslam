@@ -6,6 +6,7 @@
 #include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/localization/Localizer.hh"
+#include "mslam/slam/run/RunWriter.hh"
 
 #include <Eigen/Dense>
 #include <gtest/gtest.h>
@@ -205,6 +206,28 @@ TEST_F(LoaderTest, AnUnreadableOrEmptyMapIsAnErrorNamingTheFile) {
                std::runtime_error);
   EXPECT_THROW(mslam::loadLocalizationMap(configFor(""), *silentLogger()),
                std::runtime_error);
+}
+
+TEST_F(LoaderTest, ARunFolderLoadsAsItsMap) {
+  mslam::RunData run;
+  run.trajectory = {{1, Eigen::Affine3d::Identity()}};
+  run.has_map = true;
+  run.map = {
+      std::make_shared<const mslam::PointCloud>(test::sampleRoom(400.0F, 1))};
+  const auto folder = dir_ / "run";
+  {
+    mslam::RunWriter writer(folder);
+    writer.save(run);
+  }
+  const auto from_folder =
+      mslam::loadLocalizationMap(configFor(folder), *silentLogger());
+  const auto from_ply = mslam::loadLocalizationMap(
+      configFor(folder / "map.ply"), *silentLogger());
+  EXPECT_EQ(from_folder.start.map_path, (folder / "map.ply").string());
+  EXPECT_EQ(from_folder.start.map_hash, from_ply.start.map_hash);
+  EXPECT_EQ(from_folder.points_read, from_ply.points_read);
+  EXPECT_EQ(from_folder.start.map.statistics().points_kept,
+            from_ply.start.map.statistics().points_kept);
 }
 
 TEST(StartHints, AreTheConfigsPoseWithItsTwoSigmas) {

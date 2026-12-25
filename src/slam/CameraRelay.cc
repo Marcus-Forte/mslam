@@ -1,5 +1,6 @@
 #include "mslam/slam/CameraRelay.hh"
 
+#include "mslam/slam/CameraFrames.hh"
 #include "remote_camera_client.hh"
 
 #include <algorithm>
@@ -61,12 +62,12 @@ bool CameraRelay::isOpened() const {
 void CameraRelay::release() { stopSampling(); }
 
 void CameraRelay::onFrame(const sensors::CameraStreamReply &reply) {
-  const std::string &image = reply.image_data();
-  if (reply.encoding() != sensors::MJPEG || image.empty()) {
+  if (!isUsableFrame(reply)) {
     if (!unusable_reported_ && logger_) {
       logger_->warn("Camera {}: ignoring frames that are not MJPEG or are "
                     "empty (encoding {}, {} bytes)",
-                    address_, static_cast<int>(reply.encoding()), image.size());
+                    address_, static_cast<int>(reply.encoding()),
+                    reply.image_data().size());
     }
     unusable_reported_ = true;
     return;
@@ -75,10 +76,7 @@ void CameraRelay::onFrame(const sensors::CameraStreamReply &reply) {
   if (!callback_.hasCallback()) {
     return; // nobody watches: don't copy the image
   }
-  callback_.emit(msensor::CameraFrame{
-      .header = {.timestamp = reply.header().timestamp(),
-                 .sequence_number = reply.header().sequence_number()},
-      .jpeg = {image.begin(), image.end()}});
+  callback_.emit(toCameraFrame(reply));
 }
 
 void CameraRelay::record(const sensors::CameraStreamReply &reply) {

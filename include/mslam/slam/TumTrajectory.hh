@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mslam/config/Configuration.hh"
+#include "mslam/slam/RunGraph.hh"
 #include "mslam/slam/ScanTrajectory.hh"
 
 #include <cstddef>
@@ -57,11 +58,23 @@ struct TumExportInfo {
   std::size_t points_deskewed = 0;
 };
 
-/// The header of a finished run: @p config as it was run, the pipeline's
-/// records, back-end result and preprocessing counters.
+/// @p config with the start mode and the loaded map the pipeline has now: a
+/// Reset turns a localization run into a mapping run that no longer has the
+/// map. What the headers of a run's files are made from.
+SlamConfiguration startConfiguration(SlamConfiguration config,
+                                     const SlamPipeline &pipeline);
+
+/// The header of a finished run: startConfiguration() of @p config, the
+/// pipeline's records, back-end result and preprocessing counters.
 TumExportInfo describeTumExport(const SlamConfiguration &config,
                                 std::string config_path,
                                 const SlamPipeline &pipeline);
+/// The same, with the counts of @p graph in place of the pipeline's runGraph():
+/// for a header of a run that is still going on.
+TumExportInfo describeTumExport(const SlamConfiguration &config,
+                                std::string config_path,
+                                const SlamPipeline &pipeline,
+                                const RunGraph &graph);
 
 /// The `# ...` lines (without the line break) for @p info, in file order. The
 /// line `# deskew = <mode>: ...` starts with a stable token that tools read:
@@ -69,6 +82,10 @@ TumExportInfo describeTumExport(const SlamConfiguration &config,
 /// stamp), `rotation-only` (the translation of each pose lags its rotation by
 /// about half a scan) or `off` (each pose is an average over the scan).
 std::vector<std::string> tumHeaderLines(const TumExportInfo &info);
+
+/// The `x y z qx qy qz qw` of a row, @p separator between them: 9 decimals,
+/// the quaternion normalised with qw >= 0.
+std::string formatTumPose(const Eigen::Affine3d &pose, char separator);
 
 /// Writes the header lines and one row `t x y z qx qy qz qw` per pose: exactly
 /// 8 columns, `t` in seconds formatted from the integer nanoseconds (never a

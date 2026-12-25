@@ -247,14 +247,17 @@ public:
   /// The open keyframe's owned voxels so far, in its own frame: what the
   /// output shows of it until it is sealed.
   PointCloud openMiniMap() const { return owned_.snapshot(); }
-  /// Everything the open keyframe saw so far, in its own frame.
-  PointCloud openView() const { return mini_map_.snapshot(); }
+  /// What finish() would hand out now, without closing anything (copies of the
+  /// two clouds). Only when hasOpenKeyframe().
+  SealedKeyframe openKeyframe() const;
   std::size_t openScanCount() const { return mini_map_.scanCount(); }
 
   void reset();
 
 private:
   SealedKeyframe sealOpen(CloseReason reason);
+  /// The open keyframe without its clouds.
+  SealedKeyframe describeOpen(CloseReason reason) const;
 
   KeyframeSelector selector_;
   MiniMapBuilder mini_map_; ///< the view

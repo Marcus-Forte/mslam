@@ -21,6 +21,10 @@
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/slam/TumTrajectory.hh"
+#include "mslam/slam/run/RunFolder.hh"
+#include "mslam/slam/run/RunSaver.hh"
+#include "mslam/slam/run/RunWriter.hh"
+#include "mslam/utils/FileHash.hh"
 
 #include <spdlog/spdlog.h>
 
@@ -35,6 +39,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -46,30 +51,33 @@ using mslam::bench::SlamBenchOptions;
 using mslam::bench::toMs;
 
 /// The run's output: the published map increments, in order (only with
-/// --save-map; what the history of MapStream holds). The chunks are moved in,
-/// so the per-scan cost does not depend on the map size.
+/// --save-map; what the history of MapStream holds). The chunks are moved or
+/// shared in, so the per-scan cost does not depend on the map size.
 class BenchOutput final : public mslam::replay::SilentOutput {
 public:
   explicit BenchOutput(bool collect_map) : collect_map_(collect_map) {}
 
   void updateMapIncrement(mslam::PointCloud increment) override {
     if (collect_map_) {
-      chunks_.push_back(std::move(increment));
+      chunks_.push_back(
+          std::make_shared<const mslam::PointCloud>(std::move(increment)));
     }
   }
   void updateMapIncrement(
       std::shared_ptr<const mslam::PointCloud> increment) override {
     if (collect_map_) {
-      chunks_.push_back(*increment);
+      chunks_.push_back(std::move(increment));
     }
   }
   void reset() override { chunks_.clear(); }
 
-  std::span<const mslam::PointCloud> chunks() const { return chunks_; }
+  std::span<const std::shared_ptr<const mslam::PointCloud>> chunks() const {
+    return chunks_;
+  }
 
 private:
   bool collect_map_;
-  std::vector<mslam::PointCloud> chunks_;
+  std::vector<std::shared_ptr<const mslam::PointCloud>> chunks_;
 };
 
 /// The map a run starts from. A localization start tracks in the frozen fine
@@ -98,6 +106,79 @@ Eigen::Affine3d publishedPose(const mslam::SlamPipeline &pipeline,
   return Eigen::Affine3d(pipeline.mapFromOdom() * slam.getTransform());
 }
 
+/// --save-run-at: the saves of one repetition, taken through a RunSaver. The
+/// folders are made at once, so that a bad path fails before a long run.
+class TimedSaves {
+public:
+  TimedSaves(const std::vector<mslam::bench::SaveAt> &saves,
+             const mslam::SlamConfiguration &config,
+             const mslam::ConfigSource &source,
+             const mslam::RunSource &recording,
+             std::shared_ptr<spdlog::logger> logger)
+      : saves_(saves), saver_(config, source, recording, std::move(logger)) {
+    for (const auto &save : saves_) {
+      writers_.push_back(std::make_unique<mslam::RunWriter>(save.folder));
+    }
+  }
+
+  /// Takes the save due before scan @p scan, if any, and leaves it being
+  /// written.
+  void before(std::size_t scan, const mslam::SlamPipeline &pipeline) {
+    if (next_ == saves_.size() || saves_[next_].scan != scan) {
+      return;
+    }
+    report(); // one save at a time
+    saver_.request(std::move(writers_[next_++]));
+    writing_ = scan;
+    while (!saver_.poll(pipeline)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
+  /// After the replay: the last line, and the scans it did not reach. False if
+  /// a save failed.
+  bool finish() {
+    report();
+    for (std::size_t i = next_; i < saves_.size(); ++i) {
+      std::fprintf(stderr,
+                   "warning: the recording does not reach scan %zu: %s is not "
+                   "saved\n",
+                   saves_[i].scan, saves_[i].folder.c_str());
+    }
+    writers_.clear();
+    return !failed_;
+  }
+
+private:
+  /// Waits for the save being written and prints its line.
+  void report() {
+    if (!writing_) {
+      return;
+    }
+    const mslam::SaveOutcome outcome = saver_.wait().value();
+    if (!outcome.error.empty()) {
+      std::fprintf(stderr, "error: cannot save the run at %zu: %s\n", *writing_,
+                   outcome.error.c_str());
+      failed_ = true;
+    } else {
+      const mslam::RunCounts &counts = outcome.counts;
+      std::printf("run at %zu: %s poses=%zu map_points=%zu keyframes=%zu "
+                  "loop_closures=%zu images=%zu copy_ms=%.2f\n",
+                  *writing_, outcome.folder.c_str(), counts.poses,
+                  counts.map_points, counts.keyframes, counts.loop_closures,
+                  counts.images, outcome.copy_ms);
+    }
+    writing_.reset();
+  }
+
+  const std::vector<mslam::bench::SaveAt> &saves_;
+  std::vector<std::unique_ptr<mslam::RunWriter>> writers_;
+  mslam::RunSaver saver_;
+  std::size_t next_ = 0;
+  std::optional<std::size_t> writing_; ///< the scan of the save not reported
+  bool failed_ = false;
+};
+
 /// One repetition: an estimator and a pipeline of its own, the recording
 /// replayed through them, and what that collected.
 class Repetition {
@@ -106,21 +187,24 @@ public:
   /// takes the map.
   Repetition(const mslam::SlamConfiguration &config,
              const std::shared_ptr<spdlog::logger> &logger,
-             const SlamBenchOptions &options)
-      : options_(options), start_(loadStartMap(config, *logger)),
+             const SlamBenchOptions &options, TimedSaves *saves)
+      : options_(options), saves_(saves), start_(loadStartMap(config, *logger)),
         slam_(logger, config, start_.registration_map),
         output_(options.save_map_path.has_value()),
         pipeline_(slam_, config, logger, output_,
                   std::move(start_.localization)) {}
 
-  /// Replays the whole recording, timed, with the switches of --switch.
+  /// Replays the whole recording, timed, with the switches of --switch and the
+  /// saves of --save-run-at.
   void play() {
     const auto wall_start = Clock::now();
-    mslam::replay::replayThroughPipeline(pipeline_, options_.recording_path,
-                                         [this](const mslam::Scan &scan) {
-                                           process(scan);
-                                           return true;
-                                         });
+    mslam::replay::replayThroughPipeline(
+        pipeline_, options_.recording_path,
+        [this](const mslam::Scan &scan) {
+          process(scan);
+          return true;
+        },
+        options_.save_run_path.has_value() || !options_.saves.empty());
     total_ms_ = toMs(std::chrono::duration_cast<std::chrono::nanoseconds>(
         Clock::now() - wall_start));
   }
@@ -135,6 +219,9 @@ public:
 
 private:
   void process(const mslam::Scan &scan) {
+    if (saves_ != nullptr) {
+      saves_->before(processed_ + 1, pipeline_);
+    }
     applySwitches();
     // The seed scans are inserted at the identity pose, not registered: the
     // state after them is no pose of theirs, so they get no row. In
@@ -165,6 +252,7 @@ private:
   }
 
   const SlamBenchOptions &options_;
+  TimedSaves *saves_; ///< null: none in this repetition
   StartMap start_;
   mslam::Slam slam_;
   BenchOutput output_;
@@ -211,6 +299,7 @@ struct OutputFiles {
   std::ofstream map;
   std::ofstream trajectory;
   std::ofstream tum;
+  std::optional<mslam::RunWriter> run;
 };
 
 std::ofstream openForWriting(const std::string &path,
@@ -231,18 +320,9 @@ void writeTum(const SlamBenchOptions &options,
   const auto graph = pipeline.backendResult();
   const auto rows =
       mslam::resolveTrajectory(pipeline.scanRecords(), graph.get());
-  try {
-    mslam::writeTumTrajectory(
-        file,
-        mslam::describeTumExport(config, options.config_path.c_str(), pipeline),
-        rows);
-    file.close();
-  } catch (const std::exception &error) {
-    throw std::runtime_error("writing " + path + ": " + error.what());
-  }
-  if (!file) {
-    throw std::runtime_error("writing " + path + " failed");
-  }
+  mslam::writeTrajectoryFile(
+      file, path,
+      mslam::describeTumExport(config, options.config_path, pipeline), rows);
   std::printf("tum: %s rows=%zu\n", path.c_str(), rows.size());
   if (graph) {
     mslam::bench::printSeams(pipeline.scanRecords(), rows);
@@ -264,28 +344,75 @@ void writeTrajectory(const std::string &path, const std::string &rows,
 
 /// --save-map: every published increment, concatenated.
 void writeMap(const SlamBenchOptions &options,
-              const mslam::SlamConfiguration &config, const BenchOutput &output,
-              std::ofstream &file) {
+              const mslam::SlamConfiguration &config,
+              const Repetition &repetition, std::ofstream &file) {
   const std::string &path = *options.save_map_path;
+  const auto chunks = repetition.output().chunks();
   std::size_t points = 0;
-  for (const auto &chunk : output.chunks()) {
-    points += chunk.size();
+  for (const auto &chunk : chunks) {
+    points += chunk->size();
   }
-  try {
-    const auto bytes = mslam::writePlyPointCloud(
-        file, output.chunks(),
-        mslam::mapProvenanceComments(config, options.recording_path.c_str(),
-                                     options.config_path.c_str()));
-    file.close();
-    std::printf("map: %s points=%zu size=%ju bytes\n", path.c_str(), points,
-                static_cast<std::uintmax_t>(bytes));
-  } catch (const std::exception &error) {
-    throw std::runtime_error("writing " + path + ": " + error.what());
+  const auto bytes = mslam::writeMapFile(
+      file, path, chunks,
+      mslam::mapProvenanceComments(
+          mslam::startConfiguration(config, repetition.pipeline()),
+          options.recording_path, options.config_path));
+  std::printf("map: %s points=%zu size=%ju bytes\n", path.c_str(), points,
+              static_cast<std::uintmax_t>(bytes));
+}
+
+/// --save-run: the whole run as one folder.
+void saveRun(const mslam::SlamConfiguration &config,
+             const mslam::ConfigSource &source,
+             const mslam::RunSource &recording, const Repetition &repetition,
+             mslam::RunWriter &writer) {
+  // After finish() the back end is never behind.
+  const mslam::RunData run =
+      mslam::collectRun(repetition.pipeline(), config, source, recording)
+          .value();
+  if (const auto warning = mslam::cameraClockWarning(
+          repetition.pipeline().keyframeImages().counts())) {
+    std::fprintf(stderr, "warning: %s\n", warning->c_str());
   }
+  const mslam::RunCounts counts = writer.save(run);
+  std::printf("run: %s poses=%zu map_points=%zu keyframes=%zu "
+              "loop_closures=%zu images=%zu\n",
+              writer.folder().c_str(), counts.poses, counts.map_points,
+              counts.keyframes, counts.loop_closures, counts.images);
 }
 
 int runBench(const SlamBenchOptions &options) {
+  const auto [config, source] = mslam::bench::configure(options);
+  // Refuse a run that cannot be exported before any file is opened: opening
+  // truncates.
+  const auto refuseExport = [&config](const char *option) {
+    if (const auto refusal = mslam::tumExportRefusal(config)) {
+      throw std::runtime_error(std::string(option) + ": " + *refusal);
+    }
+  };
+  if (options.tum_path) {
+    refuseExport("--tum");
+  }
+  for (const auto *file :
+       {&options.save_map_path, &options.tum_path, &options.trajectory_path}) {
+    if (*file) {
+      mslam::refuseToOverwriteRunFile(**file);
+    }
+  }
+  if (options.save_map_path) {
+    mslam::refuseToOverwriteLoadedMap(*options.save_map_path, config);
+  }
   OutputFiles files;
+  mslam::RunSource recording{
+      .live = false, .name = options.recording_path, .hash = {}};
+  if (options.save_run_path || !options.saves.empty()) {
+    refuseExport(options.save_run_path ? "--save-run" : "--save-run-at");
+    mslam::checkConfigSource(config, source);
+    recording.hash = mslam::fnv1a64HexOfFile(options.recording_path);
+  }
+  if (options.save_run_path) {
+    files.run.emplace(*options.save_run_path);
+  }
   if (options.save_map_path) {
     files.map = openForWriting(*options.save_map_path,
                                std::ios::binary | std::ios::trunc);
@@ -293,23 +420,28 @@ int runBench(const SlamBenchOptions &options) {
   if (options.trajectory_path) {
     files.trajectory = openForWriting(*options.trajectory_path);
   }
-  const auto config = mslam::bench::configure(options);
-  // Same: refuse a run that cannot be exported before it starts.
   if (options.tum_path) {
-    if (const auto refusal = mslam::tumExportRefusal(config)) {
-      throw std::runtime_error("--tum: " + *refusal);
-    }
     files.tum = openForWriting(*options.tum_path);
   }
 
   auto logger = spdlog::default_logger();
   logger->set_level(options.log_level.value_or(spdlog::level::off));
+  std::optional<TimedSaves> saves;
+  if (!options.saves.empty()) {
+    saves.emplace(options.saves, config, source, recording, logger);
+  }
+  bool saved = true;
 
   for (int run = 0; run < options.repeats; ++run) {
-    Repetition repetition(config, logger, options);
+    const bool last = run == options.repeats - 1;
+    Repetition repetition(config, logger, options,
+                          last && saves ? &*saves : nullptr);
     repetition.play();
+    if (last && saves) {
+      saved = saves->finish();
+    }
     printRun(run, repetition, config, !options.switches.empty());
-    if (run != options.repeats - 1) {
+    if (!last) {
       continue;
     }
     if (options.tum_path) {
@@ -320,10 +452,13 @@ int runBench(const SlamBenchOptions &options) {
                       files.trajectory);
     }
     if (options.save_map_path) {
-      writeMap(options, config, repetition.output(), files.map);
+      writeMap(options, config, repetition, files.map);
+    }
+    if (files.run) {
+      saveRun(config, source, recording, repetition, *files.run);
     }
   }
-  return 0;
+  return saved ? 0 : 1;
 }
 
 } // namespace

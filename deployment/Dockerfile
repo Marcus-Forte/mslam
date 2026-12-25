@@ -6,7 +6,9 @@ COPY . .
 # Raspberry Pi 5 (Cortex-A76) build with GCC (the presets set the compiler).
 # Override with e.g. --build-arg PRESET=gcc.
 ARG PRESET=pi5
-RUN cmake --preset ${PRESET} -DBUILD_TESTING=OFF && \
+# The commit a saved run records (the context has no .git); empty: unknown.
+ARG MSLAM_COMMIT
+RUN cmake --preset ${PRESET} -DBUILD_TESTING=OFF -DMSLAM_COMMIT="${MSLAM_COMMIT}" && \
     cmake --build --preset build-${PRESET} && \
     cmake --install build/${PRESET}
 

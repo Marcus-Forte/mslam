@@ -384,17 +384,10 @@ std::string plyHeader(std::size_t num_points,
          std::string(k_ply_properties);
 }
 
-} // namespace
-
-std::uintmax_t plyFileSize(std::size_t num_points,
-                           std::span<const std::string> comments) {
-  return plyHeader(num_points, comments).size() +
-         static_cast<std::uintmax_t>(num_points) * sizeof(Point);
-}
-
-std::uintmax_t writePlyPointCloud(std::ostream &out,
-                                  std::span<const PointCloud> chunks,
-                                  std::span<const std::string> comments) {
+// The binary PLY of @p chunks, in order.
+std::uintmax_t writePly(std::ostream &out,
+                        std::span<const std::span<const Point>> chunks,
+                        std::span<const std::string> comments) {
   std::size_t num_points = 0;
   for (const auto &chunk : chunks) {
     num_points += chunk.size();
@@ -411,6 +404,35 @@ std::uintmax_t writePlyPointCloud(std::ostream &out,
   }
   return header.size() +
          static_cast<std::uintmax_t>(num_points) * sizeof(Point);
+}
+
+} // namespace
+
+std::uintmax_t plyFileSize(std::size_t num_points,
+                           std::span<const std::string> comments) {
+  return plyHeader(num_points, comments).size() +
+         static_cast<std::uintmax_t>(num_points) * sizeof(Point);
+}
+
+std::uintmax_t writePlyPointCloud(std::ostream &out,
+                                  std::span<const PointCloud> chunks,
+                                  std::span<const std::string> comments) {
+  const std::vector<std::span<const Point>> views(chunks.begin(), chunks.end());
+  return writePly(out, views, comments);
+}
+
+std::uintmax_t
+writePlyPointCloud(std::ostream &out,
+                   std::span<const std::shared_ptr<const PointCloud>> chunks,
+                   std::span<const std::string> comments) {
+  std::vector<std::span<const Point>> views;
+  views.reserve(chunks.size());
+  for (const auto &chunk : chunks) {
+    if (chunk) {
+      views.emplace_back(*chunk);
+    }
+  }
+  return writePly(out, views, comments);
 }
 
 std::uintmax_t writePlyPointCloud(const std::filesystem::path &path,

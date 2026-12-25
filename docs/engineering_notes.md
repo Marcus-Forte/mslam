@@ -353,6 +353,147 @@ estimator, and the poses of every recording stay equal to the last digit.
 
 - Trajectory export (TUM, 2026-12-07): `bench_slam --tum <out.tum>` and `mslam -t <out.tum>` write one row per scan, `t x y z qx qy qz qw` (8 columns, the format `evo`'s TUM reader expects; not run through `evo`), in the loop-corrected map frame (odom frame for `odometry`); the readme has the section "Trajectory export (TUM)". `SlamPipeline::scanRecords()` holds a `ScanRecord{stamp_ns, T_odom_scan, keyframe_id, seed}` per scan that reaches the back-end step (recorded in `processScan` after the update and in `initScan`, with the identity for seeds; not in `processSyncedScan`; `reset()` clears them; about 150 B per scan). `stamp_ns` is `t_end` (the scan's last point, `registrationTimeNs`); `keyframe_id` is `PoseGraphBackend::sealedKeyframes()` right after `onScan` (-1 for odometry). `PoseGraphResult::poses_odom` (new, one per keyframe) with `poses` give `resolveTrajectory()` (`ScanTrajectory.hh/.cc`): `(poses[k] * inverseRigid(poses_odom[k])) * T_odom_scan`, `T_map_odom * T` for a keyframe not in the result yet, the odom pose for odometry or a null result; that grouping is `PoseGraphBackend`'s and `bench_slam`'s, so the last row equals the printed map pose bit for bit (tested: `NeighborhoodLoopClosure.TheExportedTrajectoryMatchesTheGraph`, `SlamPipelineRecords.*`). Writer, reader and header (`TumTrajectory.hh/.cc`, in `slam`, no protobuf; add a `TumExportInfo` field and a line in `tumHeaderLines()` when a convention changes, e.g. a translation deskew): `t` is formatted and parsed as integer ns, never through a double; the reader requires 8 finite fields, strictly increasing stamps and a quaternion norm within 1e-3 of 1, and names `file:line`; the writer writes a non-increasing file anyway, with a `# WARNING` line. `tumExportRefusal()`: refused before the run when `points_per_second` is 0 or the LiDAR is off. `Preprocessor::stats()` counts scans whose deskew found no IMU sample. `mslam -t` opens the file at start, and after `runner.run()` restores `SIG_DFL`, calls `finish()` (main.cc never did) and writes; a killed process writes nothing. The names `Trajectory`, `TrajectoryRow` and `parseTrajectoryCsv` are the `--trajectory` CSV of `DenseCloud.hh`, a different file. Measured 2026-12-07 (rotation-only deskew, before the 2026-12-08 default flip; current, 2026-12-08: `living_room_garden` pose graph 1129 rows, last row `0.044370475 -0.000735907 0.002387255`, 74 seams 0.327 / 1.123 / 9.918 mm and 0.097 / 0.662 / 10.993 mrad; `neighboorhood` with the 0.05 gate 5954 rows, last row `-0.280246542 0.839715010 -0.148251595`, 410 seams 0.092 / 0.097 / 29.494 mm and 0.046 / 0.077 / 10.393 mrad, the last rows equal to the printed map poses; where the largest seam is now was not looked at) (dev container, aarch64, GCC 16): `bench_slam` poses unchanged to the last digit on `living_room_garden` with `mslam.jsonc` and `mslam_pose_graph.jsonc` (odom and map); `living_room_garden` pose graph 1129 rows (10 seed), `neighboorhood` 5954 rows, last rows `0.043634741 -0.000511714 0.001797787` and `-0.285243254 0.836434214 -0.153361548` = the printed map poses; `seams:` (keyframe boundaries, `se3Log((T_map(s-1)^-1 T_map(s)) (T_odom(s-1)^-1 T_odom(s))^-1)`) min/median/max `living_room_garden` 74 seams 0.35/1.16/7.30 mm, 0.11/0.61/9.77 mrad, `neighboorhood` 409 seams 0.08/0.09/137.2 mm, 0.03/0.08/8.75 mrad (an independent numpy check of the largest, at scan 3574, gives 137.2 mm; the largest seams are at scan 3574, about 171 s, and scan 459, and the cause is not investigated); the translation of each pose lags its rotation by about half a scan until the deskew translation lands (it did on 2026-12-08, "Translation deskew" below).
 
+### Saved runs (`--save-run`, `runs_folder`)
+
+Built on 2026-12-25 from the backlog item of 2026-12-24 (its text:
+`git show 0c1e5c1:backlog.md`). User docs: readme "Saving a run"; design:
+`docs/arch.md` "Saved runs". Code: `include/mslam/slam/run/`
+(`RunWriter`, `RunSaver`, `RequestedSaves`, `RunFolder`), `slam/RunSaving.hh` (what the
+server knows of it), `slam/RunGraph.hh`, `slam/KeyframeImages.hh`,
+`slam/CameraFrames.hh`, `utils/FileHash.hh`, `utils/BuildInfo.hh` with
+`cmake/build_info.cmake`. Tests: `test_run_folder`, `test_run_saver` (also
+`RequestedSaves`), the `SlamServerSaveRun` cases of `test_slam_server`,
+`test_keyframe_images`, the `RunGraph`, snapshot and image cases of
+`test_slam_pipeline`, the snapshots of `test_pose_graph_backend`, `test_camera_relay`,
+`DenseCloudCli` (refused options), and the integration suite `SlamRunFolder`.
+
+- **Why a folder and not one file.** `viewer/` and `--map` read PLY,
+  `dense_cloud` reads TUM, and any program shows a JPEG; from a single file each
+  would need an export or a new reader. RTAB-Map keeps a session in one SQLite
+  file, GLIM and hdl_graph_slam write a folder. Not taken:
+  [LaMAR Capture](https://github.com/microsoft/lamar-benchmark/blob/main/CAPTURE.md)
+  (a folder too, but without a file for loop closures or for the recording and
+  configuration behind a run), [MCAP](https://mcap.dev) (for streams of messages:
+  it could replace `.pbscan`, not this folder) and E57 (a possible export for
+  surveying software).
+- **Why it exists.** Files used to be linked by name only: on 2026-12-13 the
+  trajectory behind a dense cloud was replaced by an empty one three minutes later.
+- **Same results.** 15 replays (odometry, pose graph, localization, switches,
+  msim) against a binary built from `0c1e5c1`: the printed figures, `--save-map`,
+  `--trajectory` and `--tum` are equal to the last digit, with and without
+  `--save-run`, and so is `register_scans`. One intended difference: the keyframe
+  count in the TUM header now covers every mapping stretch (`living_room_garden`
+  switched twice: 10 before, 59 now), because a switch released the back end and
+  the header counted only what came after it.
+- **Same folder.** Two replays give identical folders, also three with
+  `pose_graph.synchronous` off. `--threads 4` and `0` change nothing but the
+  override recorded in `run.json`.
+- **`map.ply` is not made from what was published.** With `synchronous` off the worker
+  may hand over its corrections in other batches, and the map is re-sent at other
+  moments. If a run then switches to localization and no loop closed shortly before,
+  the *published* points differ by a rounding (below 1 µm) from one replay to the
+  next: 904 to 1164 of 42,260 in 10 replays (`full-house` switched at scan 215).
+  `--save-map` writes those points, and at first `map.ply` had them too. It now has
+  the keyframes' clouds, which the frozen map is built from: equal to the synchronous
+  replay's in all 10.
+- **A save while the run goes on** (`RunSaver`, `bench_slam --save-run-at`), compared
+  with a binary of `9002a40`, which could only save at the end:
+  - *It changes nothing.* 14 replays (both strategies, localization, switches, msim
+    with camera), with up to 25 saves on the way and without: the same printed
+    figures, `--save-map`, `--tum`, `--trajectory` and run folder, but for the
+    rounding above in the one that ends in localization after a switch.
+  - *It is the run stopped there.* The recording was cut before scan N and saved at
+    its end by the old binary: 109 saves in 10 configurations, equal byte for byte but
+    for the rounding above (7) and the loops of the last keyframe (18). Those are the
+    normal case once a run is back on known ground: on `living_room_garden` nearly
+    every keyframe closes one from scan 744 on. Without that one loop the poses differ
+    by 0.2 to 6 mm indoors and by 19 mm on `neighboorhood`; if it would have been the
+    run's first loop, by the whole correction (54 mm at scan 744 of
+    `living_room_garden`). The viewers show the same state at that moment.
+  - *Live.* The live loop with the asynchronous back end, with saves, Resets, Stops
+    and mode switches from another thread at random moments: 42 runs, 2785 folders,
+    all complete. A save followed at once by a Reset always had the run before it. The
+    635 folders of the runs without a Reset were those of the replay at the same scan,
+    byte for byte. 6 more runs (3740 folders) under ASan and UBSan: no report.
+  - *Time on the SLAM thread.* At real speed with 410 keyframes, 1.8 million points and
+    4000 scans: 0.5 ms in the median, 1.3 ms at most (108 saves). One of 31 took 24 ms
+    in a run during which the machine did something else and a scan came late too.
+  - *Waiting for the back end.* At real speed nearly every save on
+    `living_room_garden` is taken at once; the longest wait of 311 was 56 ms. The
+    hardest stretch known is where `neighboorhood` comes back (scans 3700 to 4350, 44
+    loops in 31 s): the back end is behind 12 % of the time, for 0.09 s in the median
+    and 0.18 s at most. Played four times faster, one save waited 8 s. All on the Mac;
+    a Pi 5 is not measured.
+- **A save a client asks for** (`SaveRun`, `runs_folder`), checked with the programs
+  themselves: `playback_publisher`, `mslam`, and Python clients with the stubs of
+  `client/`.
+  - *It is the replay's.* `fab_camera` (msim, 1459 scans, with camera) at real speed,
+    two clients asking at the same moment again and again: 118 times one was accepted
+    and the other refused. All 116 folders that have a counterpart in `bench_slam
+    --save-run-at` equal it in poses, keyframes, edges, clouds and map points, and in
+    all 5384 images; no scan was dropped. Compare at real speed: this configuration
+    optimizes the graph on the SLAM thread, 55 ms for a keyframe with loops, and played
+    faster it drops scans with saves and without.
+  - *Reset, Stop, switches.* 30 saves each followed at once by a Reset: nothing lost.
+    63 saves between 26 mode switches and 17 stops, some while stopped: all sound.
+  - *The end of the program.* Six runs ended by Ctrl-C while a client asked without
+    pause: 585 saves accepted, all complete. A second Ctrl-C ends the program at once,
+    and the folder it cuts short has no `run.json`.
+  - *Three cases that need a held system call* (an `LD_PRELOAD` library that waits in
+    `mkdir()`, `syncfs()` or `signal()`). While the program still starts, a save is
+    refused: no scan has a pose yet, and Ctrl-C, not handled there so that it can end a
+    sensor start that hangs, would leave an empty folder. On a mount that hangs the run
+    goes on, and the second Ctrl-C still ends the program. On a slow disk `-t` is
+    complete before the client's save is.
+  - *Cost.* 4838 poses, 397 keyframes, 1.8 million points: the reply takes 0.5 ms, the
+    folder 0.4 to 0.6 s, a `GetStatus` meanwhile 1.7 ms at most.
+  - *Beside the rest:* with the setting on and a client's save under way at Ctrl-C,
+    `-t`, `--save-map` and `--save-run` write the files and the images of the program
+    before. Without the setting `mslam` has as many threads as before (19).
+  - *ASan and UBSan:* 22 live runs with 272 saves, Resets, switches and Ctrl-C, and the
+    four test programs concerned: no report.
+- **Live = replay.** A live run that got a msim recording with camera
+  (`fab_loop`, 1459 scans) from its first sample has the trajectory rows,
+  `keyframes.csv`, `edges.csv`, map points, keyframe clouds and 96 images of the
+  synchronous replay, byte for byte (three runs); no scan was dropped, and saving
+  took 0.03 to 0.06 s after the loop had ended. A player that starts before `mslam`
+  connects loses the first samples: then the runs differ for that reason.
+- **Images.** Checked by a separate script that reads the `.pbscan` and applies the
+  rule itself (the frame of the scan with the lowest mean turn rate): the same
+  frame, byte for byte, for all 96 keyframes, and for 77 over a switch to
+  localization and back. A recording whose camera is on another clock (120 frames,
+  none within the run) gives no image and one warning. Not tried yet: a real
+  camera.
+- **Which frames count.** Those stamped during a scan of the run. Frames between
+  two scans, while processing is stopped, and in localization are not used. Checked
+  live with a client: two mode switches (60 keyframes, all with the image of the
+  rule), and Reset, Stop and Start (57 of 58; the first keyframe after Start has
+  another frame of its own, because its best one had come while the loop was
+  stopped). A Reset also stops the loop, until Start.
+- **Lost frames.** The loop's queue holds 64 frames, 6 s of a 10 Hz camera. With a
+  loop made to sleep 8 s, 17 frames were lost and reported at the end.
+- **Size.** `living_room_garden` 6.2 MB (75 keyframes: 4.6 MB, map 1.4 MB);
+  `neighboorhood` 120 MB (411 keyframes: 90 MB, map 29 MB, trajectory 0.6 MB).
+- **The commit.** `mslam-build-info` runs at every build and rewrites its file only
+  when the commit changed, so nothing is relinked otherwise. `-dirty` means that a
+  tracked file which goes into a build differs from it (`CMakeLists.txt`, `cmake`,
+  `grpc`, `include`, `src`, `test` without `test/data`, a submodule at another
+  commit), or another moptim tree. It does not see new files that git does not know,
+  nor uncommitted changes inside a submodule, and it looks before the default build
+  formats the sources. A worktree mounted alone into the dev container has no
+  reachable `.git`: its builds say `unknown`.
+- **The image.** `deployment/Dockerfile` built with `MSLAM_COMMIT` on the Mac
+  (`pi5` preset): a live run in it, ended by `docker stop`, saved a complete folder
+  that names the commit, with the poses of the native replay to the 9 decimals of
+  the file. Not run on a Pi 5.
+- **The configuration comes back from the text and the overrides.** `readConfigText()`
+  reads the file once, for the parser and for the copy. `config.jsonc` keeps
+  comments and formatting; there is no writer for a configuration.
+- **What a Reset leaves.** The loaded map's path and hash are cleared in every case
+  (before, a run that localized, was switched to mapping and then Reset still named
+  the map). `Preprocessor::stats()` is not cleared, so the deskew counts of the TUM
+  header include the scans before it.
+
 ### Translation deskew
 
 - Translation deskew (`preprocessor.deskew_translation`, 2026-12-07, optional bool; the owner made it the default on 2026-12-08; plan and measurements: `git show 8ebe4e4:todo.md`, "Deskew"; design in `docs/arch.md` "Deskew"): the default of a config file, when the key is absent, is on exactly when `deskew`, `points_per_second` > 0 and `imu` are all on, and off otherwise without an error (a config without an IMU loads as before); an explicit `true` needs those three and is an error without them (`validateDeskewTranslation()`, also run for `bench_slam --deskew-translation on|off`, which overrides the resolved value and the TUM header; `dense_cloud --deskew-translation` likewise); an explicit `false` is the old path. The struct default `PreProcessor::deskew_translation` (`IConfig.hh`) stays false, so a configuration built in code (the unit tests) keeps the old path unless it sets the field. Tests: `DeskewTranslationConfigTest` in `test_json_config` (absent with the keys, with imu off, with deskew off, with `points_per_second` 0, explicit false and true). Off, the old `deskewInto` path is untouched: `bench_slam` poses equal the pre-change binary to the last digit on `living_room_garden` with `mslam.jsonc` and `mslam_pose_graph.jsonc` (odom and map). On, `Preprocessor` selects the RAW points first (`selectRawPoints`: no exact (0,0,0) miss, raw range test), `deskewSelected()` (`Deskew.hh`, a free function `dense_cloud` can call) moves them (`q_i = R_end^T R_i p_i - v_end tau_i`, gyro bias subtracted in the total and the sweep, integer ns offsets `llround(i*1e9/pps)` = `ImuScanSynchronizer::scanEndTimestamp`'s formula, rotation-only hold convention), then `VoxelFilter` runs with its range test off. `SlamPipeline::makeDeskewMotion()` takes bias and `R^T v` from `slam_.state()` after the window and the split sample (the prediction at `t_end`, same live and replay; `lastDeskewMotion()`); `translate` is true only if the previous scan went through the IMU path, so false for the first scan after the seeds, after `reset()` and after a LiDAR-only scan; `|v|` is limited to 20 m/s (`kMaxDeskewSpeed`) in `Preprocessor`. Counters (`Preprocessor::Stats`) are on bench_slam's `deskew:` line and in the TUM header, whose line starts `# deskew = translation|rotation-only|off` for `dense_cloud` to read (it warns on a mode mismatch; `--deskew-translation` removes the translation offline from the trajectory). Added with it: the `scan timing:` audit (`ImuSyncStats`: points per scan, header gap minus the previous scan's `N / pps`), `Slam::lastFit()` / `registration:` final RMS and matched fraction (the last round's constraints at the final pose, `IcpWorkspace::fitAfter`, a little optimistic against a fresh search; last two `--trajectory` columns), the per-scan "Deskew took" line at debug, the no-IMU warning once, and a startup warning for `deskew` with the IMU off. Suite `SlamIntegrationRotationOnlyDeskew` (`test/integration/mslam_rotation_only_deskew.jsonc`, `mslam.jsonc` plus `"deskew_translation": false`, which replaced the suite `SlamIntegrationDeskewTranslation` and its `on` config on 2026-12-08; sync, live and 4 threads equal bit for bit; about 7 s); the default translating replays are in `SlamIntegration`. Measured 2026-12-07, kept as the A/B it is (dev container, aarch64, GCC 16, `test/integration/mslam.jsonc`, off / on, minima of 3 interleaved runs; "on" is the default since 2026-12-08, and its `living_room_garden` pose was re-run on 2026-12-08, see "Current references"): `living_room_garden` pose `0.043684327 -0.000851051 0.001199693 -0.003658588 0.002039034 0.487323628` / `0.044527819 -0.000733203 0.001518596 -0.003633488 0.002219126 0.487132320`, first round 8.998 / 4.466 mm, final RMS 13.68 / 13.18 mm, total 1851 / 1770 ms (preprocess 267 / 277, register 1499 / 1408); `full-house-fast` first round 17.09 / 9.35 mm, RMS 15.45 / 12.35 mm, total 2902 / 2559 ms; `living-room-v2` 13.13 / 5.37 mm, 11.65 / 10.16 mm, 2851 / 2588 ms. 1118 of 1119 scans translated, no clamps. About 73 % of the raw points are selected; the deskew stage costs about 40 ms more per run (selection pass, 120k `RotationIncrementMemo` misses on the gaps the dropped points leave, 26 ns per point against 15), made up in the registration. Scan timing: 9600 points in every scan; gaps within 0.1 ms on `living_room_garden`, 28 of 1881 scans off on `full-house-fast` (max 0.26 ms), 53 of 1474 on `living-room-v2` (max 0.24 ms). The default was off until the owner's decision of 2026-12-08 turned it on (the simulator A/B is in the "Verified" bullet under "Simulator"); the hold convention (Step 2) and the msensor packet padding (Step 3) are untouched.

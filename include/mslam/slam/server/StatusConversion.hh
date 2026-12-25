@@ -3,6 +3,7 @@
 #include "mslam/slam/CameraStatus.hh"
 #include "mslam/slam/LocalizationStatus.hh"
 #include "mslam/slam/PoseTrust.hh"
+#include "mslam/slam/RunSaving.hh"
 #include "mslam/slam/SensorStatus.hh"
 #include "mslam/slam/SlamOutput.hh"
 #include "slam.pb.h"
@@ -19,6 +20,7 @@ sensors::AlignmentReason toGRPC(AlignmentReason reason);
 sensors::RequestKind toGRPC(RequestKind kind);
 sensors::RequestResult toGRPC(RequestResult result);
 sensors::SensorLink toGRPC(SensorLink link);
+sensors::SaveState toGRPC(SaveState state);
 sensors::CameraFeed toGRPC(CameraFeed feed);
 sensors::SlamMode toGRPC(SlamMode mode);
 sensors::SlamStrategy toGRPC(SlamStrategy strategy);
@@ -40,6 +42,7 @@ void fill(sensors::LocalizationStatus *out, const LocalizationStatus &status);
 /// The sensor link fields of the status.
 void fill(sensors::SlamStatus *out, const SensorStatus &status);
 void fill(sensors::CameraStatus *out, const CameraStatus &status);
+void fill(sensors::SaveStatus *out, const SaveStatus &status);
 /// The pose-graph fields of the status (strategy and counters).
 void fill(sensors::SlamStatus *out, const GraphStatus &status);
 

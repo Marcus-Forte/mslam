@@ -177,14 +177,18 @@ inline void printLocalization(const SlamPipeline &pipeline,
     return scan ? std::to_string(*scan) : std::string("none");
   };
   const LocalizerOutput out = localizer.output();
+  // The file that was loaded; after a switch there is none, so the setting.
+  const std::string &map = pipeline.localizationMapPath().empty()
+                               ? config.localization.map
+                               : pipeline.localizationMapPath();
   std::printf(
       "  localization: state=%s map=%s | windows=%zu restarts=%zu accepted=%zu "
       "discarded=%zu gave_up=%zu | accepted_at_scan=%s confirmed_at_scan=%s | "
       "tracked=%zu lost=%zu lost_runs=%zu longest_lost_run=%zu | map "
       "points=%zu voxels=%zu hash=%s | final pose=[%.9f %.9f %.9f]\n",
-      toString(localizer.state()).data(), config.localization.map.c_str(),
-      c.windows_aligned, c.restarts, c.accepted, c.discarded_acceptances,
-      c.gave_up, scan_text(pipeline.localizationAcceptedScan()).c_str(),
+      toString(localizer.state()).data(), map.c_str(), c.windows_aligned,
+      c.restarts, c.accepted, c.discarded_acceptances, c.gave_up,
+      scan_text(pipeline.localizationAcceptedScan()).c_str(),
       scan_text(pipeline.localizationConfirmedScan()).c_str(), c.tracked_scans,
       c.lost_scans, c.lost_runs, c.longest_lost_run, m.points_kept, m.voxels,
       pipeline.localizationMapHash().c_str(), out.pose.translation().x(),

@@ -20,6 +20,7 @@ SensorInput.cc
 ImuScanSync.cc
 ../utils/Timing.cc
 ../utils/Parallel.cc
+../utils/FileHash.cc
 SlamPipeline.cc
 SlamPipelineModes.cc
 StatusReport.cc
@@ -31,6 +32,8 @@ TumTrajectory.cc
 SlamRunner.cc
 Slam.cc
 MapProvenance.cc
+RunGraph.cc
+KeyframeImages.cc
 posegraph/PoseGraphOptimizer.cc
 posegraph/KeyframeBuilder.cc
 posegraph/LoopCloser.cc
@@ -72,11 +75,24 @@ target_link_libraries(slam_dense
   PUBLIC slam slam_io)
 target_include_directories(slam_dense PUBLIC ${CMAKE_SOURCE_DIR}/include)
 
+# A run saved as one folder: the writer and the readers. It needs both `slam`
+# (the pipeline) and `slam_io` (the PLY writer).
+add_library(slam_run
+run/RequestedSaves.cc
+run/RunFolder.cc
+run/RunSaver.cc
+run/RunWriter.cc)
+target_link_libraries(slam_run
+  PUBLIC slam slam_io mslam::config
+  PRIVATE mslam_build_info msensor::msensor)
+target_include_directories(slam_run PUBLIC ${CMAKE_SOURCE_DIR}/include)
+
 # The localization start's map loader: the PLY reader (slam_io) feeding the
 # aligner's parameters and the provenance rules (slam). A sibling of slam_dense,
 # since slam_io must not link moptim.
 add_library(slam_loader
 LocalizationMapLoader.cc)
 target_link_libraries(slam_loader
-  PUBLIC slam slam_io)
+  PUBLIC slam slam_io
+  PRIVATE slam_run)
 target_include_directories(slam_loader PUBLIC ${CMAKE_SOURCE_DIR}/include)

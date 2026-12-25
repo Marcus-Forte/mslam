@@ -16,6 +16,9 @@ void writeSensors(std::ostream &os, const SlamConfiguration &config) {
   }
   os << "Log Level: " << toString(config.log_level) << "\n"
      << "Scanner: " << config.remote_scanner << "\n";
+  if (!config.runs_folder.empty()) {
+    os << "Runs Folder: " << config.runs_folder << "\n";
+  }
 }
 
 void writeMap(std::ostream &os, const MapParameters &map) {

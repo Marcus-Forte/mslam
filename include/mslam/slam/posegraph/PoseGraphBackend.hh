@@ -61,6 +61,8 @@ struct PoseGraphResult {
   /// the keyframe's pose; a voxel belongs to the first keyframe that saw it).
   /// Never changes once sealed.
   std::vector<std::shared_ptr<const PointCloud>> mini_maps;
+  /// Each keyframe's view (Keyframe::view) in its own frame.
+  std::vector<std::shared_ptr<const PointCloud>> views;
   PoseGraphStats stats;
 };
 
@@ -121,6 +123,14 @@ public:
   /// Never null.
   std::shared_ptr<const PoseGraphResult> latestResult() const;
 
+  /// The result finish() would publish if the loop check of the open keyframe
+  /// found nothing, without closing it or waiting for the worker: the latest
+  /// result with that keyframe appended (the latest itself when none is open).
+  /// The counts of loop candidates do not include that check. Null while the
+  /// worker is behind, i.e. the latest result does not hold every sealed
+  /// keyframe. Caller thread only.
+  std::shared_ptr<const PoseGraphResult> snapshot() const;
+
   /// The open (unsealed) keyframe, for publishing the newest points: its odom
   /// pose and its mini map in its own frame. Caller thread only.
   bool hasOpenKeyframe() const { return builder_.hasOpenKeyframe(); }
@@ -133,6 +143,14 @@ private:
   void submit(SealedKeyframe sealed);
   /// One sealed keyframe: into the graph, loops, optimization, publication.
   void process(SealedKeyframe sealed);
+  /// The keyframe after keyframe @p from: its odometry edge and its pose.
+  struct Chained {
+    PoseEdge edge;
+    Eigen::Affine3d pose;
+  };
+  Chained chain(std::size_t from, const Eigen::Affine3d &from_pose,
+                const Eigen::Affine3d &from_odom,
+                const Eigen::Affine3d &to_odom) const;
   /// Appends the keyframe (taking the clouds of @p sealed) and, after the
   /// first one, its odometry edge; counts both in stats_.
   void addKeyframe(SealedKeyframe &sealed);

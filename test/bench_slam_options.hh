@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -26,11 +27,18 @@ struct ModeSwitch {
   SlamMode mode = SlamMode::Mapping;
 };
 
-/// Parses `400=localization,800=mapping`; nullopt when malformed or not
+struct SaveAt {
+  std::size_t scan = 0; ///< 1-based processed scan the save comes before
+  std::string folder;
+};
+
+/// Parses `<scan>=<value>[,...]` into Items {scan, value}; @p parse gives the
+/// value, or nullopt. nullopt when malformed or the scans are not from 1 and
 /// strictly increasing.
-inline std::optional<std::vector<ModeSwitch>>
-parseSwitches(std::string_view text) {
-  std::vector<ModeSwitch> out;
+template <typename Item, typename Parse>
+std::optional<std::vector<Item>> parseAtScans(std::string_view text,
+                                              const Parse &parse) {
+  std::vector<Item> out;
   while (!text.empty()) {
     const auto comma = text.find(',');
     const std::string_view item = text.substr(0, comma);
@@ -44,16 +52,31 @@ parseSwitches(std::string_view text) {
     if (!scan || *scan == 0) {
       return std::nullopt;
     }
-    const auto mode = parseSlamMode(std::string(item.substr(eq + 1)));
-    if (!mode || (!out.empty() && *scan <= out.back().scan)) {
+    auto value = parse(item.substr(eq + 1));
+    if (!value || (!out.empty() && *scan <= out.back().scan)) {
       return std::nullopt;
     }
-    out.push_back({*scan, *mode});
+    out.push_back({*scan, std::move(*value)});
   }
   if (out.empty()) {
     return std::nullopt;
   }
   return out;
+}
+
+/// Parses `400=localization,800=mapping`.
+inline std::optional<std::vector<ModeSwitch>>
+parseSwitches(std::string_view text) {
+  return parseAtScans<ModeSwitch>(text, [](std::string_view mode) {
+    return parseSlamMode(std::string(mode));
+  });
+}
+
+/// Parses `400=runs/a,800=runs/b`; a folder name has no comma.
+inline std::optional<std::vector<SaveAt>> parseSaves(std::string_view text) {
+  return parseAtScans<SaveAt>(text, [](std::string_view folder) {
+    return folder.empty() ? std::nullopt : std::optional<std::string>(folder);
+  });
 }
 
 struct SlamBenchOptions {
@@ -63,12 +86,14 @@ struct SlamBenchOptions {
   std::optional<std::string> save_map_path;
   std::optional<std::string> trajectory_path;
   std::optional<std::string> tum_path;
+  std::optional<std::string> save_run_path;
   std::optional<ImuFusion> imu_fusion;
   std::optional<RegistrationMetric> metric;
   std::optional<bool> deskew_translation;
   std::optional<unsigned> num_threads;
   std::optional<SlamStrategy> strategy;
   std::vector<ModeSwitch> switches;
+  std::vector<SaveAt> saves;
   LocalizationOverrides localization;
   std::optional<spdlog::level::level_enum> log_level;
 };
@@ -76,7 +101,7 @@ struct SlamBenchOptions {
 inline int usage(const char *program) {
   std::fprintf(stderr,
                "usage: %s config.jsonc recording.pbscan [repeats] "
-               "[--save-map out.ply] "
+               "[--save-map out.ply] [--save-run folder] "
                "[--imu-fusion preintegration_factor|dead_reckoning] "
                "[--metric point_to_plane|point_to_point] "
                "[--deskew-translation on|off] "
@@ -85,9 +110,12 @@ inline int usage(const char *program) {
                "[--mode mapping|localization] [--map map.ply] "
                "[--initial-pose x,y,z,heading] "
                "[--switch scan=mode[,scan=mode...]] "
+               "[--save-run-at scan=folder[,scan=folder...]] "
                "[--log-level level]\n"
                "  --save-map writes the final map (all published increments) "
                "of the last run\n"
+               "  --save-run saves the last run as one new folder: config, "
+               "trajectory, map, keyframes and run.json\n"
                "  --imu-fusion overrides slam.imu_fusion of the config\n"
                "  --metric overrides slam.registration_metric of the config\n"
                "  --deskew-translation overrides "
@@ -101,13 +129,17 @@ inline int usage(const char *program) {
                "format, one row per scan (last run)\n"
                "  --strategy overrides slam.strategy of the config\n"
                "  --mode overrides slam.mode of the config (the start mode)\n"
-               "  --map is the map (PLY) to localize in; overrides "
-               "localization.map and implies --mode localization\n"
+               "  --map is the map (PLY, or a saved run folder) to localize "
+               "in; overrides localization.map and implies --mode "
+               "localization\n"
                "  --initial-pose x,y,z,heading (m, rad, map frame) overrides "
                "localization.initial_pose; needs a localization start\n"
                "  --switch 400=localization,800=mapping switches the mode "
                "before the given (1-based) processed scans; a refused switch "
                "is printed and the run goes on\n"
+               "  --save-run-at 400=a,800=b saves the run into a new folder "
+               "before the given (1-based) processed scans, while the replay "
+               "goes on (last run)\n"
                "  --log-level trace|debug|info|warning|error shows the log "
                "(default: off)\n",
                program);
@@ -187,6 +219,8 @@ inline bool applyOption(std::string_view option, const char *value,
     options.trajectory_path = value;
   } else if (option == "--tum") {
     options.tum_path = value;
+  } else if (option == "--save-run") {
+    options.save_run_path = value;
   } else if (option == "--switch") {
     auto switches = parseSwitches(value);
     if (!switches) {
@@ -198,6 +232,17 @@ inline bool applyOption(std::string_view option, const char *value,
       return false;
     }
     options.switches = std::move(*switches);
+  } else if (option == "--save-run-at") {
+    auto saves = parseSaves(value);
+    if (!saves) {
+      std::fprintf(stderr,
+                   "error: invalid --save-run-at %s: expected "
+                   "<scan>=<folder>[,...] with 1-based, strictly increasing "
+                   "scans\n",
+                   value);
+      return false;
+    }
+    options.saves = std::move(*saves);
   } else if (option == "--log-level") {
     try {
       options.log_level = parseLogLevel(value);
@@ -233,22 +278,45 @@ inline std::optional<SlamBenchOptions> parseOptions(int argc, char **argv) {
   options.config_path = positional[0];
   options.recording_path = positional[1];
   if (positional.size() > 2) {
-    options.repeats = std::atoi(positional[2]);
+    const auto repeats = cli::parseNumber<int>(positional[2]);
+    if (!repeats || *repeats < 1) {
+      std::fprintf(stderr, "error: repeats must be a number from 1, not %s\n",
+                   positional[2]);
+      return std::nullopt;
+    }
+    options.repeats = *repeats;
   }
   return options;
 }
 
+/// A run's configuration and where it came from.
+struct Configured {
+  SlamConfiguration config;
+  ConfigSource source;
+};
+
 /// The config file with the command line's overrides applied and checked.
-inline SlamConfiguration configure(const SlamBenchOptions &options) {
-  auto config = replay::loadSlamConfig(options.config_path);
+inline Configured configure(const SlamBenchOptions &options) {
+  ConfigSource source{.path = options.config_path,
+                      .text = readConfigText(options.config_path),
+                      .overrides = {}};
+  auto config = parseConfig(
+      source.text, std::filesystem::path(options.config_path).parent_path());
+  const auto record = [&source](const char *key, Json::Value value) {
+    source.overrides.push_back({key, std::move(value), "command line"});
+  };
   if (options.imu_fusion) {
     config.parameters.imu_fusion = *options.imu_fusion;
+    record("slam.imu_fusion", std::string(toString(*options.imu_fusion)));
   }
   if (options.metric) {
     config.parameters.registration_metric = *options.metric;
+    record("slam.registration_metric", std::string(toString(*options.metric)));
   }
   if (options.num_threads) {
     config.parameters.num_threads = *options.num_threads;
+    // Signed, as a number read from JSON is.
+    record("slam.num_threads", Json::Int64{*options.num_threads});
   }
   if (options.deskew_translation) {
     config.preprocessor.deskew_translation = *options.deskew_translation;
@@ -258,12 +326,17 @@ inline SlamConfiguration configure(const SlamBenchOptions &options) {
       throw std::runtime_error(std::string("--deskew-translation: ") +
                                error.what());
     }
+    record("preprocessor.deskew_translation", *options.deskew_translation);
   }
   if (options.strategy) {
     config.strategy = *options.strategy;
+    record("slam.strategy", std::string(toString(*options.strategy)));
   }
-  applyLocalizationOverrides(config, options.localization);
-  return config;
+  for (ConfigOverride &set :
+       applyLocalizationOverrides(config, options.localization)) {
+    source.overrides.push_back(std::move(set));
+  }
+  return {std::move(config), std::move(source)};
 }
 
 } // namespace mslam::bench

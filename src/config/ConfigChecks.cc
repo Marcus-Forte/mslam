@@ -196,12 +196,17 @@ std::optional<InitialPose> parseInitialPose(std::string_view text) {
       .x = values[0], .y = values[1], .z = values[2], .heading = values[3]};
 }
 
-void applyLocalizationOverrides(SlamConfiguration &config,
-                                const LocalizationOverrides &overrides) {
+std::vector<ConfigOverride>
+applyLocalizationOverrides(SlamConfiguration &config,
+                           const LocalizationOverrides &overrides) {
   if (overrides.map.has_value() && overrides.mode == SlamMode::Mapping) {
     throw std::runtime_error("--map names a map to localize in, which "
                              "contradicts --mode mapping");
   }
+  std::vector<ConfigOverride> set;
+  const auto record = [&set](const char *key, Json::Value value) {
+    set.push_back({key, std::move(value), "command line"});
+  };
   if (overrides.mode.has_value()) {
     config.mode = *overrides.mode;
   }
@@ -209,14 +214,27 @@ void applyLocalizationOverrides(SlamConfiguration &config,
     config.mode = SlamMode::Localization;
     config.localization.map = *overrides.map;
   }
+  if (overrides.mode.has_value() || overrides.map.has_value()) {
+    record("slam.mode", std::string(toString(config.mode)));
+  }
+  if (overrides.map.has_value()) {
+    record("localization.map", *overrides.map);
+  }
   if (overrides.initial_pose.has_value()) {
     if (config.mode != SlamMode::Localization) {
       throw std::runtime_error("--initial-pose needs a localization start "
                                "(--mode localization or --map)");
     }
-    config.localization.initial_pose = *overrides.initial_pose;
+    const InitialPose &pose = *overrides.initial_pose;
+    config.localization.initial_pose = pose;
+    Json::Value value(Json::arrayValue);
+    for (const double v : {pose.x, pose.y, pose.z, pose.heading}) {
+      value.append(v);
+    }
+    record("localization.initial_pose", std::move(value));
   }
   validateLocalization(config);
+  return set;
 }
 
 } // namespace mslam

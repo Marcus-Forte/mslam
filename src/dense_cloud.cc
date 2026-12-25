@@ -11,6 +11,7 @@
 #include "mslam/slam/DenseCloudExport.hh"
 #include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PointCloudIO.hh"
+#include "mslam/slam/run/RunFolder.hh"
 #include "mslam/utils/CommandLine.hh"
 
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -43,6 +44,11 @@ int usage(const char *program) {
       "[--min-intensity <v>] [--every <n>] [--no-deskew] "
       "[--deskew-translation <on|off>] [--max-time-diff <ms>] "
       "<recording.pbscan>\n"
+      "       %s <run folder> [<recording.pbscan>] -o <out.ply> [options]\n"
+      "  With a folder saved by --save-run, the config, its overrides, the "
+      "trajectory and the recording are the run's (give the recording if it "
+      "moved, or for a live run); -c, -t, --no-deskew and "
+      "--deskew-translation are refused.\n"
       "  Writes every scan of the recording that has a pose in the trajectory "
       "as one dense cloud (map frame, binary PLY), deskewed and filtered as "
       "the SLAM pipeline does. No SLAM runs.\n"
@@ -68,7 +74,7 @@ int usage(const char *program) {
       "needs deskew, imu and points_per_second\n"
       "  --max-time-diff  TUM only: a row also matches a scan end up to this "
       "many ms away, nearest unused row (default 1)\n",
-      program);
+      program, program);
   return 1;
 }
 
@@ -77,6 +83,7 @@ struct Arguments {
   std::string trajectory_path;
   std::string output_path;
   std::optional<std::string> recording_path;
+  std::optional<std::string> run_folder;
   std::optional<float> voxel;
   std::optional<float> min_distance;
   std::optional<float> max_distance;
@@ -178,6 +185,35 @@ bool applyOption(std::string_view option, std::string_view text,
   return true;
 }
 
+/// With a run folder these come from the run.
+bool checkRunArguments(const Arguments &arguments) {
+  const auto refuse = [](bool present, const char *option) {
+    if (present) {
+      std::fprintf(stderr,
+                   "error: %s cannot be given with a run folder, which has its "
+                   "own\n",
+                   option);
+    }
+    return !present;
+  };
+  return refuse(!arguments.config_path.empty(), "-c") &&
+         refuse(!arguments.trajectory_path.empty(), "-t") &&
+         refuse(arguments.no_deskew, "--no-deskew") &&
+         refuse(arguments.deskew_translation.has_value(),
+                "--deskew-translation");
+}
+
+/// The command line is read outside main()'s try: a path that cannot be
+/// looked at (a link loop, a name too long) counts as not there.
+bool exists(const std::filesystem::path &path) {
+  std::error_code error;
+  return std::filesystem::exists(path, error);
+}
+bool isDirectory(const std::filesystem::path &path) {
+  std::error_code error;
+  return std::filesystem::is_directory(path, error);
+}
+
 /// What must hold once every argument is read.
 bool checkArguments(const Arguments &arguments) {
   const auto require = [](bool present, const char *what) {
@@ -186,10 +222,23 @@ bool checkArguments(const Arguments &arguments) {
     }
     return present;
   };
-  if (!(require(!arguments.config_path.empty(), "-c <config>") &&
-        require(!arguments.trajectory_path.empty(), "-t <trajectory>") &&
-        require(!arguments.output_path.empty(), "-o <out.ply>") &&
-        require(arguments.recording_path.has_value(), "the recording"))) {
+  if (arguments.run_folder) {
+    if (!(checkRunArguments(arguments) &&
+          require(!arguments.output_path.empty(), "-o <out.ply>"))) {
+      return false;
+    }
+  } else if (arguments.config_path.empty() &&
+             arguments.trajectory_path.empty() && arguments.recording_path &&
+             !exists(*arguments.recording_path)) {
+    // Neither form of the command: most likely a mistyped run folder.
+    std::fprintf(stderr, "error: no such run folder or recording: %s\n",
+                 arguments.recording_path->c_str());
+    return false;
+  } else if (!(require(!arguments.config_path.empty(), "-c <config>") &&
+               require(!arguments.trajectory_path.empty(), "-t <trajectory>") &&
+               require(!arguments.output_path.empty(), "-o <out.ply>") &&
+               require(arguments.recording_path.has_value(),
+                       "the recording"))) {
     return false;
   }
   if (arguments.voxel.has_value() && *arguments.voxel < 0.0F) {
@@ -218,6 +267,12 @@ bool parseArguments(int argc, char **argv, Arguments &arguments) {
       if (value == nullptr || !applyOption(argument, value, arguments)) {
         return false;
       }
+    } else if (isDirectory(argument)) {
+      if (arguments.run_folder) {
+        std::fprintf(stderr, "error: only one run folder is accepted\n");
+        return false;
+      }
+      arguments.run_folder = argument;
     } else if (arguments.recording_path) {
       std::fprintf(stderr, "error: only one recording is accepted\n");
       return false;
@@ -435,10 +490,44 @@ void printSummary(const Arguments &arguments, const Export &written,
               arguments.output_path.c_str(), written.bytes, written.seconds);
 }
 
-int run(const Arguments &arguments) {
-  // Everything that can fail cheaply fails before the recording is read.
+/// The inputs a run folder stands for, put into @p arguments, and the run's
+/// configuration. The recording is checked against the run's hash.
+mslam::SlamConfiguration openRunFolder(Arguments &arguments) {
+  const std::filesystem::path folder = *arguments.run_folder;
+  const mslam::RunInfo info = mslam::openRun(folder);
+  auto config = mslam::loadRunConfiguration(folder, info);
+  arguments.config_path = (folder / "config.jsonc").string();
+  arguments.trajectory_path = (folder / "trajectory.tum").string();
+  if (!arguments.recording_path) {
+    if (info.source.live) {
+      throw std::runtime_error("the run was live: give its recording after "
+                               "the run folder");
+    }
+    if (!std::filesystem::is_regular_file(info.source.name)) {
+      throw std::runtime_error("recording not found: " + info.source.name +
+                               " (if it moved, give its path after the run "
+                               "folder)");
+    }
+    arguments.recording_path = info.source.name;
+  }
   checkInputs(arguments);
-  const auto config = loadConfiguration(arguments);
+  if (!mslam::checkRecording(info, *arguments.recording_path)) {
+    std::fprintf(stderr,
+                 "warning: the run was live, so %s is not checked against it\n",
+                 arguments.recording_path->c_str());
+  }
+  return config;
+}
+
+int run(Arguments arguments) {
+  // Everything that can fail cheaply fails before the recording is read.
+  mslam::SlamConfiguration config;
+  if (arguments.run_folder) {
+    config = openRunFolder(arguments);
+  } else {
+    checkInputs(arguments);
+    config = loadConfiguration(arguments);
+  }
   const auto parameters = exportParameters(arguments, config);
   const auto trajectory = loadRunTrajectory(arguments, parameters);
 
@@ -458,6 +547,8 @@ int main(int argc, char **argv) {
     return usage(argv[0]);
   }
   try {
+    // Before anything is opened.
+    mslam::refuseToOverwriteRunFile(arguments.output_path);
     return run(arguments);
   } catch (const std::exception &error) {
     std::fprintf(stderr, "error: %s\n", error.what());

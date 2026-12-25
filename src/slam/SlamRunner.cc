@@ -17,7 +17,7 @@ SlamRunner::SlamRunner(SlamPipeline &pipeline,
                        SlamRunnerOptions options)
     : pipeline_(pipeline), lidar_(std::move(lidar)), imu_(std::move(imu)),
       with_imu_(config.with_imu), with_lidar_(config.with_lidar),
-      logger_(std::move(logger)), options_(options) {}
+      logger_(std::move(logger)), options_(std::move(options)) {}
 
 void SlamRunner::startProcessing() {
   running_.store(true);
@@ -99,12 +99,26 @@ void SlamRunner::applyPendingRequests() {
   }
 }
 
-bool SlamRunner::applyPendingReset() {
-  if (reset_requested_.exchange(false)) {
-    pipeline_.reset();
-    return true;
+bool SlamRunner::passSavePoint() {
+  takeFrames(); // a save has what arrived until now
+  return !options_.save_point || options_.save_point(pipeline_);
+}
+
+void SlamRunner::takeFrames() {
+  if (!options_.camera) {
+    return;
   }
-  return false;
+  const bool running = running_.load();
+  // At most a queue's worth, so a fast camera cannot keep the loop here.
+  for (std::size_t left = options_.camera->capacity(); left > 0; --left) {
+    auto frame = options_.camera->tryPop();
+    if (!frame) {
+      return;
+    }
+    if (running) {
+      pipeline_.pushFrame(std::move(frame));
+    }
+  }
 }
 
 void SlamRunner::takeImuSamples(SensorInput &sensors) {
@@ -155,6 +169,7 @@ void SlamRunner::processHeldScan(const Scan &scan) {
   if (options_.before_scan) {
     options_.before_scan(processed_scans_.load() + 1);
   }
+  passSavePoint();
   applyPendingRequests();
 
   pipeline_.processSyncedScan(scan);
@@ -173,7 +188,16 @@ void SlamRunner::run(const std::atomic<bool> &stop_requested) {
   std::size_t reported_drops = 0;
 
   while (!stop_requested.load()) {
-    if (applyPendingReset()) {
+    // The flag first, then the save point: a save asked for before a Reset is
+    // copied before the run is dropped.
+    const bool reset = reset_requested_.load();
+    if (!passSavePoint() && reset) {
+      std::this_thread::sleep_for(1ms);
+      continue;
+    }
+    if (reset) {
+      reset_requested_.store(false); // only this thread clears it
+      pipeline_.reset();
       held.scan.reset(); // belongs to the state that was just cleared
     }
     // Also while stopped, and without stopping: a request is not a reset.
@@ -201,6 +225,7 @@ void SlamRunner::run(const std::atomic<bool> &stop_requested) {
     processHeldScan(*held.scan);
     held.scan.reset();
   }
+  takeFrames(); // what arrived during the last scan
 }
 
 } // namespace mslam

@@ -894,7 +894,9 @@ client asks, and goes on mapping:
 "runs_folder": "../runs",   // relative to this file; made if it does not exist
 ```
 
-The viewer has no button for it yet. From `client/`:
+The viewer (`client/`) then has a **Save run** button next to Start, Stop and
+Reset, with one line under it: the folder being saved, saved, or why it failed
+(`client/README.md`). Without the viewer, from `client/`:
 
 ```bash
 uv run python -c '

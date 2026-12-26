@@ -1,7 +1,8 @@
-"""The viewer's own GUI controls (viser glue): the status rows, the view settings, the run buttons and the camera
-reset. viser lays elements out in creation order; `viewer.py` creates these between the other panels."""
+"""The viewer's own GUI controls (viser glue): the status rows, the view settings, the run and save buttons and
+the camera reset. viser lays elements out in creation order; `viewer.py` creates these between the other panels."""
 
 import logging
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -11,10 +12,14 @@ from camera_status import CameraFeedInfo, camera_feed_html
 from connection import ConnectionState, led_html
 from follow import FOLLOW_MODES, FollowMode
 from proto_gen import slam_pb2
+from save_status import SaveState, SaveView, failure_reason, save_html
 from sensor_status import GraphInfo, SensorState, graph_led_html, sensor_led_html
 from trust_status import TrustView, trust_html
 
 logger = logging.getLogger(__name__)
+
+SAVE_RPC_TIMEOUT_SEC = 5.0
+"""`SaveRun` returns at once; only an unreachable server or a hanging folder takes this long."""
 
 RESET_CAMERA_LABEL = "Reset camera (R)"
 RESET_CAMERA_KEY_HTML = (
@@ -110,6 +115,50 @@ class RunButtons:
         @reset.on_click
         def _on_reset(_: Any) -> None:
             _send("Reset", stub.Reset, on_reset)
+
+
+class SaveButton:
+    """ "Save run" and the line under it, hidden until the status has a save part. `on_accepted` runs after the server
+    has taken a request and the line says so; it must make the next poll call `show_status`, changed or not, or a save
+    that ends like the one before it would leave the button disabled."""
+
+    def __init__(self, gui: Any, stub: Any, on_accepted: Callable[[], None]) -> None:
+        self._stub = stub
+        self._on_accepted = on_accepted
+        # The status thread and the click handlers both write the two handles.
+        self._lock = threading.Lock()
+        self._button = gui.add_button(
+            "Save run", visible=False, hint="Save the run so far into a new folder on the SLAM server."
+        )
+        self._line = gui.add_html("", visible=False)
+
+        @self._button.on_click
+        def _on_save(_: Any) -> None:
+            self._save()
+
+    def show_status(self, view: SaveView) -> None:
+        with self._lock:
+            self._button.disabled = view.state is SaveState.SAVING
+            self._line.content = save_html(view)
+            self._button.visible = view.present
+            self._line.visible = view.present
+
+    def _save(self) -> None:
+        try:
+            reply = self._stub.SaveRun(slam_pb2.Empty(), timeout=SAVE_RPC_TIMEOUT_SEC)
+        except grpc.RpcError as exc:
+            reason = failure_reason(exc)
+            logger.error("SaveRun RPC failed: %s", reason)
+            # The line only: whether a save is under way is for the status to say.
+            with self._lock:
+                self._line.content = save_html(SaveView(True, SaveState.FAILED, error=reason))
+            return
+        logger.info("Saving the run as %s", reply.folder)
+        with self._lock:
+            self._button.disabled = True
+            self._line.content = save_html(SaveView(True, SaveState.SAVING, reply.folder))
+        # Last: a poll made for this must not be overwritten by the lines above.
+        self._on_accepted()
 
 
 def _send(name: str, rpc: Callable[[Any], Any], on_success: Callable[[], None] | None = None) -> None:

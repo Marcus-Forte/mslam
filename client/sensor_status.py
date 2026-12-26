@@ -28,6 +28,8 @@ from camera_status import CameraFeedInfo, camera_info_from_status
 from led import AMBER, BLUE, GREEN, GREY, RED, led_row_html
 from localization_status import LocalizationView, view_from_status
 from proto_gen import slam_pb2
+from save_status import SaveView
+from save_status import view_from_status as save_view_from_status
 from trust_status import TrustView
 from trust_status import view_from_status as trust_view_from_status
 
@@ -115,9 +117,9 @@ class _Watched[T]:
         if self._on_change is not None:
             self._on_change(self.reported)
 
-    def publish(self) -> None:
-        """Report the latest value if it differs from the last one reported."""
-        if self.changed:
+    def publish(self, force: bool = False) -> None:
+        """Report the latest value if it differs from the last one reported, or if forced."""
+        if force or self.changed:
             self.reported = self.latest
             self.announce()
 
@@ -136,6 +138,7 @@ class SensorStatusMonitor:
         on_localization: Callable[[LocalizationView], None] | None = None,
         on_camera: Callable[[CameraFeedInfo], None] | None = None,
         on_trust: Callable[[TrustView], None] | None = None,
+        on_save: Callable[[SaveView], None] | None = None,
     ) -> None:
         """`on_graph(info)` (optional) is called from the polling thread when the pose-graph part of the status
         changes, and once at start with the default (odometry) info. `on_localization(view)` (optional) likewise
@@ -143,7 +146,8 @@ class SensorStatusMonitor:
         the default when the SLAM server cannot be reached. `on_camera(info)` (optional) likewise for the camera feed
         (`camera_status.py`): the default (absent) info at start, on changes, and again when the SLAM server cannot be
         reached. `on_trust(view)` (optional) likewise for the trust part (`trust_status.py`), which changes with every
-        registered scan, so about once per poll while the server runs."""
+        registered scan, so about once per poll while the server runs. `on_save(view)` (optional) likewise for the save
+        part (`save_status.py`), and once more after `report_save()`."""
         self._stub = stub
         self._poll_interval = poll_interval
         self._rpc_timeout = rpc_timeout
@@ -152,7 +156,9 @@ class SensorStatusMonitor:
         self._localization = _Watched(LocalizationView(), on_localization)
         self._camera = _Watched(CameraFeedInfo(), on_camera)
         self._trust = _Watched(TrustView(), on_trust)
-        self._parts = (self._sensor, self._graph, self._localization, self._camera, self._trust)
+        self._save = _Watched(SaveView(), on_save)
+        self._save_report_wanted = threading.Event()
+        self._parts = (self._sensor, self._graph, self._localization, self._camera, self._trust, self._save)
         self._thread: threading.Thread | None = None
 
     def poll_once(self) -> tuple[SensorState, str]:
@@ -164,6 +170,7 @@ class SensorStatusMonitor:
             self._localization.latest = LocalizationView()
             self._camera.latest = CameraFeedInfo()
             self._trust.latest = TrustView()
+            self._save.latest = SaveView()
             if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
                 return SensorState.SERVER_TOO_OLD, ""
             return SensorState.SERVER_UNREACHABLE, ""
@@ -171,7 +178,14 @@ class SensorStatusMonitor:
         self._localization.latest = view_from_status(status)
         self._camera.latest = camera_info_from_status(status)
         self._trust.latest = trust_view_from_status(status)
+        self._save.latest = save_view_from_status(status)
         return state_from_status(status), status.sensor_address
+
+    def report_save(self) -> None:
+        """Report the save part after the next poll even if it is unchanged (any thread). For a viewer that just had
+        a save accepted and shows it as under way: the save may end before a poll sees it, with the same folder name
+        and error as the one before (a failed folder is removed and names have 1 s resolution)."""
+        self._save_report_wanted.set()
 
     def start(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:
         """Start polling; `wait(seconds)` sleeps and returns True when the viewer shuts down."""
@@ -182,11 +196,15 @@ class SensorStatusMonitor:
 
     def _loop(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:
         while not should_stop():
+            # Taken before the call: an answer already under way may be from before the request.
+            report_save = self._save_report_wanted.is_set()
+            if report_save:
+                self._save_report_wanted.clear()
             self._sensor.latest = self.poll_once()
             if self._sensor.changed:
                 self._log(*self._sensor.latest)
             for part in self._parts:
-                part.publish()
+                part.publish(force=report_save and part is self._save)
             if wait(self._poll_interval):
                 return
 

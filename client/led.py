@@ -1,4 +1,6 @@
-"""The panel's status rows: the LED colours and the HTML of one row."""
+"""The panel's status rows and outcome lines: their colours and HTML."""
+
+import html
 
 GREEN = "#2fb344"
 AMBER = "#f59f00"
@@ -18,3 +20,9 @@ def led_row_html(color: str, text_html: str) -> str:
         f"<span>{text_html}</span>"
         "</div>"
     )
+
+
+def outcome_html(text: str, ok: bool | None) -> str:
+    """The outcome of a request: green for success, red for a failure, grey while pending (`ok` None)."""
+    color = {True: GREEN, False: RED, None: GREY}[ok]
+    return f'<div style="font-size:0.85em;color:{color};padding:0 0.5em">{html.escape(text)}</div>'

@@ -169,7 +169,7 @@ class ViewerWiringTest(unittest.TestCase):
         self.addCleanup(client._connection_monitor._channel.close)
         names = [f"{name} {args[0]}" for name, args, _ in order.mock_calls if name in ("button", "folder", "camera")]
         camera = next(index for index, name in enumerate(names) if name.startswith("camera"))
-        self.assertEqual(names[camera - 1], "button Reset")
+        self.assertEqual(names[camera - 2 : camera], ["button Reset", "button Save run"])
         self.assertLess(camera, names.index("folder Set pose"))
 
     def test_command_line(self) -> None:

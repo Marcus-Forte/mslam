@@ -11,7 +11,6 @@ server publishes is drawn at the pose of the pose stream (the prior, frozen whil
 so the preview undoes that pose and applies the candidate.
 """
 
-import html
 import logging
 import math
 import threading
@@ -21,7 +20,7 @@ from typing import Any
 import numpy as np
 
 from geometry import Transform, matrix_heading, wxyz_to_matrix
-from led import GREEN, GREY, RED
+from led import outcome_html
 from localization_control import (
     DEFAULT_HEADING_SIGMA_RAD,
     DEFAULT_POSITION_SIGMA_M,
@@ -43,12 +42,6 @@ CANDIDATE_COLOR = np.array([255, 150, 0], dtype=np.uint8)
 MODE_OPTIONS = ("Mapping", "Localization")
 MAPPING_HINT = "Set pose needs the localization mode: switch the mode above first."
 OUTCOME_TIMEOUT_SEC = 45.0
-
-
-def outcome_html(text: str, ok: bool | None) -> str:
-    """One status line: green for success, red for a failure, grey while pending (`ok` None)."""
-    color = {True: GREEN, False: RED, None: GREY}[ok]
-    return f'<div style="font-size:0.85em;color:{color};padding:0 0.5em">{html.escape(text)}</div>'
 
 
 class LocalizationPanel:

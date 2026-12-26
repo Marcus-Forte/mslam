@@ -91,7 +91,14 @@ reach the viewer:
 - **grey, off**: the server relays no camera (off in its config, or an on-board sensor);
 - no row: the SLAM server is unreachable or from before the relay.
 
-The **Camera** folder, below the Start, Stop and Reset buttons, has an LED, the image and one line of text:
+**Save run.** The button below Start, Stop and Reset saves the run so far into a new folder on the SLAM server
+(`SaveRun`), and mapping goes on. It is there only when the server can save (`runs_folder` in its configuration,
+readme, "While `mslam` runs"): it is hidden against a server without it or an older one, and while the server is
+unreachable. One line under it follows the last save any client asked for: nothing before the first, `Saving <folder>`
+(grey, the button is off meanwhile), `Saved <folder>` (green) or `Save failed: <reason>` (red). `save_status.py` is the
+view (no viser), `SaveButton` in `control_panel.py` the viser glue.
+
+The **Camera** folder, below the Start, Stop, Reset and Save run buttons, has an LED, the image and one line of text:
 
 - **green, streaming**: frames are arriving;
 - **amber, connecting** or **connected, no frames**: no answer yet, or the call is open and nothing newer than 2 s can be
@@ -257,7 +264,7 @@ Resume and reset:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (standard library `unittest`, no server or browser needed; 191 on 2026-12-23), from this directory:
+Tests (standard library `unittest`, no server or browser needed; 209 on 2026-12-26), from this directory:
 
 ```bash
 uv run python -m unittest

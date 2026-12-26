@@ -22,7 +22,6 @@ its landmarks from it.
   its frames and scans are on different clocks, and all its frames are left out
   with a warning. Needs a new recording (`remote_recorder --camera`), made with
   the updated sensor server, and comparable stamps ([Camera](#camera)).
-- [ ] **A Save button in the viewer** ([below](#a-save-button-in-the-viewer)).
 - Settings that will come from somewhere else than the file and the command line,
   the viewer ([Parameters](#parameters-view-edit-and-save-from-the-viewer)) or a
   calibration in the recording ([extrinsics](#lidarimu-extrinsics-mid360)), have
@@ -35,17 +34,12 @@ its landmarks from it.
 - Where recordings and runs with images live. They show people and rooms, and
   this repository is public, Git LFS included.
 
-### A Save button in the viewer
+### Saving while `mslam` runs
 
-Wanted (owner, 2026-12-25): a good run is saved from the browser, and mapping goes on.
+A client and the viewer's **Save run** button can (readme, "While `mslam` runs";
+`docs/arch.md`, "Saved runs"). Open:
 
-What lies below the button is there (readme, "Saving a run", "While `mslam` runs";
-`docs/arch.md`, "Saved runs"): with `runs_folder` in the configuration a client calls
-`SaveRun`, gets the folder's name and follows the save in `GetStatus.save`.
-
-- [ ] **The button.** Shown when the status has `save`: without `runs_folder`, or with an
-  older server, it is absent. Off while the state is `SAVE_STATE_SAVING`; beside it one
-  line, with the folder's name or why it failed. Later perhaps: Reset offers to save first.
+- Later perhaps: Reset offers to save first.
 - [ ] **On a Pi 5:** how long a save waits for the back end, and whether scans are dropped
   while 120 MB are written. On the Mac the wait was below 0.2 s at real speed, and the
   copy about 1 ms (engineering notes, "Saved runs").
@@ -198,8 +192,8 @@ Checked against the code on 2026-12-24.
 
 ## Features
 
-- [ ] A run saved as one folder: images of a real camera, a Save button in the
-  viewer ([above](#saving-a-run-as-one-folder)). The rest is done.
+- [ ] A run saved as one folder: images of a real camera
+  ([above](#saving-a-run-as-one-folder)). The rest is done.
 - [ ] Self-localization from camera landmarks, which are keyframes with images
   from a run folder: in localization mode an image of a known place gives the
   pose, at the start and at any time after

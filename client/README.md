@@ -264,10 +264,11 @@ Resume and reset:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (standard library `unittest`, no server or browser needed; 209 on 2026-12-26), from this directory:
+Tests (pytest, no server or browser needed; 209 on 2026-12-26), from this directory. They are `unittest.TestCase`
+classes, which pytest runs as they are; new ones can be plain pytest:
 
 ```bash
-uv run python -m unittest
+uv run pytest
 ```
 
 End-to-end check against a running mslam, headless (map model and generated stub only). It starts consumer A at

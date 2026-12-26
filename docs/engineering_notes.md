@@ -409,7 +409,9 @@ server knows of it), `slam/RunGraph.hh`, `slam/KeyframeImages.hh`,
     every keyframe closes one from scan 744 on. Without that one loop the poses differ
     by 0.2 to 6 mm indoors and by 19 mm on `neighboorhood`; if it would have been the
     run's first loop, by the whole correction (54 mm at scan 744 of
-    `living_room_garden`). The viewers show the same state at that moment.
+    `living_room_garden`). The viewers show the same state at that moment. The saver's
+    thread could look for those loops on a copy of the graph [judgment]; not planned,
+    because a save made after the keyframe has closed has them.
   - *Live.* The live loop with the asynchronous back end, with saves, Resets, Stops
     and mode switches from another thread at random moments: 42 runs, 2785 folders,
     all complete. A save followed at once by a Reset always had the run before it. The

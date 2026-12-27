@@ -589,20 +589,25 @@ TEST_F(JsonConfigTest, RunsFolderIsNoneWhenAbsentOrEmpty) {
   EXPECT_EQ(load("", "", R"(, "runs_folder": "")").runs_folder, "");
 }
 
-TEST_F(JsonConfigTest, RunsFolderIsRelativeToTheConfigFile) {
-  EXPECT_EQ(load("", "", R"(, "runs_folder": "runs")").runs_folder,
-            (dir_ / "runs").string());
-  EXPECT_EQ(load("", "", R"(, "runs_folder": "/data/runs")").runs_folder,
-            "/data/runs");
+TEST_F(JsonConfigTest, RunsFolderStaysAsWritten) {
+  for (const std::string path : {"runs", "../runs", "/data/runs"}) {
+    const std::string extra = R"(, "runs_folder": ")" + path + '"';
+    EXPECT_EQ(load("", "", extra).runs_folder, path);
+  }
 
-  // --map on the command line is relative to the working directory; this key
-  // stays relative to the file.
+  // The map of the same file is still relative to the config file.
+  const std::string extra =
+      R"(, "runs_folder": "runs", "localization": { "map": "map.ply" })";
+  const auto config = load("", "", extra);
+  EXPECT_EQ(config.runs_folder, "runs");
+  EXPECT_EQ(config.localization.map, (dir_ / "map.ply").string());
+
   const std::vector<mslam::ConfigOverride> overrides = {
-      {"localization.map", "map.ply", "--map"}};
-  const auto config = mslam::parseConfig(
-      configText("", "", R"(, "runs_folder": "runs")"), dir_, overrides);
-  EXPECT_EQ(config.localization.map, "map.ply");
-  EXPECT_EQ(config.runs_folder, (dir_ / "runs").string());
+      {"localization.map", "other.ply", "--map"}};
+  const auto overridden =
+      mslam::parseConfig(configText("", "", extra), dir_, overrides);
+  EXPECT_EQ(overridden.runs_folder, "runs");
+  EXPECT_EQ(overridden.localization.map, "other.ply");
 }
 
 TEST_F(JsonConfigTest, RunsFolderThatIsNotAStringNamesTheKey) {
@@ -622,8 +627,7 @@ TEST_F(JsonConfigTest, ATildeIsRefusedInBothPaths) {
     EXPECT_THROW(load("", "", extra), std::exception) << extra;
   }
   // Only as the home directory's name.
-  EXPECT_EQ(load("", "", R"(, "runs_folder": "~runs")").runs_folder,
-            (dir_ / "~runs").string());
+  EXPECT_EQ(load("", "", R"(, "runs_folder": "~runs")").runs_folder, "~runs");
 }
 
 // --- slam.mode and the localization block -------------------------------

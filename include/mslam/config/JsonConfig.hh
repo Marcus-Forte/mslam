@@ -13,8 +13,10 @@ namespace mslam {
 /// Reads a SLAM config (JSON, comments allowed). A key that is optional and
 /// absent keeps the default of SlamConfiguration, except
 /// `preprocessor.deskew_translation` (see PreprocessorParameters); a relative
-/// `localization.map` is resolved against the file's directory. The result has
-/// passed validateDeskewTranslation() and validateLocalization().
+/// `localization.map` is resolved against the file's directory, while a
+/// relative `runs_folder` stays as written, so it is relative to the working
+/// directory. The result has passed validateDeskewTranslation() and
+/// validateLocalization().
 /// \throws std::runtime_error naming the key for a missing or invalid one;
 ///         the errors of jsoncpp (also derived from std::exception) for a file
 ///         that cannot be read or parsed, or a value of the wrong type.
@@ -26,7 +28,8 @@ std::string readConfigText(const std::filesystem::path &path);
 
 /// The configuration in @p text, as loadConfig() reads it from a file in
 /// @p directory: a relative `localization.map` of the text is relative to
-/// that directory. The @p overrides are applied on top; a map path of theirs
+/// that directory. A relative `runs_folder` stays as written, relative to the
+/// working directory. The @p overrides are applied on top; a map path of theirs
 /// stays as given. `loadConfig(path)` is
 /// `parseConfig(readConfigText(path), path.parent_path())`.
 /// \throws as loadConfig().

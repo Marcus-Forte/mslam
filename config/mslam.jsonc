@@ -15,8 +15,8 @@
     "map_type": "voxel",
     "remote_scanner": "localhost:50051", // "local" for on-board Mid360, or host:port of a sensor/replay server
     // Where a client may save the run while it goes on (the viewer's Save button),
-    // relative to this file; absent = clients cannot save.
-    "runs_folder": "../runs",
+    // relative to the directory mslam is started from; absent = clients cannot save.
+    "runs_folder": "runs",
 
     "preprocessor": {
         "voxel_size": 0.01,

@@ -259,7 +259,7 @@ makeRequestedSaves(const LoadedConfiguration &loaded,
   auto saves = std::make_shared<mslam::RequestedSaves>(
       loaded.config, loaded.source, liveRunSource(loaded.config), logger);
   logger->info("Clients can save the run (SaveRun) into {}",
-               loaded.config.runs_folder);
+               std::filesystem::absolute(loaded.config.runs_folder).string());
   return saves;
 }
 

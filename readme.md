@@ -900,8 +900,11 @@ With `runs_folder` in its configuration a live `mslam` saves the run whenever a
 client asks, and goes on mapping:
 
 ```jsonc
-"runs_folder": "../runs",   // relative to this file; made if it does not exist
+"runs_folder": "runs",   // relative to the directory mslam is started from; made if it does not exist
 ```
+
+Started from the repository root, that is its `runs/`. `mslam` logs the full path at
+the start.
 
 The viewer (`client/`) then has a **Save run** button next to Start, Stop and
 Reset, with one line under it: the folder being saved, saved, or why it failed

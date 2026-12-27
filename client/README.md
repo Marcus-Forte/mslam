@@ -26,10 +26,10 @@ through the `GetStatus` RPC (polled once a second):
 A further row says whether the SLAM server receives the camera ("Camera", below).
 
 The **Follow** dropdown keeps the sensor still on screen and moves the world around it, as rviz does with a target
-frame (`follow.py`):
+frame (`follow.py`). It is on from the start, with the sensor at the centre of the view:
 
 - **Off**: nothing moves (the view stays where following left it).
-- **Position** (rviz Orbit view): only the position is followed; the view keeps its orientation.
+- **Position** (rviz Orbit view), the default: only the position is followed; the view keeps its orientation.
 - **Position + yaw** (rviz ThirdPersonFollower): position and heading; roll and pitch of a hand-held sensor do not
   swing the view.
 - **Full pose**: position and full attitude (first person).
@@ -63,11 +63,14 @@ The camera stubs, when `camera.proto` changed (it needs the `header_pb2*` above)
 uv run python -m grpc_tools.protoc -I../third_party/msensor/proto --python_out=proto_gen --grpc_python_out=proto_gen --pyi_out=proto_gen ../third_party/msensor/proto/camera.proto
 ```
 
-Run the viewer:
+Run the viewer from the repo root:
 
 ```bash
-uv run slam_client.py --server-addr 127.0.0.1:50052
+uv run slam_client   # --server-addr host:port, default 127.0.0.1:50052
 ```
+
+The command is defined in the root `pyproject.toml`, which takes the dependencies from this folder's. From this folder it
+is `uv run slam_client.py`. After changing the dependencies here, run `uv lock` here and in the root.
 
 ## Camera
 

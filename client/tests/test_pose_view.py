@@ -65,6 +65,17 @@ class PoseViewTest(unittest.TestCase):
         np.testing.assert_allclose(self.server.camera.position, RESET_CAMERA_OFFSET + [-3.0, 0.0, 0.0])
         self.assertEqual(self.server.camera.up_direction, (0.0, 0.0, 1.0))
 
+    def test_following_from_the_start_keeps_the_sensor_at_the_origin(self) -> None:
+        self.mode = FollowMode.POSITION
+        view = PoseView(self.server, self.world, self.axes, lambda: self.mode)
+        # The run is already under way: its pose is there before the first redraw.
+        for x in (5.0, 7.0):
+            view.set_latest(pose_to_transform(slam_pb2.Pose3D(x=x, y=2.0)))
+            view.render()
+            np.testing.assert_allclose(self.world.position, [-x, -2.0, 0.0])
+            np.testing.assert_allclose(self.axes.position, [x, 2.0, 0.0])
+        np.testing.assert_allclose(self.server.camera.look_at, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

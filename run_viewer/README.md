@@ -9,7 +9,7 @@ From the repository root, on the machine with the screen (not in the dev
 container):
 
 ```bash
-uv run --project run_viewer rerun runs/garden/run.json
+uv run run_viewer runs/garden/run.json
 ```
 
 **Open `run.json`, not the folder.** For a folder Rerun also loads every file by
@@ -39,10 +39,14 @@ keyframe to the next.
 - A run that cannot be read (another `format_version`, files that do not match
   the counts of `run.json`) is refused. Rerun then says `No importer support`;
   the reason is in the terminal, after `rerun-importer-mslam:`.
-- `rerun runs/garden/run.json --save garden.rrd` makes one file that any Rerun of
-  this version or later opens without this program. It holds the images.
-- Rerun sends anonymous usage data unless `uv run --project run_viewer rerun
-  analytics disable` was called once.
+- `uv run run_viewer runs/garden/run.json --save garden.rrd` makes one file that
+  any Rerun of this version or later opens without this program. It holds the
+  images.
+- Rerun sends anonymous usage data unless `uv run run_viewer analytics disable`
+  was called once.
+
+`run_viewer` is Rerun's own `rerun` command under another name, defined in the
+root `pyproject.toml`; it takes the same options.
 
 For measuring, and for clouds of many million points, use `viewer/`.
 
@@ -59,5 +63,5 @@ it to Rerun and sets the layout, `importer.py` is the program Rerun calls. The
 tests write a small run and open it through Rerun itself, without a window.
 
 Rerun is pinned in `pyproject.toml`, because it releases every week or two and
-changes its API. To update it, change the version there, run `uv lock` and the
-tests, and look at a run.
+changes its API. To update it, change the version there, run `uv lock` here and
+in the root, run the tests, and look at a run.

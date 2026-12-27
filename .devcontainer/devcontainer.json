@@ -27,5 +27,6 @@
 	"mounts": [
 		"source=mslam-build-${devcontainerId},target=${containerWorkspaceFolder}/build,type=volume",
 		"source=mslam-venv-${devcontainerId},target=${containerWorkspaceFolder}/client/.venv,type=volume",
+		"source=mslam-root-venv-${devcontainerId},target=${containerWorkspaceFolder}/.venv,type=volume",
 	]
 }

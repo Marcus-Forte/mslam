@@ -19,7 +19,7 @@
     "runs_folder": "runs",
 
     "preprocessor": {
-        "voxel_size": 0.01,
+        "voxel_size": 0.02,
         "min_distance_to_center": 1.0,
         "min_intensity": 5,
         "downsample_filter": "voxel_hash", // voxel_hash
@@ -60,7 +60,7 @@
         // otherwise a value other than 1 logs a warning and runs sequentially.
         // 8 was the fastest on the 28-thread dev machine (2026-11-25); 0 (all
         // threads) was slower, so prefer an explicit count.
-        "num_threads": 4,
+        "num_threads": 1,
         // Estimator (optional, default "odometry" = LiDAR-inertial odometry only):
         //   "odometry": the odometry alone
         //   "pose_graph": the same odometry plus keyframes, loop closure and a
@@ -87,7 +87,7 @@
     //     "odometry_sigma_translation": 0.05,  // m
     //     "odometry_sigma_rotation": 0.01,     // rad
     //     "optimizer_iterations": 20,
-        "synchronous": true                 // true: back end inline (deterministic replays)
+        "synchronous": false                // true: back end inline (deterministic replays)
     }
 
     // Localization against a saved map (readme, "Localization"). Read in every

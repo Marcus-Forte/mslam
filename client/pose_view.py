@@ -77,11 +77,14 @@ class PoseView:
         new_mode = self._follow_mode()
         if new_mode is not self._mode:
             started = self._mode is FollowMode.OFF
-            self._follow_view.set_mode(new_mode, pose)
+            # Following from the first redraw on keeps the sensor at the scene's origin, where a new browser looks,
+            # also when the run is already under way.
+            start = IDENTITY if self._rendered_version < 0 else pose
+            self._follow_view.set_mode(new_mode, start)
             self._mode = new_mode
             logger.info("Follow: %s", new_mode.value)
             if started:
-                self._orbit_around(self._follow_view.on_screen(pose[1]))
+                self._orbit_around(self._follow_view.on_screen(start[1]))
         elif version == self._rendered_version:
             return
         self._rendered_version = version

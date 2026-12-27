@@ -73,7 +73,7 @@ class ViewControls:
         self._follow = gui.add_dropdown(
             "Follow",
             FOLLOW_MODES,
-            initial_value=FollowMode.OFF.value,
+            initial_value=FollowMode.POSITION.value,
             hint="Keep the sensor still on screen and move the world around it, as rviz does with a target frame. "
             "Position: rviz Orbit; Position + yaw: rviz ThirdPersonFollower; Full pose: also roll and pitch.",
         )

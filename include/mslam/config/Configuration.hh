@@ -308,6 +308,7 @@ struct SlamConfiguration {
   spdlog::level::level_enum log_level = spdlog::level::info;
   std::string remote_scanner = "local";
   /// Where the runs that clients ask for (SaveRun) are saved; empty: nowhere.
+  /// A relative path is relative to the working directory.
   std::string runs_folder;
 
   PreprocessorParameters preprocessor;

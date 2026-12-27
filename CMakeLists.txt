@@ -10,7 +10,7 @@ find_package(spdlog REQUIRED)
 
 link_libraries(Eigen3::Eigen)
 
-set(MSLAM_CPU "native" CACHE STRING "Target CPU (e.g. cortex-a76 for Raspberry Pi 5, or native)")
+set(MSLAM_CPU "native" CACHE STRING "Target CPU (e.g. cortex-a76 for Raspberry Pi 5, cortex-a78ae for Jetson Orin, or native)")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
   add_compile_options("-march=${MSLAM_CPU}")
 else()

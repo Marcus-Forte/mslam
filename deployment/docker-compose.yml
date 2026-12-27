@@ -3,10 +3,16 @@
 services:
 
   mslam:
-    image: mdnf1992/mslam
+    # PRESET picks the CMake preset (default gcc) and MSLAM_TAG names the image,
+    # e.g. for a Jetson Orin Nano:
+    #   MSLAM_TAG=jetson PRESET=jetson-orin-nano docker compose build mslam
+    image: mdnf1992/mslam:${MSLAM_TAG:-latest}
     build:
       context: ..
       dockerfile: deployment/Dockerfile
+      args:
+        PRESET: ${PRESET:-gcc}
+        MSLAM_COMMIT: ${MSLAM_COMMIT:-}
     init: true
     restart: unless-stopped
 

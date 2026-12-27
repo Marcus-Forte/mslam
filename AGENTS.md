@@ -17,7 +17,7 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - Build: `cmake --preset gcc && cmake --build --preset build-gcc` (Ninja, output in `build/gcc/`). The default build runs `format-mslam` (`clang-format -i` on mslam's sources), so expect formatting diffs; a single-target build does not.
 - Test: `ctest --preset gcc` (unit tests, about 35 s), `ctest --preset gcc-integration` (recording replays, about 75 s), `ctest --preset gcc-all`. Or one GTest binary with `--gtest_filter=...`. Integration suites skip when their recording is missing.
 - clang-tidy is off in the presets by the owner's choice; enable it with `cmake --preset gcc -DMSLAM_CLANG_TIDY=ON`. Build once with it on after adding code only GCC has compiled: clang rejects some code GCC accepts.
-- CPU target: `MSLAM_CPU` (default `native`; `cortex-a76` for the Pi 5). It must stay global (Eigen ABI across TUs), never per target. Use the `pi5` preset for Pi deployments.
+- CPU target: `MSLAM_CPU` (default `native`; `cortex-a76` for the Pi 5, `cortex-a78ae` for the Jetson Orin). It must stay global (Eigen ABI across TUs), never per target. `deployment/Dockerfile` and the compose file build `gcc` by default; pass `PRESET=pi5` or `PRESET=jetson-orin-nano` for those machines.
 - `-DMSLAM_MOPTIM_SOURCE_DIR=<dir>` builds against another moptim tree.
 - Profiling (`gprof`), ASan/UBSan and out-of-tree build recipes: engineering notes, "Profiling, sanitizers and trying a change". Run `bench_slam` under ASan with `ASAN_OPTIONS=detect_container_overflow=0`. TSan does not run in this container.
 
@@ -90,7 +90,7 @@ Details and shares of the run time: engineering notes, "Known open issues"; more
 - The map history of `MapStream` grows without bound.
 - `main.cc` requests a remote scan queue of 5, but its comment says `SensorInput` keeps only the newest scan (owner to decide).
 - Untuned: the pose-graph loop settings and the localization Lost / recover thresholds.
-- Not verified: the `pi5` preset, the Docker image on a Pi 5, `GetTransformedScan` and `GetMapIncrements`.
+- Not verified: the `pi5` preset, the Docker image on a Pi 5, the `jetson-orin-nano` preset on a Jetson, `GetTransformedScan` and `GetMapIncrements`.
 
 ## Repo layout gotchas
 - Use msensor's `msensor::` names, in C++ and for CMake targets; it has no others.

@@ -307,9 +307,18 @@ With the same mount, `"runs_folder": "/runs"` in the configuration lets clients
 save while it runs. Those folders are named after the time, which is UTC in the
 container unless you pass a zone (`-e TZ=America/Fortaleza`).
 
-The image is built with the `pi5` preset: GCC for the Cortex-A76, with oneTBB
-(`libtbb12` in the runtime stage), so `slam.num_threads` can use several
-threads.
+The image is built with the `gcc` preset unless `PRESET` says otherwise, with
+oneTBB (`libtbb12` in the runtime stage), so `slam.num_threads` can use several
+threads. To tune it for a machine, pick `jetson-orin-nano` (Jetson Orin Nano,
+Super included; Cortex-A78AE) or `pi5` (Raspberry Pi 5; Cortex-A76):
+
+```bash
+docker build -f deployment/Dockerfile --build-arg PRESET=jetson-orin-nano -t mslam .
+```
+
+mslam runs on the CPU only, so the container needs no GPU access. The presets
+need GCC 16, which JetPack does not ship: build in this image, not with the
+Jetson's own toolchain.
 
 For the Python viewer client.
 ```bash
@@ -1354,8 +1363,8 @@ re-checks the files it recompiles. To silence one finding, put
 ## Inspecting generated SIMD instructions
 
 The project compiles with `-march=native` (x86) / `-mcpu=native` (ARM) by
-default, set via the `MSLAM_CPU` cache variable (the `pi5` preset and the Docker
-image use `cortex-a76`). This allows the compiler to emit AVX/FMA or NEON
+default, set via the `MSLAM_CPU` cache variable (the `pi5` preset uses `cortex-a76`,
+`jetson-orin-nano` uses `cortex-a78ae`). This allows the compiler to emit AVX/FMA or NEON
 instructions for Eigen operations. To verify which source lines produce SIMD
 code, disassemble an object file with line annotations:
 

@@ -22,7 +22,7 @@
 		}
 	},
 
-	"appPort": [50052],
+	"appPort": [50052, "50051:50051"],
 
 	"mounts": [
 		"source=mslam-build-${devcontainerId},target=${containerWorkspaceFolder}/build,type=volume",

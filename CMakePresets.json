@@ -37,6 +37,21 @@
         "MSLAM_CPU": "cortex-a76",
         "MSLAM_WITH_TBB": "ON"
       }
+    },
+    {
+      "name": "jetson-orin-nano",
+      "displayName": "Jetson Orin Nano Super (Cortex-A78AE)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "installDir": "${sourceDir}/build/${presetName}/install",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "/usr/bin/gcc-16",
+        "CMAKE_CXX_COMPILER": "/usr/bin/g++-16",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_BUILD_TYPE": "Release",
+        "MSLAM_CPU": "cortex-a78ae",
+        "MSLAM_WITH_TBB": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -48,6 +63,11 @@
     {
       "name": "build-pi5",
       "configurePreset": "pi5",
+      "verbose": false
+    },
+    {
+      "name": "build-jetson-orin-nano",
+      "configurePreset": "jetson-orin-nano",
       "verbose": false
     }
   ],

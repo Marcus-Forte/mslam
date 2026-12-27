@@ -1,6 +1,6 @@
 # Backlog
 
-Open work only, checked against the code on 2026-12-23. Finished work and its
+Open work only, checked against the code on 2026-12-26. Finished work and its
 measurements are in `docs/engineering_notes.md` (confidence, IMU extrinsic,
 camera, deskew, trajectory export, saved runs) and
 `docs/localization_history.md`; more known limits are in `AGENTS.md`, "Known open
@@ -9,19 +9,20 @@ issues".
 Tags: **[code]** read in the source, **[computed]** derived, **[judgment]**
 opinion.
 
-## Saving a run as one folder
+## Saved runs
 
-`bench_slam` and `mslam` write the folder, at the end or during a run, and `--map` and
-`dense_cloud` read it (readme, "Saving a run"; `docs/arch.md`, "Saved runs";
-measurements and the choice of the format: `docs/engineering_notes.md`, "Saved
-runs"). [Self-localization](#self-localization-from-camera-landmarks) will read
-its landmarks from it.
+What is there: readme, "Saving a run", and `docs/arch.md`, "Saved runs". Open:
 
 - [ ] **Images of a real camera.** Checked with msim's frames only. The one real
   recording with frames cannot test them: it was made before msensor `24dbd8b`,
   its frames and scans are on different clocks, and all its frames are left out
   with a warning. Needs a new recording (`remote_recorder --camera`), made with
   the updated sensor server, and comparable stamps ([Camera](#camera)).
+- [ ] **Saving on a Pi 5 while `mslam` runs:** how long a save waits for the back
+  end, and whether scans are dropped while 120 MB are written. On the Mac the wait
+  was below 0.2 s at real speed, and the copy about 1 ms (engineering notes, "Saved
+  runs").
+- Later perhaps: the viewer's Reset offers to save first.
 - Settings that will come from somewhere else than the file and the command line,
   the viewer ([Parameters](#parameters-view-edit-and-save-from-the-viewer)) or a
   calibration in the recording ([extrinsics](#lidarimu-extrinsics-mid360)), have
@@ -34,26 +35,10 @@ its landmarks from it.
 - Where recordings and runs with images live. They show people and rooms, and
   this repository is public, Git LFS included.
 
-### Saving while `mslam` runs
-
-A client and the viewer's **Save run** button can (readme, "While `mslam` runs";
-`docs/arch.md`, "Saved runs"). Open:
-
-- Later perhaps: Reset offers to save first.
-- [ ] **On a Pi 5:** how long a save waits for the back end, and whether scans are dropped
-  while 120 MB are written. On the Mac the wait was below 0.2 s at real speed, and the
-  copy about 1 ms (engineering notes, "Saved runs").
-
-A save lacks the loops of the newest keyframe, which is still open. The saver's thread
-could look for them on a copy of the graph [judgment]. Not planned: a save made after
-that keyframe has closed has them.
-
-A run saved this way has a recording only if `remote_recorder` ran beside it.
-
 ## Self-localization from camera landmarks
 
 Rescoped on 2026-12-24 from the keyframe-map idea of 2026-12-23; nothing is
-built. What it reads, the [run folder](#saving-a-run-as-one-folder), is there. In
+built. It will read the [run folder](#saved-runs) of the mapping run. In
 localization mode the camera tells the `Localizer` where in the map the sensor
 is. It does so all the time, not only at the start: whenever an image shows a
 known landmark with very high confidence, the pose of the system is updated from
@@ -88,8 +73,6 @@ alignment refines it, and may refuse it.
 | Lost, WaitingForPose | usually only a `SetPose` brings the pose back | it does what `SetPose` does |
 
 ### Where it stands
-
-Checked against the code on 2026-12-24.
 
 - **A wrong place can look right.** Lost is decided from the scan's matched
   fraction and RMS alone [code], so in the wrong one of two rooms of the same
@@ -192,8 +175,6 @@ Checked against the code on 2026-12-24.
 
 ## Features
 
-- [ ] A run saved as one folder: images of a real camera
-  ([above](#saving-a-run-as-one-folder)). The rest is done.
 - [ ] Self-localization from camera landmarks, which are keyframes with images
   from a run folder: in localization mode an image of a known place gives the
   pose, at the start and at any time after
@@ -296,7 +277,7 @@ From the step results in `docs/localization_history.md`; none was investigated.
 - `fab` with `config/mslam.jsonc`: the height bounces. Suspect [judgment, not
   verified]: `min_intensity` 5 drops the floor (about 4 at the grazing angle the
   Mid360 sees it from 1.2 m) and the scene has no roof.
-- Moving vehicles in msim. People walk since 2026-12-24 (`people:` in a scene,
+- Moving vehicles in msim, like the walking people (`people:` in a scene,
   `src/msim/people.py`; the ray caster is time-aware).
 - Not checked: the simulator's camera on Linux (`MUJOCO_GL` egl / osmesa).
 
@@ -392,9 +373,8 @@ prints 0.1 as 0.10000000000000001 (tried on 2026-12-23).
 
 ## Sensor weights and a calibrated covariance
 
-The trust numbers (MSLAM-REQ-007.1 and 007.2; Steps 0 and 1) are done: two sigmas
-and a flag, from the scan match alone (readme, "Trust in the pose"). Until Step 3
-they are optimistic and must not be presented as calibrated.
+The trust numbers (readme, "Trust in the pose") come from the scan match alone.
+Until Step 3 they are optimistic and must not be presented as calibrated.
 
 Steps 3 and 4 need figures of the whole solve that the trust numbers leave out:
 the pose covariance `P_pose` with the IMU in it and, per residual group s
@@ -493,10 +473,9 @@ tests in `test/test_registration_confidence.cc`, its formulas in `docs/arch.md`,
 
 ## LiDAR–IMU extrinsics (Mid360)
 
-The model and the config key `imu_extrinsic` are done (readme, "IMU extrinsic";
-measurements in `docs/engineering_notes.md`, "IMU extrinsic"). The gain is about
-1 % of the first-round correction on hand-held Mid360 data; it grows with the
-lever arm, with the angular acceleration and with the IMU factor's weight.
+What is left around the config key `imu_extrinsic` (readme, "IMU extrinsic"). Its
+gain is small on hand-held Mid360 data, about 1 % of the first-round correction
+(`docs/engineering_notes.md`, "IMU extrinsic").
 
 - [ ] **Recordings and protocol:** carry the extrinsic with the data, so a
   `.pbscan` replays with the values it was recorded with. For example, a
@@ -517,9 +496,8 @@ lever arm, with the angular acceleration and with the IMU factor's weight.
 
 ## Camera
 
-The simulated camera, frames in `.pbscan`, the viewer's image and the relay
-through `SlamServer` are done (`docs/engineering_notes.md`, "Camera"). The
-estimator uses no images; a saved run keeps one per keyframe.
+The estimator uses no images; a saved run keeps one per keyframe. What is there:
+`docs/engineering_notes.md`, "Camera".
 
 - [ ] An on-board camera with `"remote_scanner": "local"`: mslam drives only the
   Mid360 there and links no camera driver, so there is nothing to relay.
@@ -530,7 +508,6 @@ estimator uses no images; a saved run keeps one per keyframe.
 - [ ] Check on real hardware: a real camera end to end, and that image and scan
   stamps are comparable. `OpenCvCamera` stamps on the host's wall clock (msensor
   `24dbd8b`), which a Mid360 follows only when the host is its PTP master.
-- Who needs what: the images of a [run folder](#saving-a-run-as-one-folder) need
-  comparable stamps;
+- Who needs what: the images of a [run folder](#saved-runs) need comparable stamps;
   [self-localization](#self-localization-from-camera-landmarks) also needs the
   intrinsics and the mounting pose.

@@ -47,3 +47,39 @@ jobs:
         with:
           name: unit-test-results
           path: build/gcc/unit-tests.xml
+
+  python-tests:
+    name: Python tests (${{ matrix.project }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The simulator suite is left out on purpose: its camera tests need OpenGL.
+        # The oldest Python each project accepts. Left open, uv takes the newest release, which the
+        # locked packages may have no wheels for.
+        include:
+          - project: client
+            python: "3.14"
+          - project: run_viewer
+            python: "3.12"
+
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@v7
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Set up uv
+        # setup-uv has no floating major tags; pinned to the commit of a release.
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          # Gives each project its own cache key.
+          working-directory: ${{ matrix.project }}
+
+      - name: Run tests
+        # --locked: a uv.lock that is behind its pyproject.toml fails the job.
+        run: uv run --locked pytest
+        working-directory: ${{ matrix.project }}

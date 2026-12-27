@@ -13,6 +13,12 @@ dependencies = [
     "viser==1.1.1",
 ]
 
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 [tool.ruff]
 line-length = 120
 exclude = ["proto_gen"]

@@ -96,7 +96,7 @@ Details and shares of the run time: engineering notes, "Known open issues"; more
 - Use msensor's `msensor::` names, in C++ and for CMake targets; it has no others.
 - `third_party/` are submodules and show as modified in git status. `msensor` is maintained in-house; `moptim` and `robin-map` are external.
 - `slam_io` (gRPC/protobuf: `SlamServer.cc`, `src/slam/server/`, `Conversion.cc`, `PlyIO.cc`, `PbscanIO.cc`, `PointCloudIO.cc`) does not link moptim; link it where those are used.
-- `client/` is the live Python viewer (uv). After a `.proto` change regenerate only `slam_pb2*`, with the command in `client/README.md`.
+- `client/` is the live Python viewer (uv, `uv run pytest`). After a `.proto` change regenerate only `slam_pb2*`, with the command in `client/README.md`.
 - `run_viewer/` opens a saved run in the Rerun viewer (uv, `uv run pytest`), on a machine with a screen: `uv run --project run_viewer rerun <run>/run.json`. A change to the run folder's files or `format_version` needs `run_folder.py` there changed too. The Rerun version is pinned on purpose.
 - `viewer/` is the TypeScript browser PLY viewer. Run `npm ci`, `npm run build` and `npm test` in the dev container: `node_modules/` is installed for Linux.
 - Docker: `deployment/Dockerfile` (SLAM; its runtime stage needs `libtbb12`) and `deployment/DockerfileViewer`.

@@ -6,8 +6,8 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <fmt/format.h>
 #include <map>
-#include <spdlog/fmt/fmt.h>
 #include <string>
 #include <system_error>
 #include <utility>

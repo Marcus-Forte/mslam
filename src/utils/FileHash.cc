@@ -1,8 +1,8 @@
 #include "mslam/utils/FileHash.hh"
 
 #include <array>
+#include <fmt/format.h>
 #include <fstream>
-#include <spdlog/fmt/fmt.h>
 #include <stdexcept>
 
 namespace mslam {

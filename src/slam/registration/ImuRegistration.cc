@@ -3,7 +3,6 @@
 #include "moptim/AnalyticalCost.hh"
 #include "moptim/FusedCost.hh"
 #include "moptim/LevenbergMarquardt.hh"
-#include "mslam/slam/SE3.hh"
 #include "mslam/slam/Transform.hh"
 #include "mslam/slam/registration/ImuPreintegrationFactor.hh"
 #include "mslam/slam/registration/PointDistance.hh"

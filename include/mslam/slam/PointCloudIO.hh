@@ -3,8 +3,7 @@
 // A point cloud from either kind of file. PLY reading and writing is in
 // PlyIO.hh, the `.pbscan` recordings in PbscanIO.hh.
 
-#include "mslam/slam/PbscanIO.hh"
-#include "mslam/slam/PlyIO.hh"
+#include "mslam/common/Points.hh"
 
 #include <filesystem>
 

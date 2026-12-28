@@ -4,7 +4,6 @@
 // pose.
 #include "mslam/map/LocalizationMap.hh"
 #include "mslam/slam/ImuMath.hh"
-#include "mslam/slam/Transform.hh"
 #include "mslam/slam/localization/InitialAligner.hh"
 #include "mslam/utils/Parallel.hh"
 

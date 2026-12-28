@@ -6,7 +6,7 @@
 
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/map/VoxelHashMap.hh"
-#include "mslam/slam/PointCloudIO.hh"
+#include "mslam/slam/PbscanIO.hh"
 #include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/SlamPipeline.hh"
 

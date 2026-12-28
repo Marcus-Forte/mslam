@@ -1,6 +1,6 @@
 #include "mslam/config/JsonConfig.hh"
+#include <spdlog/logger.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
-#include <spdlog/spdlog.h>
 
 #include "msensor/config/config.hh"
 #include "msensor/lidar/mid360.hh"
@@ -20,13 +20,12 @@
 #include "mslam/slam/run/RunWriter.hh"
 #include "sensors_remote_client.hh"
 #include <atomic>
-#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <getopt.h>
+#include <getopt.h> // IWYU pragma: keep
 #include <iostream>
 #include <memory>
 #include <optional>

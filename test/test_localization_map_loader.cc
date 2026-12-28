@@ -1,11 +1,12 @@
 // The localization start's map loader: the hash, the floor check, the file
 // read, and the hint list.
 #include "SyntheticScene.hh"
+#include "mslam/slam/PlyIO.hh"
+#include "mslam/utils/FileHash.hh"
 
 #include "mslam/slam/LocalizationMapLoader.hh"
 #include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/NormalEstimator.hh"
-#include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/localization/Localizer.hh"
 #include "mslam/slam/run/RunWriter.hh"
 

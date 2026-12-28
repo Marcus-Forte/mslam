@@ -4,14 +4,13 @@
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/utils/CommandLine.hh"
 
-#include <spdlog/fmt/fmt.h>
-
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <fmt/format.h>
 #include <fstream>
 #include <limits>
 #include <sstream>

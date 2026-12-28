@@ -13,7 +13,7 @@
 #include "mslam/slam/Transform.hh"
 #include "mslam/slam/TumTrajectory.hh"
 
-#include <spdlog/fmt/fmt.h>
+#include <fmt/format.h>
 #include <tsl/robin_set.h>
 
 #include <algorithm>
@@ -21,7 +21,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string>

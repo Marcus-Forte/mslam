@@ -1,10 +1,12 @@
 #include "mslam/slam/PbscanIO.hh"
+#include "mslam/slam/PlyIO.hh"
 #include "mslam/slam/PointCloudIO.hh"
 
 #include "camera.pb.h"
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_recorder.hh"
 
+#include <Eigen/Core>
 #include <gtest/gtest.h>
 
 #include <atomic>

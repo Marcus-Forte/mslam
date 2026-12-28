@@ -1,19 +1,19 @@
 #include "mslam/slam/LocalizationMapLoader.hh"
+#include "mslam/slam/PlyIO.hh"
+#include "mslam/utils/FileHash.hh"
 
 #include "mslam/map/LocalizationMap.hh"
 #include "mslam/map/Voxel.hh"
 #include "mslam/slam/MapProvenance.hh"
-#include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/localization/InitialAligner.hh"
 #include "mslam/slam/localization/Localizer.hh"
 #include "mslam/slam/run/RunFolder.hh"
 
 #include <Eigen/Dense>
 #include <algorithm>
-#include <array>
 #include <cmath>
+#include <fmt/format.h>
 #include <memory>
-#include <spdlog/fmt/fmt.h>
 #include <stdexcept>
 #include <tsl/robin_map.h>
 #include <utility>

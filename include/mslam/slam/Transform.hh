@@ -4,7 +4,6 @@
 #include "mslam/common/State.hh"
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
-#include <cmath>
 
 namespace mslam {
 

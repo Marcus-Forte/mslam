@@ -17,7 +17,6 @@
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/slam/LocalizationMapLoader.hh"
 #include "mslam/slam/MapProvenance.hh"
-#include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/slam/TumTrajectory.hh"

@@ -3,15 +3,16 @@
 // bench_align's command line. The options are described in the readme (see
 // bench_align.cc).
 
-#include "mslam/config/JsonConfig.hh"
+#include "mslam/config/ConfigChecks.hh"
+#include "mslam/config/Configuration.hh"
+#include "mslam/config/Options.hh"
 #include "mslam/utils/CommandLine.hh"
-
-#include <spdlog/spdlog.h>
 
 #include <cmath>
 #include <cstdio>
 #include <exception>
 #include <optional>
+#include <spdlog/common.h>
 #include <string>
 #include <string_view>
 #include <utility>

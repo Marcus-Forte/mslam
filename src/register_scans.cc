@@ -6,6 +6,8 @@
 // Synopsis: usage() below. Options and output: readme, "Registering individual
 // scans"; tuning: config/registration.jsonc.
 #include "mslam/config/RegistrationConfig.hh"
+#include "mslam/slam/PbscanIO.hh"
+#include "mslam/slam/PlyIO.hh"
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/ScanSequenceRegistration.hh"
 #include "mslam/slam/Transform.hh"
@@ -13,7 +15,6 @@
 #include "mslam/utils/CommandLine.hh"
 
 #include <spdlog/sinks/stdout_color_sinks.h>
-#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cerrno>

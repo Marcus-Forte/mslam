@@ -1,7 +1,7 @@
 #include "mslam/slam/run/RequestedSaves.hh"
 
 #include <ctime>
-#include <spdlog/fmt/fmt.h>
+#include <fmt/format.h>
 #include <stdexcept>
 #include <system_error>
 #include <utility>

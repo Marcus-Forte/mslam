@@ -16,6 +16,7 @@
 #include "mslam/utils/FileHash.hh"
 
 #include <gtest/gtest.h>
+#include <spdlog/spdlog.h>
 
 #include <filesystem>
 #include <fstream>

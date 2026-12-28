@@ -3,9 +3,6 @@
 #include "mslam/slam/CorrespondenceFinderLogger.hh"
 #include "mslam/slam/Transform.hh"
 
-#include <algorithm>
-#include <cmath>
-
 namespace mslam {
 
 ScanSequenceRegistration::ScanSequenceRegistration(

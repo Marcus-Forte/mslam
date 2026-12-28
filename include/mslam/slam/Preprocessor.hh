@@ -10,7 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
-#include <spdlog/spdlog.h>
+#include <spdlog/logger.h>
 #include <tsl/robin_map.h>
 #include <tsl/robin_set.h>
 #include <vector>

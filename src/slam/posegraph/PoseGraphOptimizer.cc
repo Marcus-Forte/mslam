@@ -2,7 +2,7 @@
 
 #include "mslam/slam/SE3.hh"
 
-#include <Eigen/Sparse>
+#include <Eigen/Sparse> // IWYU pragma: keep
 #include <algorithm>
 #include <cmath>
 #include <optional>

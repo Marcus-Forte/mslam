@@ -1,6 +1,5 @@
 #include "mslam/slam/MapProvenance.hh"
-
-#include "mslam/slam/PointCloudIO.hh"
+#include "mslam/slam/PlyIO.hh"
 
 #include <gtest/gtest.h>
 

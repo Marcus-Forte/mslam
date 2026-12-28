@@ -6,12 +6,10 @@
 
 #include "jsoncpp/json/reader.h"
 
-#include <cstdint>
+#include <fmt/format.h>
 #include <fstream>
-#include <spdlog/fmt/fmt.h>
 #include <stdexcept>
 #include <system_error>
-#include <utility>
 
 namespace mslam {
 

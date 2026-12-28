@@ -1,5 +1,4 @@
 #include "mslam/slam/posegraph/KeyframeBuilder.hh"
-#include "mslam/slam/posegraph/PoseGraph.hh"
 
 #include <gtest/gtest.h>
 

@@ -21,16 +21,11 @@
 // must equal the synchronous one bit for bit.
 
 #include "ReplayHarness.hh"
-#include "msensor/recorder/recording_driver.hh"
-#include "mslam/config/JsonConfig.hh"
-#include "mslam/map/VoxelHashMap.hh"
 #include "mslam/slam/ImuScanSync.hh"
 #include "mslam/slam/Preprocessor.hh"
 #include "mslam/slam/ScanTrajectory.hh"
 #include "mslam/slam/Slam.hh"
-#include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/SlamPipeline.hh"
-#include "mslam/slam/SlamRunner.hh"
 #include "mslam/slam/Transform.hh"
 #include "mslam/utils/Parallel.hh"
 
@@ -38,8 +33,6 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <atomic>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
@@ -47,7 +40,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 

@@ -6,7 +6,6 @@
 
 #include <cstddef>
 #include <memory>
-#include <optional>
 #include <spdlog/logger.h>
 #include <vector>
 

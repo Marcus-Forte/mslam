@@ -2,7 +2,7 @@
 
 #include "mslam/common/Points.hh"
 #include "mslam/slam/server/StreamCursor.hh"
-#include "slam.grpc.pb.h"
+#include "slam.pb.h"
 
 #include <Eigen/Geometry>
 #include <atomic>

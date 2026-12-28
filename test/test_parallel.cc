@@ -1,8 +1,8 @@
 #include "mslam/utils/Parallel.hh"
 
 #include <gtest/gtest.h>
+#include <spdlog/logger.h>
 #include <spdlog/sinks/ostream_sink.h>
-#include <spdlog/spdlog.h>
 
 #include <atomic>
 #include <cstddef>

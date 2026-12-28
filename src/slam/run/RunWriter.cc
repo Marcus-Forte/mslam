@@ -12,7 +12,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
-#include <spdlog/fmt/fmt.h>
+#include <fmt/format.h>
 #include <stdexcept>
 #include <system_error>
 #include <unistd.h>

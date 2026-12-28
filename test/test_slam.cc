@@ -3,7 +3,6 @@
 #include "SyntheticScene.hh"
 
 #include "mslam/map/VoxelHashMap.hh"
-#include "mslam/slam/ImuMath.hh"
 #include "mslam/slam/Transform.hh"
 
 #include <spdlog/sinks/ostream_sink.h>

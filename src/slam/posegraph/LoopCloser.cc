@@ -3,7 +3,6 @@
 #include "mslam/slam/Transform.hh"
 
 #include <algorithm>
-#include <cmath>
 
 namespace mslam {
 

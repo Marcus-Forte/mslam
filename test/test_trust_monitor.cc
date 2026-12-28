@@ -5,8 +5,8 @@
 
 #include <gtest/gtest.h>
 #include <limits>
+#include <spdlog/logger.h>
 #include <spdlog/sinks/ostream_sink.h>
-#include <spdlog/spdlog.h>
 #include <sstream>
 
 namespace {

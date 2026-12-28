@@ -2,7 +2,6 @@
 #include "mslam/slam/Deskew.hh"
 #include "mslam/slam/StageTimer.hh"
 
-#include <Eigen/Geometry>
 #include <cmath>
 #include <stdexcept>
 

@@ -2,7 +2,7 @@
 
 #include "mslam/slam/Transform.hh"
 
-#include <spdlog/fmt/fmt.h>
+#include <fmt/format.h>
 #include <string>
 
 namespace mslam {

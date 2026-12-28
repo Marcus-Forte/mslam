@@ -3,11 +3,8 @@
 // bench_slam's command line and the configuration it asks for. The options are
 // described in the readme (see bench_slam.cc).
 
-#include "PipelineReplay.hh"
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/utils/CommandLine.hh"
-
-#include <spdlog/spdlog.h>
 
 #include <cstdio>
 #include <cstdlib>

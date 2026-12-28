@@ -2,7 +2,7 @@
 
 #include "mslam/slam/DenseCloud.hh"
 #include "mslam/slam/ImuScanSync.hh"
-#include "mslam/slam/PointCloudIO.hh"
+#include "mslam/slam/PlyIO.hh"
 
 #include <spdlog/logger.h>
 

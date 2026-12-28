@@ -1,7 +1,7 @@
 #include "GateSink.hh"
 #include "SyntheticScene.hh"
+#include "mslam/slam/PlyIO.hh"
 
-#include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/Transform.hh"
 #include "mslam/slam/posegraph/LoopCloser.hh"
 #include "mslam/slam/posegraph/PoseGraphBackend.hh"

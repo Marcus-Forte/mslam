@@ -14,11 +14,8 @@
 #include "msensor/interface/ILidar.hh"
 #include "msensor/recorder/recording_driver.hh"
 #include "mslam/config/Configuration.hh"
-#include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/slam/SlamRunner.hh"
-
-#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <atomic>
@@ -29,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <spdlog/logger.h>
 #include <thread>
 #include <utility>
 #include <vector>

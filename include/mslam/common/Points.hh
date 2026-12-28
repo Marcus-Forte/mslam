@@ -1,7 +1,6 @@
 #pragma once
 
 #include "msensor/interface/ILidar.hh"
-#include <vector>
 
 namespace mslam {
 

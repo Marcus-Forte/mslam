@@ -2,13 +2,11 @@
 #include "mslam/slam/DeskewMath.hh"
 #include "mslam/slam/ScanTiming.hh"
 
-#include <Eigen/Geometry>
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
-#include <spdlog/spdlog.h>
+#include <spdlog/logger.h>
 #include <stdexcept>
 
 namespace mslam {

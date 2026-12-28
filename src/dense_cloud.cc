@@ -10,12 +10,12 @@
 #include "mslam/slam/DenseCloud.hh"
 #include "mslam/slam/DenseCloudExport.hh"
 #include "mslam/slam/MapProvenance.hh"
-#include "mslam/slam/PointCloudIO.hh"
+#include "mslam/slam/PlyIO.hh"
 #include "mslam/slam/run/RunFolder.hh"
 #include "mslam/utils/CommandLine.hh"
 
+#include <spdlog/logger.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
-#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <array>

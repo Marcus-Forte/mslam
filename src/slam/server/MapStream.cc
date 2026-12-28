@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <grpcpp/support/sync_stream.h>
 #include <span>
 
 namespace mslam {

@@ -4,7 +4,6 @@
 #include "mslam/common/Points.hh"
 
 #include <Eigen/Dense>
-#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>

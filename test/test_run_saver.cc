@@ -4,14 +4,13 @@
 #include "GateSink.hh"
 #include "RunSession.hh"
 
-#include "mslam/slam/Slam.hh"
 #include "mslam/slam/run/RequestedSaves.hh"
 #include "mslam/slam/run/RunFolder.hh"
 #include "mslam/slam/run/RunSaver.hh"
 
 #include <gtest/gtest.h>
+#include <spdlog/logger.h>
 #include <spdlog/sinks/ostream_sink.h>
-#include <spdlog/spdlog.h>
 
 #include <chrono>
 #include <ctime>

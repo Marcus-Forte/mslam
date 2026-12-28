@@ -4,8 +4,6 @@
 #include "mslam/slam/SO3.hh"
 
 #include <Eigen/Dense>
-#include <Eigen/Geometry>
-#include <cmath>
 
 namespace mslam {
 

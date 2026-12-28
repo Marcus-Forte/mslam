@@ -3,8 +3,6 @@
 #include "mslam/slam/SE3Manifold.hh"
 #include <Eigen/Dense>
 
-#include <cmath>
-
 namespace mslam {
 namespace detail {
 

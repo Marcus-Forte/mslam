@@ -1,7 +1,6 @@
 #include "mslam/slam/registration/PointToPlaneRegistration.hh"
 #include "moptim/AnalyticalCost.hh"
 #include "moptim/LevenbergMarquardt.hh"
-#include "mslam/slam/SE3.hh"
 #include "mslam/slam/Transform.hh"
 #include "mslam/slam/registration/PointDistance.hh"
 #include <Eigen/Dense>

@@ -1,7 +1,8 @@
 #include "mslam/slam/PointCloudIO.hh"
+#include "mslam/slam/PbscanIO.hh"
+#include "mslam/slam/PlyIO.hh"
 
 #include <stdexcept>
-#include <string>
 
 namespace mslam {
 

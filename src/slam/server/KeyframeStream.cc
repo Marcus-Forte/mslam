@@ -5,6 +5,7 @@
 #include "mslam/slam/server/StatusConversion.hh"
 
 #include <algorithm>
+#include <grpcpp/support/sync_stream.h>
 
 namespace mslam {
 

@@ -23,9 +23,7 @@
 // difference) and bounds measured against the mapping rows, see the comments.
 
 #include "ReplayHarness.hh"
-#include "mslam/config/JsonConfig.hh"
 #include "mslam/map/LocalizationMap.hh"
-#include "mslam/map/VoxelHashMap.hh"
 #include "mslam/slam/ScanTrajectory.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/SlamOutput.hh"
@@ -40,7 +38,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>

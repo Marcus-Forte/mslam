@@ -380,8 +380,8 @@ map (`IMap::storeNormal()`).
   the match is left out.
 - **The same in every map**: the registration map, a loop closure's, the frozen map
   of a localization, the map of `register_scans`.
-- **Not a change of the map.** A stored normal changes neither a search nor
-  `contentVersion()`, so a frozen map takes it as well.
+- **A frozen map takes it as well**: a stored normal changes no search. Storing is
+  a write all the same, so a registration takes the map as `IMap &`.
 - **Threads.** The normals a round is missing are computed in parallel, each into a
   slot of its own, then stored one after the other. Nothing may read the map while
   a normal is stored.
@@ -391,9 +391,11 @@ computes almost none. They are computed when the file is written, from the point
 the file, in a map filled the way the loader fills its own. Those of the
 registration map would not fit: loop closures move the saved points, and the loader
 keeps only some of them. The header names what they depend on (`map.resolution`,
-`map.max_points_per_voxel`, `map.search_radius`, the number of neighbours), and the
-loader takes them only if all of it equals the configuration (`mapNormalsFit()`). So
-a localization gives the same poses with and without them, only sooner.
+`map.max_points_per_voxel`, `map.search_radius`, `NormalEstimator::kVersion`) and a
+hash of the points and normals. The loader takes them only if the settings equal the
+configuration's and the hash is that of what it read (`mapNormalsFit()`), so a file
+whose points another program turned or edited has its normals computed again. While
+localizing, the poses are the same with and without the file's normals, only sooner.
 
 ## IMU fusion modes
 
@@ -841,25 +843,19 @@ so this is enforced in the types and not left as a convention.
   coarse map at the end of the build, and `registrationMap()` returns the frozen
   object as the `IMap` that `Slam` registers against; the pipeline refuses a `Slam`
   built on any other map object, so a stray write through the estimator throws too.
-- `IMap::contentVersion()`: `VoxelHashMap` takes a value from one process-wide
-  counter at construction and whenever a search could answer differently: an
-  `addScan` that inserted, a `prune` that erased, a `clear` of a non-empty map, a
-  changed search radius. `freeze()`, `unfreeze()` and the lazy rebuild of the point
-  copy keep it. While localizing it is constant, from load to the end of the run.
-  An `IMap` that does not keep one returns `nullopt` ("unknown").
-- The surface normals are not part of this: a registration still stores those the
-  map does not have yet ("Surface normals"), which changes no search and no version.
+- The surface normals are the one exception: a registration stores those the map
+  does not have yet ("Surface normals"), which changes no search. The non-const
+  `LocalizationMap::map()` and `coarseMap()` hand the aligner the map for that.
 - `LocalizationMap::releaseForMapping()` is the only way back to a writable map: it
-  unfreezes the `VoxelHashMap` and returns it with its content and version
-  unchanged, and the `LocalizationMap` is empty afterwards (`map()` and a second
-  release throw). The pipeline then writes through the ordinary mapping path.
+  unfreezes the `VoxelHashMap` and returns it with its content unchanged, and the
+  `LocalizationMap` is empty afterwards (`map()` and a second release throw). The
+  pipeline then writes through the ordinary mapping path.
 - Tests that enforce it: `VoxelHashMapFreeze.*` (every writer throws and names
   itself, reads keep working, `unfreeze()` restores writes),
-  `LocalizationMap.TheMapIsFrozenAndKeepsItsVersion` and
-  `LocalizationMapCoarse.IsFrozenAndKeepsItsVersion`,
+  `LocalizationMap.TheMapIsFrozen` and `LocalizationMapCoarse.IsFrozen`,
   `SlamLocalization.TheMapIsNeverWrittenAndNothingIsRepublished` and
-  `SlamLocalizationSwitch.TheFrozenMapIsNotWrittenWhileLocalizing` (the version at
-  the end equals the one at the start, one chunk publication and nothing after).
+  `SlamLocalizationSwitch.TheFrozenMapIsNotWrittenWhileLocalizing` (as many points
+  at the end as at the start, one chunk publication and nothing after).
 
 ### Dispatch and per-scan sequence
 

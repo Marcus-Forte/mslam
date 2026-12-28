@@ -1,21 +1,12 @@
 #include "mslam/map/VoxelHashMap.hh"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <string>
 
 namespace {
-
-// One counter for every map in the process, so two maps never share a content
-// version (a cache keyed on map pointer + version cannot confuse a new map
-// allocated at an old one's address with it).
-std::uint64_t nextContentVersion() {
-  static std::atomic<std::uint64_t> counter{0};
-  return counter.fetch_add(1, std::memory_order_relaxed) + 1;
-}
 
 inline float squaredDistance(const mslam::Point &lhs, const mslam::Point &rhs) {
   const float dx = lhs.x - rhs.x;
@@ -42,7 +33,7 @@ namespace mslam {
 VoxelHashMap::VoxelHashMap(float voxel_size, size_t max_points_per_voxel)
     : voxel_size_(voxel_size), inverse_voxel_size_(1.0F / voxel_size),
       max_points_per_voxel_(max_points_per_voxel), adjacent_voxels_(1),
-      version_(nextContentVersion()), voxel_shifts_(buildVoxelShifts(1)),
+      voxel_shifts_(buildVoxelShifts(1)),
       home_shift_index_(voxel_shifts_.size() / 2) {}
 
 void VoxelHashMap::requireWritable(const char *method) const {
@@ -115,9 +106,6 @@ PointCloud VoxelHashMap::addScan(const PointCloud &scan,
     }
   }
 
-  if (!added.empty()) {
-    version_ = nextContentVersion();
-  }
   return added;
 }
 
@@ -267,7 +255,6 @@ void VoxelHashMap::prune(const Point &center, float max_range,
     return;
   }
 
-  const std::size_t voxels_before = map_.size();
   const Eigen::Vector3d center_vec(center.x, center.y, center.z);
   const float max_range_squared =
       bounded_by_range ? max_range * max_range : 0.0F;
@@ -312,9 +299,6 @@ void VoxelHashMap::prune(const Point &center, float max_range,
   }
 
   map_rep_dirty_ = true;
-  if (map_.size() != voxels_before) {
-    version_ = nextContentVersion();
-  }
 }
 
 const PointCloud &VoxelHashMap::getPointCloudRepresentation() const {
@@ -340,9 +324,6 @@ const PointCloud &VoxelHashMap::getPointCloudRepresentation() const {
 
 void VoxelHashMap::clear() {
   requireWritable("clear");
-  if (!map_.empty()) {
-    version_ = nextContentVersion();
-  }
   map_.clear();
   pool_.clear();
   normals_.clear();
@@ -361,7 +342,6 @@ void VoxelHashMap::setNumAdjacentVoxelSearch(int adjacent_voxels) {
     return;
   }
   adjacent_voxels_ = adjacent_voxels;
-  version_ = nextContentVersion();
   voxel_shifts_ = buildVoxelShifts(adjacent_voxels);
   home_shift_index_ = voxel_shifts_.size() / 2;
 }

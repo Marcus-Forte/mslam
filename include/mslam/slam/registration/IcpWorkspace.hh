@@ -143,7 +143,7 @@ public:
   /// normals are the axes e_x, e_y, e_z (offsets: the map point's
   /// coordinates). Their squared residuals add up to the squared distance of
   /// the two points, so the same cost model minimizes point-to-point.
-  std::size_t findPlaneConstraints(const IMap &map);
+  std::size_t findPlaneConstraints(IMap &map);
 
   std::span<const Vector6d> planeInputs() const { return plane_inputs_; }
   std::span<const double> planeOffsets() const { return plane_offsets_; }
@@ -226,7 +226,7 @@ private:
 /// @p workspace is used as scratch (begin() is called on it) and should be a
 /// second workspace, not the one an alignment is running in. @p cloud must
 /// outlive the call.
-RegistrationFit measureFit(IcpWorkspace &workspace, const IMap &map,
+RegistrationFit measureFit(IcpWorkspace &workspace, IMap &map,
                            const PointCloud &cloud,
                            const Eigen::Affine3d &pose);
 

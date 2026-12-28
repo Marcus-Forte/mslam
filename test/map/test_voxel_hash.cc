@@ -453,7 +453,7 @@ TEST(VoxelHashMapSearch, ClosestNeighborTieResolvesToLowestShift) {
   EXPECT_FLOAT_EQ(neighbor.point.x, -0.25F);
 }
 
-// --- freeze() and the content version ---
+// --- freeze() ---
 
 namespace {
 
@@ -571,87 +571,6 @@ TEST(VoxelHashMapFreeze, ConcurrentReadersAgreeWithASequentialRun) {
   }
 }
 
-TEST(VoxelHashMapVersion, EveryMapHasOneAndTwoMapsDiffer) {
-  VoxelHashMap first(1.0F, 2);
-  VoxelHashMap second(1.0F, 2);
-  ASSERT_TRUE(first.contentVersion().has_value());
-  ASSERT_TRUE(second.contentVersion().has_value());
-  EXPECT_NE(*first.contentVersion(), *second.contentVersion());
-  // The same content in two maps is still two versions.
-  first.addScan(pointsAt({0.5F}));
-  second.addScan(pointsAt({0.5F}));
-  EXPECT_NE(*first.contentVersion(), *second.contentVersion());
-  // Through the interface.
-  const IMap &as_interface = first;
-  EXPECT_EQ(as_interface.contentVersion(), first.contentVersion());
-}
-
-TEST(VoxelHashMapVersion, ChangesExactlyWhenTheContentOrTheRadiusChanges) {
-  VoxelHashMap map(1.0F, 1);
-  auto version = *map.contentVersion();
-  const auto changed = [&] {
-    const auto now = *map.contentVersion();
-    const bool differs = now != version;
-    version = now;
-    return differs;
-  };
-
-  // An addScan that inserted a point.
-  EXPECT_EQ(map.addScan(pointsAt({0.5F})).size(), 1U);
-  EXPECT_TRUE(changed());
-  // One that inserted nothing: the voxel is full (1 point per voxel), and an
-  // empty scan.
-  EXPECT_EQ(map.addScan(pointsAt({0.6F})).size(), 0U);
-  EXPECT_FALSE(changed());
-  map.addScan({});
-  EXPECT_FALSE(changed());
-
-  // The point-copy rebuild.
-  (void)map.getPointCloudRepresentation();
-  map.addScan(pointsAt({2.5F}));
-  EXPECT_TRUE(changed());
-  (void)map.getPointCloudRepresentation(); // rebuilds: the copy was dirty
-  EXPECT_FALSE(changed());
-
-  // Reads, freeze, unfreeze.
-  (void)map.getClosestNeighbor({0.5F, 0.5F, 0.5F});
-  map.freeze();
-  EXPECT_FALSE(changed());
-  map.unfreeze();
-  EXPECT_FALSE(changed());
-
-  // A search radius change, and the same value again.
-  map.setNumAdjacentVoxelSearch(2);
-  EXPECT_TRUE(changed());
-  map.setNumAdjacentVoxelSearch(2);
-  EXPECT_FALSE(changed());
-
-  // A prune that erases nothing, and one that erases a voxel.
-  map.prune({0.0F, 0.0F, 0.0F}, 100.0F, 0);
-  EXPECT_FALSE(changed());
-  map.prune({0.0F, 0.0F, 0.0F}, 0.0F, 0);
-  EXPECT_FALSE(changed());
-  map.prune({0.0F, 0.0F, 0.0F}, 1.5F, 0); // voxel (2,0,0) is farther
-  EXPECT_EQ(map.size(), 1U);
-  EXPECT_TRUE(changed());
-
-  // A clear of a non-empty map, then of an empty one.
-  map.clear();
-  EXPECT_TRUE(changed());
-  map.clear();
-  EXPECT_FALSE(changed());
-}
-
-TEST(VoxelHashMapVersion, AFullyPrunedThenClearedMapKeepsItsVersion) {
-  VoxelHashMap map(1.0F, 1);
-  map.addScan(pointsAt({0.5F}));
-  map.prune({100.0F, 0.0F, 0.0F}, 1.0F, 0);
-  ASSERT_EQ(map.size(), 0U);
-  const auto version = *map.contentVersion();
-  map.clear(); // already empty: nothing changed
-  EXPECT_EQ(*map.contentVersion(), version);
-}
-
 TEST(VoxelHashMapMemory, StatisticsGrowWithTheContent) {
   VoxelHashMap map(1.0F, 4);
   const auto empty = map.memoryStatistics();
@@ -693,12 +612,10 @@ TEST(VoxelHashMapOccupancy, ChangesNothingAndWorksOnAFrozenVoxelMap) {
   PointCloud scan;
   scan.emplace_back(1.0F, 1.0F, 1.0F);
   map.addScan(scan);
-  const auto version = map.contentVersion();
   const auto size = map.size();
   map.freeze();
   EXPECT_TRUE(map.isOccupied({1.1F, 1.1F, 1.1F}));
   EXPECT_FALSE(map.isOccupied({2.0F, 2.0F, 2.0F}));
-  EXPECT_EQ(map.contentVersion(), version);
   EXPECT_EQ(map.size(), size);
 }
 
@@ -740,7 +657,7 @@ Eigen::Vector3f normalAt(const VoxelHashMap &map, const Point &point) {
   return map.getClosestNeighbor(point).normal;
 }
 
-void storeAt(const VoxelHashMap &map, const Point &point,
+void storeAt(VoxelHashMap &map, const Point &point,
              const Eigen::Vector3f &normal) {
   map.storeNormal(map.getClosestNeighbor(point).id, normal);
 }
@@ -778,12 +695,11 @@ TEST(VoxelHashMapNormals, AStoredNormalComesBackWithItsPointAndOnlyWithIt) {
   EXPECT_EQ(normalAt(map, far), marker(2));
 }
 
-TEST(VoxelHashMapNormals, StoringChangesNoSearchNorTheVersionAlsoWhileFrozen) {
+TEST(VoxelHashMapNormals, StoringChangesNoSearchAlsoWhileFrozen) {
   VoxelHashMap map(0.1F, 5);
   const Point point{0.05F, 0.05F, 0.05F};
   map.addScan({point, Point{0.15F, 0.05F, 0.05F}});
   map.freeze();
-  const auto version = map.contentVersion();
   const Point query{0.06F, 0.05F, 0.05F};
   const auto before = map.getClosestNeighbor(query);
   std::array<IMap::Neighbor, 5> neighbours_before{};
@@ -791,7 +707,6 @@ TEST(VoxelHashMapNormals, StoringChangesNoSearchNorTheVersionAlsoWhileFrozen) {
 
   storeAt(map, point, marker(7));
 
-  EXPECT_EQ(map.contentVersion(), version);
   const auto after = map.getClosestNeighbor(query);
   EXPECT_EQ(after.id, before.id);
   EXPECT_EQ(after.point.x, before.point.x);
@@ -837,10 +752,8 @@ TEST(VoxelHashMapNormals, PointsAddedWithNormalsKeepThem) {
   EXPECT_EQ(normalAt(map, scan[1]), marker(2));
   EXPECT_EQ(normalAt(map, scan[3]), marker(4));
 
-  const auto version = map.contentVersion();
   const std::vector<Eigen::Vector3f> three(3, marker(9));
   const PointCloud more = {Point{3.0F, 0.0F, 0.0F}, Point{4.0F, 0.0F, 0.0F}};
   EXPECT_THROW(map.addScan(more, three), std::invalid_argument);
-  EXPECT_EQ(map.contentVersion(), version);
   EXPECT_EQ(map.getPointCloudRepresentation().size(), 3U);
 }

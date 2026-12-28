@@ -163,9 +163,12 @@ LoadedLocalizationMap loadLocalizationMap(const SlamConfiguration &config,
   parameters.coarse = coarseMapParameters(
       InitialAlignerParameters::fromLocalization(config.localization), logger);
 
-  // Normals made with other settings are not the ones this map would compute.
+  auto cloud = std::make_shared<const PointCloud>(std::move(file.cloud));
+  // Normals made with other settings, or for other points, are not the ones
+  // this map would compute.
   const bool file_normals =
-      !file.normals.empty() && mapNormalsFit(file.comments, config);
+      !file.normals.empty() &&
+      mapNormalsFit(file.comments, config, {&cloud, 1}, file.normals);
   if (!file_normals) {
     file.normals.clear();
   }
@@ -173,7 +176,7 @@ LoadedLocalizationMap loadLocalizationMap(const SlamConfiguration &config,
   // The file's cloud is handed to the map's build, which frees it once the map
   // is built.
   std::vector<std::shared_ptr<const PointCloud>> clouds;
-  clouds.push_back(std::make_shared<const PointCloud>(std::move(file.cloud)));
+  clouds.push_back(std::move(cloud));
   LocalizationStart start{
       .map = LocalizationMap::forStartup(std::move(clouds), parameters,
                                          std::move(file.normals)),

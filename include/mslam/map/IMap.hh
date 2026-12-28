@@ -4,7 +4,6 @@
 #include <Eigen/Core>
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <span>
 
 namespace mslam {
@@ -15,8 +14,8 @@ namespace mslam {
  * Threading contract: getClosestNeighbor() and findClosestNeighbors() must be
  * safe to call from several threads at once while no non-const method runs;
  * the registrations rely on it to search in parallel during an alignment.
- * getPointCloudRepresentation() and storeNormal() are excluded: they write (a
- * cached copy, a normal), so they must not run concurrently with anything.
+ * getPointCloudRepresentation() is excluded: it may rebuild a cached copy, so
+ * it must not run concurrently with anything.
  */
 class IMap {
 public:
@@ -59,15 +58,13 @@ public:
    * @brief Keeps @p normal with a point for as long as the point is in the map;
    * getClosestNeighbor() then returns it.
    *
-   * It is not a change of the map: it changes neither a search nor
-   * contentVersion(), so it works on a frozen map too. Like
-   * getPointCloudRepresentation() it must not run concurrently with anything.
-   * A map that keeps no normals ignores it, the default.
+   * It changes no search, so a frozen map takes it too. A map that keeps no
+   * normals ignores it, the default.
    *
    * @param id Of a ClosestNeighbor found since the map last changed.
    * @param normal Surface normal at that point.
    */
-  virtual void storeNormal(PointId id, const Eigen::Vector3f &normal) const {
+  virtual void storeNormal(PointId id, const Eigen::Vector3f &normal) {
     (void)id;
     (void)normal;
   }
@@ -118,26 +115,5 @@ public:
    * @brief Remove all points from the map.
    */
   virtual void clear() = 0;
-
-  /**
-   * @brief Identifies the content a search answers from.
-   *
-   * Two calls that return the same value on the same map object saw the same
-   * content and search radius. A value is never shared by two maps. It changes
-   * whenever a search could answer differently: points were inserted, voxels
-   * were erased, the map was emptied, the search radius changed. A call that
-   * changes nothing, a rebuild of a cached copy
-   * (getPointCloudRepresentation()), storeNormal() and freezing or unfreezing
-   * keep it, so it shows that a frozen map is not written. The value says
-   * nothing about order: compare for equality only.
-   *
-   * The default, std::nullopt, means "unknown": the content may change
-   * without notice.
-   *
-   * @return The version, or std::nullopt if the map does not keep one.
-   */
-  virtual std::optional<std::uint64_t> contentVersion() const {
-    return std::nullopt;
-  }
 };
 } // namespace mslam

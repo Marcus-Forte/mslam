@@ -201,45 +201,35 @@ TEST(LocalizationMap, StatisticsDescribeTheBuild) {
   EXPECT_EQ(statistics.chunk_bytes, 3U * sizeof(Point));
 }
 
-TEST(LocalizationMap, TheMapIsFrozenAndKeepsItsVersion) {
-  const auto frozen =
-      LocalizationMap::forStartup({randomCloud(500, 3.0F, 1)}, kParameters);
-  const auto shared = frozen.sharedMap();
-  ASSERT_TRUE(shared->isFrozen());
-  const auto version = shared->contentVersion();
-  ASSERT_TRUE(version.has_value());
-  EXPECT_EQ(frozen.map().contentVersion(), version);
-  (void)shared->getPointCloudRepresentation();
-  EXPECT_EQ(frozen.map().contentVersion(), version);
-  // The const view cannot be written; the underlying map refuses it too.
-  auto &writable = const_cast<VoxelHashMap &>(*shared);
-  EXPECT_THROW(writable.addScan(*randomCloud(5, 3.0F, 9)), std::logic_error);
-  EXPECT_THROW(writable.clear(), std::logic_error);
-  EXPECT_EQ(frozen.map().contentVersion(), version);
-}
-
-TEST(LocalizationMap, ReleaseForMappingReturnsAWritableMapWithTheSameVersion) {
+TEST(LocalizationMap, TheMapIsFrozen) {
   auto frozen =
       LocalizationMap::forStartup({randomCloud(500, 3.0F, 1)}, kParameters);
-  const auto version = frozen.map().contentVersion();
+  auto &map = dynamic_cast<VoxelHashMap &>(frozen.map());
+  ASSERT_TRUE(map.isFrozen());
+  EXPECT_THROW(map.addScan(*randomCloud(5, 3.0F, 9)), std::logic_error);
+  EXPECT_THROW(map.clear(), std::logic_error);
+  EXPECT_EQ(map.getPointCloudRepresentation().size(),
+            frozen.statistics().points_kept);
+}
+
+TEST(LocalizationMap, ReleaseForMappingReturnsAWritableMapWithTheSameContent) {
+  auto frozen =
+      LocalizationMap::forStartup({randomCloud(500, 3.0F, 1)}, kParameters);
   const std::size_t kept = frozen.statistics().points_kept;
   ASSERT_TRUE(frozen.holdsMap());
 
   const std::shared_ptr<VoxelHashMap> map = frozen.releaseForMapping();
   ASSERT_TRUE(map);
   EXPECT_FALSE(map->isFrozen());
-  EXPECT_EQ(map->contentVersion(), version);
   EXPECT_EQ(map->getPointCloudRepresentation().size(), kept);
-  // Writable now, and the version moves with a real change.
+  // Writable now.
   const auto added = map->addScan(PointCloud{Point(10.0F, 10.0F, 10.0F)});
   EXPECT_EQ(added.size(), 1U);
-  EXPECT_NE(map->contentVersion(), version);
   EXPECT_NO_THROW(map->setNumAdjacentVoxelSearch(1));
 
   // The LocalizationMap lets go of everything.
   EXPECT_FALSE(frozen.holdsMap());
   EXPECT_THROW(frozen.map(), std::logic_error);
-  EXPECT_THROW(frozen.sharedMap(), std::logic_error);
   EXPECT_THROW(frozen.releaseForMapping(), std::logic_error);
   EXPECT_TRUE(frozen.chunks().empty());
   EXPECT_EQ(frozen.statistics().chunk_bytes, 0U);
@@ -249,10 +239,10 @@ TEST(LocalizationMap, ReleaseForMappingReturnsAWritableMapWithTheSameVersion) {
 TEST(LocalizationMap, IsMovable) {
   auto first =
       LocalizationMap::forSwitch({randomCloud(200, 2.0F, 4)}, kParameters);
-  const auto version = first.map().contentVersion();
+  const void *map = &first.map();
   LocalizationMap second = std::move(first);
   EXPECT_TRUE(second.holdsMap());
-  EXPECT_EQ(second.map().contentVersion(), version);
+  EXPECT_EQ(&second.map(), map);
 }
 
 // --- the coarse map (Step 4b) ---------------------------------------------
@@ -348,19 +338,14 @@ TEST(LocalizationMapCoarse, BothMapsAreFilledBeforeAnInputCloudIsReleased) {
             reference.getPointCloudRepresentation().size());
 }
 
-TEST(LocalizationMapCoarse, IsFrozenAndKeepsItsVersion) {
-  const auto frozen = LocalizationMap::forSwitch({randomCloud(2000, 4.0F, 8)},
-                                                 withCoarse(1.0F, 4, 2));
-  const VoxelHashMap &coarse = frozen.coarseMap();
-  const auto version = coarse.contentVersion();
-  EXPECT_THROW(
-      const_cast<VoxelHashMap &>(coarse).addScan(PointCloud{Point(9, 9, 9)}),
-      std::logic_error);
-  EXPECT_THROW(const_cast<VoxelHashMap &>(coarse).clear(), std::logic_error);
-  EXPECT_EQ(coarse.contentVersion(), version);
-  // Not the same map as the fine one, and a different version.
-  EXPECT_NE(&coarse, dynamic_cast<const VoxelHashMap *>(&frozen.map()));
-  EXPECT_NE(coarse.contentVersion(), frozen.map().contentVersion());
+TEST(LocalizationMapCoarse, IsFrozen) {
+  auto frozen = LocalizationMap::forSwitch({randomCloud(2000, 4.0F, 8)},
+                                           withCoarse(1.0F, 4, 2));
+  VoxelHashMap &coarse = frozen.coarseMap();
+  EXPECT_THROW(coarse.addScan(PointCloud{Point(9, 9, 9)}), std::logic_error);
+  EXPECT_THROW(coarse.clear(), std::logic_error);
+  // Not the same map as the fine one.
+  EXPECT_NE(&coarse, dynamic_cast<VoxelHashMap *>(&frozen.map()));
 }
 
 TEST(LocalizationMapCoarse, ReleaseForMappingDropsIt) {

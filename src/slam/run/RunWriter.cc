@@ -418,7 +418,11 @@ std::uintmax_t
 writeMapFile(std::ofstream &file, const std::string &path,
              std::span<const std::shared_ptr<const PointCloud>> chunks,
              const MapParameters &map, std::span<const std::string> comments) {
-  return writeCloudFile(file, path, chunks, comments, mapNormals(chunks, map));
+  const auto normals = mapNormals(chunks, map);
+  std::vector<std::string> lines(comments.begin(), comments.end());
+  lines.push_back(
+      provenanceLine("normals.hash", mapNormalsHash(chunks, normals)));
+  return writeCloudFile(file, path, chunks, lines, normals);
 }
 
 } // namespace mslam

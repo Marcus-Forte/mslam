@@ -297,9 +297,9 @@ runs name: the build does not see `.git`, and without the argument they say
 
 To save runs ("Saving a run"), mount a folder for them. `docker stop` kills the
 program after 10 s, and a run is written when it stops, so give it longer. Most of
-that time goes into the surface normals of the map: 12 to 16 s on a Pi 5 or a Jetson
-Orin Nano for an outdoor map of 1.8 million points, 0.3 s for the 150,000 points of
-`living_room_garden`.
+that time goes into the surface normals of the map. For each map file, on one
+thread: 12 to 16 s on a Pi 5 or a Jetson Orin Nano for an outdoor map of 1.8 million
+points, 0.3 s for the 150,000 points of `living_room_garden`.
 
 ```bash
 docker run -it --rm --stop-timeout 60 -v ./config/:/config/ -v ./runs/:/runs/ \
@@ -445,7 +445,7 @@ build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc \
     --tum loc.tum
 ```
 
-The first command prints `map: map.ply points=90108 size=2523942 bytes`. The second
+The first command prints `map: map.ply points=90108 size=2523994 bytes`. The second
 prints a `localization:` line (`state=tracking`, `accepted_at_scan=10
 confirmed_at_scan=11`, `tracked=1119 lost=0`, the map's points and voxels, the hash
 of the file and the final pose) and a `localization alignment:` line
@@ -481,16 +481,20 @@ What the file is:
   uncorrected: the map carries the odometry's drift).
 - `nx ny nz` is the surface normal at the point, `0 0 0` where the map has too few
   points around it. Localizing with the same `map.resolution`,
-  `map.max_points_per_voxel` and `map.search_radius` takes them from the file, else
-  it computes them as it goes, as it does for a file without them. The poses are the
-  same either way. The log says which.
+  `map.max_points_per_voxel` and `map.search_radius` takes them from the file.
+  Else, and for a file without them or whose points or normals another program
+  changed, they are computed as needed. The log says which. While localizing, the
+  poses are the same either way; after a switch to mapping they can differ by
+  millimetres (a point keeps the normal it has, and one without gets it later,
+  from more neighbours).
 - `comment mslam <key> = <value>` header lines record how it was made: the format
   version, the strategy, the frame (`map` or `odom`), `map.resolution`,
-  `map.max_points_per_voxel`, `map.search_radius`, the number of points a normal is
-  computed from (`normals.neighbors`), the preprocessor settings that shape the
-  points (voxel size and filter, minimum distance, minimum intensity, point rate,
-  deskew and its translation), the recording and the configuration path. Readers
-  that skip unknown header lines ignore them.
+  `map.max_points_per_voxel`, `map.search_radius`, the version of the rule that
+  computes a normal (`normals.version`), a hash of the points and normals
+  (`normals.hash`), the preprocessor settings that shape the points (voxel size and
+  filter, minimum distance, minimum intensity, point rate, deskew and its
+  translation), the recording and the configuration path. Readers that skip unknown
+  header lines ignore them.
 - `--save-run` keeps the same map with everything else the run made, and `--map`
   takes that folder as well ("Saving a run").
 - Another source works too: a dense cloud (`dense_cloud`, thin it first with

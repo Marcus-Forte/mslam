@@ -175,7 +175,7 @@ public:
   virtual ~IInitialAligner() = default;
 
   /// See InitialAligner::align() for the arguments.
-  virtual InitialAlignment align(const IMap &fine, const VoxelHashMap &coarse,
+  virtual InitialAlignment align(IMap &fine, VoxelHashMap &coarse,
                                  const PointCloud &window,
                                  const Eigen::Vector3d &specific_force,
                                  const AlignmentHint &hint) = 0;
@@ -212,8 +212,9 @@ public:
                  std::shared_ptr<spdlog::logger> logger, unsigned num_threads);
 
   /**
-   * @param fine The frozen fine map (never written, its radius untouched).
-   * @param coarse The coarse map of the same points.
+   * @param fine The frozen fine map (its radius untouched).
+   * @param coarse The coarse map of the same points. The points of both maps
+   *        never change; both may get normals.
    * @param window The points of the still scans, in the sensor frame (the
    *        init scans concatenated; the thinning is done here).
    * @param specific_force Mean accelerometer reading over the window, any
@@ -222,7 +223,7 @@ public:
    * @param hint Where the sensor is thought to be and how sure.
    * \throws std::invalid_argument for a non-finite hint or a negative sigma.
    */
-  InitialAlignment align(const IMap &fine, const VoxelHashMap &coarse,
+  InitialAlignment align(IMap &fine, VoxelHashMap &coarse,
                          const PointCloud &window,
                          const Eigen::Vector3d &specific_force,
                          const AlignmentHint &hint) override;
@@ -234,7 +235,7 @@ private:
   // The steps of align(), in order. Each fills its part of the alignment.
 
   /// Everything between the hint check and the total time: the verdict.
-  AlignmentReason search(const IMap &fine, const VoxelHashMap &coarse,
+  AlignmentReason search(IMap &fine, VoxelHashMap &coarse,
                          const PointCloud &window,
                          const Eigen::Vector3d &specific_force,
                          const AlignmentHint &hint, InitialAlignment &out);
@@ -252,12 +253,12 @@ private:
   /// ICP on the coarse map from the best scores first (ties to the lower
   /// index), until there are enough distinct results or the budget of ICPs is
   /// spent.
-  void refineCoarse(const VoxelHashMap &coarse,
+  void refineCoarse(VoxelHashMap &coarse,
                     std::span<const Eigen::Affine3d> starts,
                     InitialAlignment &out);
   /// ICP on the fine map from each coarse result, then a fresh fit and the
   /// information of its constraints.
-  void refineFine(const IMap &fine, InitialAlignment &out);
+  void refineFine(IMap &fine, InitialAlignment &out);
 
   InitialAlignerParameters parameters_;
   std::shared_ptr<spdlog::logger> logger_;

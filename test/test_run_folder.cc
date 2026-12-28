@@ -8,6 +8,7 @@
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_recorder.hh"
 
+#include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PlyIO.hh"
 #include "mslam/slam/run/RunFolder.hh"
 #include "mslam/slam/run/RunWriter.hh"
@@ -157,9 +158,11 @@ TEST_F(RunFolderTest, TheFolderHoldsTheRun) {
   // map.ply has a normal per point (zero: these have too few neighbours),
   // a keyframe cloud has none.
   std::ostringstream map;
-  mslam::writePlyPointCloud(
-      map, run.map, run.map_comments,
-      std::vector<Eigen::Vector3f>(6, Eigen::Vector3f::Zero()));
+  const std::vector<Eigen::Vector3f> zeros(6, Eigen::Vector3f::Zero());
+  auto comments = run.map_comments;
+  comments.push_back(mslam::provenanceLine(
+      "normals.hash", mslam::mapNormalsHash(run.map, zeros)));
+  mslam::writePlyPointCloud(map, run.map, comments, zeros);
   EXPECT_EQ(readFile(folder / "map.ply"), map.str());
   EXPECT_NE(map.str().find("property float nx"), std::string::npos);
   EXPECT_EQ(

@@ -219,6 +219,8 @@ LocalizationMap::heldMap(const char *method) const {
 
 const IMap &LocalizationMap::map() const { return *heldMap("map"); }
 
+IMap &LocalizationMap::map() { return *heldMap("map"); }
+
 const VoxelHashMap &LocalizationMap::coarseMap() const {
   if (!coarse_map_) {
     throw std::logic_error(
@@ -228,8 +230,9 @@ const VoxelHashMap &LocalizationMap::coarseMap() const {
   return *coarse_map_;
 }
 
-std::shared_ptr<const VoxelHashMap> LocalizationMap::sharedMap() const {
-  return heldMap("sharedMap");
+VoxelHashMap &LocalizationMap::coarseMap() {
+  std::as_const(*this).coarseMap(); // throws when there is none
+  return *coarse_map_;
 }
 
 std::shared_ptr<IMap> LocalizationMap::registrationMap() const {

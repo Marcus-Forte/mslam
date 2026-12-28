@@ -23,6 +23,10 @@ namespace mslam {
 class NormalEstimator {
 public:
   static constexpr std::size_t kNeighbors = 5;
+  /// The rule of estimate(), written into map files. Raise it when estimate()
+  /// gives another normal for the same points: saved normals of the older rule
+  /// are then not used.
+  static constexpr int kVersion = 1;
 
   struct Estimate {
     Eigen::Vector3f normal = Eigen::Vector3f::Zero(); ///< zero: no plane
@@ -39,7 +43,7 @@ public:
   /// (sequentially when it is null) and stored in correspondence order, so
   /// nothing depends on the thread count. The map must not change and nothing
   /// else may use it during the call.
-  void fillMissing(const IMap &map, Correspondences &correspondences,
+  void fillMissing(IMap &map, Correspondences &correspondences,
                    const ParallelExecutor *executor = nullptr);
 
   /// Normal of the best-fit plane through `neighbors`. Exposed for testing.

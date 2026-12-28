@@ -408,7 +408,7 @@ TEST_P(NormalsInTheMap, GiveTheResultsOfANewMapEveryScan) {
     map.freeze();
     return map;
   };
-  const mslam::VoxelHashMap map = frozenRoom();
+  mslam::VoxelHashMap map = frozenRoom();
 
   std::vector<mslam::PointCloud> scans;
   for (unsigned i = 0; i < 4; ++i) {
@@ -421,7 +421,7 @@ TEST_P(NormalsInTheMap, GiveTheResultsOfANewMapEveryScan) {
   // Constraints, over several rounds per scan (moveSource between them).
   auto workspace = makeWorkspace(executor);
   for (const auto &scan : scans) {
-    const mslam::VoxelHashMap new_map = frozenRoom();
+    mslam::VoxelHashMap new_map = frozenRoom();
     auto fresh = makeWorkspace(executor);
     workspace.begin(scan, Eigen::Affine3d::Identity());
     fresh.begin(scan, Eigen::Affine3d::Identity());
@@ -440,7 +440,7 @@ TEST_P(NormalsInTheMap, GiveTheResultsOfANewMapEveryScan) {
       10, 5, 0.5F, silentLogger(),
       std::make_shared<mslam::CorrespondenceFinder>(executor), executor);
   for (const auto &scan : scans) {
-    const mslam::VoxelHashMap new_map = frozenRoom();
+    mslam::VoxelHashMap new_map = frozenRoom();
     mslam::PointToPlaneRegistration newly_built(
         10, 5, 0.5F, silentLogger(),
         std::make_shared<mslam::CorrespondenceFinder>(executor), executor);

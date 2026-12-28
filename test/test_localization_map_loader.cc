@@ -76,6 +76,9 @@ TEST(Fnv1a64, MatchesTheReferenceVectors) {
   EXPECT_EQ(mslam::fnv1a64(bytesOf("")), 0xcbf29ce484222325ULL);
   EXPECT_EQ(mslam::fnv1a64(bytesOf("a")), 0xaf63dc4c8601ec8cULL);
   EXPECT_EQ(mslam::fnv1a64(bytesOf("foobar")), 0x85944171f73967e8ULL);
+  // Calls chain over the pieces.
+  EXPECT_EQ(mslam::fnv1a64(bytesOf("bar"), mslam::fnv1a64(bytesOf("foo"))),
+            0x85944171f73967e8ULL);
 }
 
 TEST_F(LoaderTest, TheFileHashIsTheHashOfItsBytesAndSixteenHexDigits) {
@@ -329,6 +332,51 @@ TEST_F(LoaderTest, NormalsOfAnotherProgramsFileAreNotTaken) {
   EXPECT_EQ(storedNormals(
                 mslam::loadLocalizationMap(configFor(path), *silentLogger())),
             0U);
+}
+
+TEST_F(LoaderTest, NormalsAreNotTakenOnceTheFileNoLongerMatchesItsHash) {
+  const auto path = dir_ / "room.ply";
+  const auto config = configFor(path);
+  writeMapOf(path, config, test::sampleRoom(400.0F, 1));
+  const auto written = mslam::readPlyPointCloudWithComments(path);
+
+  // The file written again, as a program that edits it would.
+  const auto storedAfter = [&](const mslam::PointCloud &points,
+                               const std::vector<std::string> &comments,
+                               const std::vector<Eigen::Vector3f> &normals) {
+    const std::vector<std::shared_ptr<const mslam::PointCloud>> chunks = {
+        std::make_shared<const mslam::PointCloud>(points)};
+    {
+      std::ofstream file(path, std::ios::binary | std::ios::trunc);
+      mslam::writePlyPointCloud(file, chunks, comments, normals);
+    }
+    return storedNormals(mslam::loadLocalizationMap(config, *silentLogger()));
+  };
+  const auto startsWith = [](const char *key) {
+    return [key](const std::string &line) {
+      return line.starts_with(std::string("mslam ") + key + " = ");
+    };
+  };
+
+  EXPECT_GT(storedAfter(written.cloud, written.comments, written.normals), 0U);
+
+  // Turned points, the header and the normals as they were.
+  EXPECT_EQ(storedAfter(tilted(written.cloud, 0.5), written.comments,
+                        written.normals),
+            0U);
+
+  auto normals = written.normals;
+  normals[0].x() += 0.5F;
+  EXPECT_EQ(storedAfter(written.cloud, written.comments, normals), 0U);
+
+  auto unhashed = written.comments;
+  ASSERT_EQ(std::erase_if(unhashed, startsWith("normals.hash")), 1U);
+  EXPECT_EQ(storedAfter(written.cloud, unhashed, written.normals), 0U);
+
+  auto older = written.comments;
+  ASSERT_EQ(std::erase_if(older, startsWith("normals.version")), 1U);
+  older.push_back(mslam::provenanceLine("normals.version", "0"));
+  EXPECT_EQ(storedAfter(written.cloud, older, written.normals), 0U);
 }
 
 TEST(StartHints, AreTheConfigsPoseWithItsTwoSigmas) {

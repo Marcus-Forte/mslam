@@ -52,7 +52,7 @@ public:
   explicit FakeAligner(std::shared_ptr<Script> script)
       : script_(std::move(script)) {}
 
-  InitialAlignment align(const IMap &fine, const VoxelHashMap &coarse,
+  InitialAlignment align(IMap &fine, VoxelHashMap &coarse,
                          const PointCloud &window,
                          const Eigen::Vector3d &specific_force,
                          const AlignmentHint &hint) override {

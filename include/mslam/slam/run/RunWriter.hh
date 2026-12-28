@@ -92,7 +92,8 @@ void writeTrajectoryFile(std::ofstream &file, const std::string &path,
 /// normal of every point, closes it and checks it. The normals are those of a
 /// map built as @p map says from the points in file order, as the localization
 /// loader builds it; zero where a point has fewer than
-/// NormalEstimator::kNeighbors neighbours. Returns the number of bytes.
+/// NormalEstimator::kNeighbors neighbours. The header gets their
+/// `normals.hash` after @p comments. Returns the number of bytes.
 /// \throws std::runtime_error naming @p path.
 std::uintmax_t
 writeMapFile(std::ofstream &file, const std::string &path,

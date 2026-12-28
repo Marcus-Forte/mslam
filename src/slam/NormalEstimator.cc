@@ -27,8 +27,7 @@ NormalEstimator::Estimate NormalEstimator::estimate(const IMap &map,
   return {normal->cast<float>(), count == kNeighbors};
 }
 
-void NormalEstimator::fillMissing(const IMap &map,
-                                  Correspondences &correspondences,
+void NormalEstimator::fillMissing(IMap &map, Correspondences &correspondences,
                                   const ParallelExecutor *executor) {
   missing_.clear();
   for (std::size_t i = 0; i < correspondences.size(); ++i) {

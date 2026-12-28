@@ -131,7 +131,7 @@ mslam::Correspondences matchesOf(const IMap &map, const PointCloud &queries) {
 }
 
 // The normal fillMissing() gives the map point at @p query.
-Eigen::Vector3f usedNormal(const IMap &map, const Point &query) {
+Eigen::Vector3f usedNormal(IMap &map, const Point &query) {
   auto correspondences = matchesOf(map, {query});
   NormalEstimator estimator;
   estimator.fillMissing(map, correspondences);

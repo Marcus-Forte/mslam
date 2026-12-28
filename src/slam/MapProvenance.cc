@@ -1,11 +1,13 @@
 #include "mslam/slam/MapProvenance.hh"
 
 #include "mslam/slam/NormalEstimator.hh"
+#include "mslam/utils/FileHash.hh"
 
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <map>
+#include <spdlog/fmt/fmt.h>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -44,8 +46,7 @@ std::vector<Setting> settingsOf(const SlamConfiguration &config) {
       {"map.max_points_per_voxel", number(map.max_points_per_voxel), true, true,
        true},
       {"map.search_radius", number(map.search_radius), true, false, true},
-      {"normals.neighbors", number(NormalEstimator::kNeighbors), true, false,
-       true},
+      {"normals.version", number(NormalEstimator::kVersion), true, false, true},
       {"preprocessor.voxel_size", number(pre.voxel_size), true, true},
       {"preprocessor.downsample_filter",
        std::string(toString(pre.downsample_filter)), false, true},
@@ -169,21 +170,40 @@ mapProvenanceWarnings(std::span<const std::string> comments,
   return warnings;
 }
 
+std::string
+mapNormalsHash(std::span<const std::shared_ptr<const PointCloud>> chunks,
+               std::span<const Eigen::Vector3f> normals) {
+  static_assert(sizeof(Point) == 4 * sizeof(float)); // no padding to hash
+  std::uint64_t hash = kFnvOffset;
+  for (const auto &chunk : chunks) {
+    if (chunk) {
+      hash = fnv1a64(std::as_bytes(std::span(*chunk)), hash);
+    }
+  }
+  return fmt::format("fnv1a64:{:016x}", fnv1a64(std::as_bytes(normals), hash));
+}
+
 bool mapNormalsFit(std::span<const std::string> comments,
-                   const SlamConfiguration &config) {
+                   const SlamConfiguration &config,
+                   std::span<const std::shared_ptr<const PointCloud>> chunks,
+                   std::span<const Eigen::Vector3f> normals) {
   const auto found = mslamEntries(comments);
   const auto version = found.find("format_version");
   if (version == found.end() ||
       version->second != number(kMapProvenanceVersion)) {
     return false;
   }
-  return std::ranges::all_of(settingsOf(config), [&found](const Setting &s) {
-    if (!s.shapes_normals) {
-      return true;
-    }
-    const auto entry = found.find(s.key);
-    return entry != found.end() && sameValue(s, entry->second);
-  });
+  const bool same_settings =
+      std::ranges::all_of(settingsOf(config), [&found](const Setting &s) {
+        if (!s.shapes_normals) {
+          return true;
+        }
+        const auto entry = found.find(s.key);
+        return entry != found.end() && sameValue(s, entry->second);
+      });
+  const auto hash = found.find("normals.hash");
+  return same_settings && hash != found.end() &&
+         hash->second == mapNormalsHash(chunks, normals);
 }
 
 } // namespace mslam

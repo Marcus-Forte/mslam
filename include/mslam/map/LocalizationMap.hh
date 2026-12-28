@@ -46,8 +46,8 @@ struct LocalizationMapParameters {
  * same insertion rule as the registration map (`addScan`: the first
  * `max_points_per_voxel` points of a voxel stay), so the result equals one
  * addScan() of the concatenated clouds. The map is frozen at the end of the
- * build: nothing can write to it, and its content version never changes while
- * it is frozen.
+ * build: its points never change; a registration may add normals
+ * (IMap::storeNormal()).
  *
  * Two builds, because the two uses differ:
  * - forStartup(): the points of a map file. What addScan() kept is also stored
@@ -119,13 +119,10 @@ public:
   /// False after releaseForMapping().
   bool holdsMap() const { return map_ != nullptr; }
 
-  /// The frozen map, for reading.
+  /// The frozen map; the non-const one is for a registration.
   /// \throws std::logic_error after releaseForMapping().
   const IMap &map() const;
-  /// The same map as a shared pointer to a const object, for a reader that
-  /// keeps it (registrations). \throws std::logic_error after
-  /// releaseForMapping().
-  std::shared_ptr<const VoxelHashMap> sharedMap() const;
+  IMap &map();
 
   /// The frozen map as the `IMap` a `Slam` registers against: the same object
   /// as map(), for the one Slam that tracks in it (SlamPipeline checks the
@@ -136,11 +133,12 @@ public:
 
   /// Whether a coarse map was built and is still held.
   bool hasCoarseMap() const { return coarse_map_ != nullptr; }
-  /// The frozen coarse map, for reading. Its search radius is the one of
+  /// The frozen coarse map, like map(). Its search radius is the one of
   /// CoarseMapParameters.
   /// \throws std::logic_error when there is none (not requested, or released
   ///         by releaseForMapping()).
   const VoxelHashMap &coarseMap() const;
+  VoxelHashMap &coarseMap();
 
   /// The kept points as chunks of at most kMaxChunkPoints, in insertion
   /// order; empty for forSwitch() and after releaseForMapping().
@@ -152,10 +150,10 @@ public:
   /// at release time (the map is no longer measured).
   const Statistics &statistics() const { return statistics_; }
 
-  /// Unfreezes the VoxelHashMap and returns it, with its content and content
-  /// version unchanged, for a pipeline that goes on mapping into it. The
-  /// LocalizationMap holds no map afterwards (holdsMap() is false, map() and
-  /// sharedMap() throw) and no chunks or coarse map.
+  /// Unfreezes the VoxelHashMap and returns it, with its content unchanged, for
+  /// a pipeline that goes on mapping into it. The LocalizationMap holds no map
+  /// afterwards (holdsMap() is false, map() throws) and no chunks or coarse
+  /// map.
   /// \throws std::logic_error if called twice.
   std::shared_ptr<VoxelHashMap> releaseForMapping();
 

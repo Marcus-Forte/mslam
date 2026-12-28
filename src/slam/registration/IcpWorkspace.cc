@@ -71,7 +71,7 @@ void IcpWorkspace::findCorrespondences(const IMap &map) {
       map, source_, parameters_.max_correspondence_distance, correspondences_);
 }
 
-std::size_t IcpWorkspace::findPlaneConstraints(const IMap &map) {
+std::size_t IcpWorkspace::findPlaneConstraints(IMap &map) {
   using Clock = std::chrono::steady_clock;
   const auto search_start = Clock::now();
   findCorrespondences(map);
@@ -199,7 +199,7 @@ void IcpWorkspace::attachObserver(
   optimizer.setObserver(&*observer_);
 }
 
-RegistrationFit measureFit(IcpWorkspace &workspace, const IMap &map,
+RegistrationFit measureFit(IcpWorkspace &workspace, IMap &map,
                            const PointCloud &cloud,
                            const Eigen::Affine3d &pose) {
   workspace.begin(cloud, pose);

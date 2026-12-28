@@ -1776,8 +1776,7 @@ class ScriptedAligner final : public mslam::IInitialAligner {
 public:
   explicit ScriptedAligner(std::shared_ptr<AlignerScript> script)
       : script_(std::move(script)) {}
-  mslam::InitialAlignment align(const mslam::IMap &,
-                                const mslam::VoxelHashMap &,
+  mslam::InitialAlignment align(mslam::IMap &, mslam::VoxelHashMap &,
                                 const mslam::PointCloud &,
                                 const Eigen::Vector3d &,
                                 const mslam::AlignmentHint &) override {
@@ -1872,7 +1871,6 @@ struct LocalizationFixture {
         .aligner = std::make_unique<ScriptedAligner>(script)};
     chunk_count = start.map.chunks().size();
     fine = start.map.registrationMap();
-    version = fine->contentVersion();
     slam = std::make_unique<mslam::Slam>(silentLogger(), config, fine);
     pipeline = std::make_unique<mslam::SlamPipeline>(
         *slam, config, silentLogger(), output, std::move(start));
@@ -1909,7 +1907,6 @@ struct LocalizationFixture {
   std::shared_ptr<AlignerScript> script = std::make_shared<AlignerScript>();
   RecordingOutput output;
   std::shared_ptr<mslam::IMap> fine;
-  std::optional<std::uint64_t> version;
   std::size_t chunk_count = 0;
   std::unique_ptr<mslam::Slam> slam;
   std::unique_ptr<mslam::SlamPipeline> pipeline;
@@ -1942,8 +1939,7 @@ TEST(SlamPipelineLocalization, ThePublishedMapIsTheLoadedOneOnceAndInOrder) {
   EXPECT_EQ(f.output.resets_, 0);
   EXPECT_EQ(f.output.graph_status_updates_, 0);
   EXPECT_TRUE(f.output.keyframe_ids_.empty());
-  // The map is the frozen one: unchanged, and a write would throw.
-  EXPECT_EQ(f.fine->contentVersion(), f.version);
+  // The map is the frozen one: a write would throw.
   mslam::PointCloud one{mslam::Point(0.0F, 0.0F, 0.0F, 1.0F)};
   EXPECT_THROW(f.fine->addScan(one), std::logic_error);
 }
@@ -2006,7 +2002,8 @@ TEST(SlamPipelineLocalization, OneTransformedScanPerScanInEveryState) {
   EXPECT_EQ(static_cast<int>(f.pipeline->scanRecords().size()), rows);
   EXPECT_EQ(f.script->calls, 2U); // the aligner was not asked again
   EXPECT_EQ(f.output.increments_, static_cast<int>(f.chunk_count));
-  EXPECT_EQ(f.fine->contentVersion(), f.version);
+  EXPECT_EQ(f.fine->getPointCloudRepresentation().size(),
+            f.pipeline->localizer()->map().statistics().points_kept);
 }
 
 // Localization: a trust per scan that ends in Tracking; none while
@@ -2334,8 +2331,7 @@ TEST(SlamPipelineSwitch, MappingToLocalizationWithOdometryFreezesTheMap) {
   EXPECT_NE(f.slam->map().get(), f.fine.get());
   EXPECT_EQ(f.slam->map().get(), &f.pipeline->localizer()->map().map());
 
-  const auto version = f.pipeline->localizer()->map().map().contentVersion();
-  ASSERT_TRUE(version.has_value());
+  const std::size_t points = mapPoints(f.pipeline->localizer()->map().map());
   for (int i = scans; i < scans + 6; ++i) {
     f.feed(i);
     EXPECT_EQ(f.state(), mslam::LocalizationState::Tracking) << i;
@@ -2343,7 +2339,7 @@ TEST(SlamPipelineSwitch, MappingToLocalizationWithOdometryFreezesTheMap) {
     EXPECT_EQ(f.output.scans_, i + 1);
   }
   EXPECT_EQ(f.output.increments_, increments); // no map increment localizing
-  EXPECT_EQ(f.pipeline->localizer()->map().map().contentVersion(), version);
+  EXPECT_EQ(mapPoints(f.pipeline->localizer()->map().map()), points);
   EXPECT_EQ(f.pipeline->localizer()->counters().tracked_scans, 6U);
   EXPECT_EQ(f.pipeline->localizer()->counters().lost_scans, 0U);
 
@@ -2585,11 +2581,9 @@ TEST(SlamPipelineSwitch, LocalizationToMappingExtendsTheFrozenMap) {
   EXPECT_EQ(f.output.modes_[1], mslam::SlamMode::Mapping);
   expectPoseNear(f.output.last_pose_, before, 1e-12);
   EXPECT_EQ(f.output.increments_, increments);
-  // The same VoxelHashMap, unfrozen, holding what it held; same content
-  // version (the unfreeze changes nothing a search could see).
+  // The same VoxelHashMap, unfrozen, holding what it held.
   EXPECT_EQ(f.slam->map().get(), f.fine.get());
   EXPECT_EQ(mapPoints(*f.fine), frozen_points);
-  EXPECT_EQ(f.fine->contentVersion(), f.version);
   EXPECT_TRUE(f.pipeline->mapFromOdom().matrix().isIdentity(0.0));
 
   // New scans add points to it and publish them, as increments.
@@ -2600,7 +2594,6 @@ TEST(SlamPipelineSwitch, LocalizationToMappingExtendsTheFrozenMap) {
     EXPECT_TRUE(f.pipeline->lastScanTracked());
   }
   EXPECT_GT(mapPoints(*f.fine), frozen_points);
-  EXPECT_NE(f.fine->contentVersion(), f.version);
   EXPECT_EQ(f.output.increments_, increments + 7);
   EXPECT_GT(f.output.increment_points_, published);
   EXPECT_EQ(f.output.increment_points_ - published,
@@ -2762,11 +2755,10 @@ TEST(SlamPipelineSwitch, BothDirectionsInSequence) {
     run(kSeeds + 12);
     const std::size_t before_first = f.output.increment_points_;
     ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Localization).switched());
-    const auto version1 = f.pipeline->localizer()->map().map().contentVersion();
     const std::size_t points1 =
         f.pipeline->localizer()->map().statistics().points_kept;
     run(6);
-    EXPECT_EQ(f.pipeline->localizer()->map().map().contentVersion(), version1);
+    EXPECT_EQ(mapPoints(f.pipeline->localizer()->map().map()), points1);
     ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Mapping).switched());
     f.seed_base = 200;
     run(12);

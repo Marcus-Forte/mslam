@@ -462,11 +462,11 @@ void writeMap(const Options &options, const mslam::SlamConfiguration &config,
   }
   const auto map =
       std::make_shared<const mslam::PointCloud>(std::move(map_cloud));
+  const auto start = mslam::startConfiguration(config, pipeline);
   // The sensor source stands in for the recording of bench_slam.
   const auto bytes = mslam::writeMapFile(
-      file, path, {&map, 1},
-      mslam::mapProvenanceComments(mslam::startConfiguration(config, pipeline),
-                                   config.remote_scanner,
+      file, path, {&map, 1}, start.map_parameters,
+      mslam::mapProvenanceComments(start, config.remote_scanner,
                                    options.config_path.string()));
   logger.info("Wrote the map to {}: {} points, {} bytes", path, map->size(),
               bytes);

@@ -25,7 +25,8 @@ public:
 
 private:
   std::shared_ptr<const ParallelExecutor> executor_;
-  mutable std::vector<IMap::Neighbor> nearest_; ///< Parallel path scratch.
+  mutable std::vector<IMap::ClosestNeighbor>
+      nearest_; ///< Parallel path scratch.
 };
 
 } // namespace mslam

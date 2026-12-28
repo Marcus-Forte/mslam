@@ -15,8 +15,9 @@
 
 namespace mslam {
 
-/// The `format_version` of run.json this build writes and reads.
-inline constexpr int kRunFormatVersion = 1;
+/// The `format_version` of run.json this build writes; it reads 1 up to this.
+/// 2: map.ply has normals.
+inline constexpr int kRunFormatVersion = 2;
 
 /// What the scans of a run came from.
 struct RunSource {

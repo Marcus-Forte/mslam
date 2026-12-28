@@ -98,14 +98,6 @@ public:
     return total;
   }
 
-  /// What the normal caches of both registrations did (kept across scans while
-  /// the map's content version does not change, else rebuilt), summed.
-  NormalCacheStatistics normalCacheStatistics() const {
-    NormalCacheStatistics total = registration_->normalCacheStatistics();
-    total += imu_registration_->normalCacheStatistics();
-    return total;
-  }
-
   /// The preintegrator of the scan in progress (what the next IMU-path
   /// Update() hands to the IMU factor).
   const ImuPreintegrator &preintegrator() const { return preintegrator_; }
@@ -198,10 +190,8 @@ public:
    * @brief Registers against another map from the next Update() on (the
    * mapping-to-localization switch hands it the frozen map).
    *
-   * Nothing is dropped here: what depends on the old map is the surface normal
-   * cache of each registration, keyed on the map object and its
-   * contentVersion(), which the next Update() resets (IcpWorkspace::begin()).
-   * The rest of the state is left alone: pose, velocity, biases,
+   * Nothing is dropped here: the surface normals belong to the map they were
+   * computed in. The rest of the state is left alone: pose, velocity, biases,
    * preintegration, the IMU clock.
    * @p map must be in the frame the state is in (see changeFrame()).
    * \throws std::invalid_argument for a null map.

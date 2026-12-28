@@ -413,12 +413,12 @@ TEST_F(SlamIntegration, TheDefaultConfigTranslatesEveryScanWithAnEstimate) {
 
 // The pose-graph strategy leaves the odometry alone and corrects it on the
 // output side. The recording does not end exactly where it started (the
-// odometry ends 0.0446 m from the origin and nobody knows the true end), so the
+// odometry ends 0.0439 m from the origin and nobody knows the true end), so the
 // corrected pose is not expected to go to the origin: it must stay close to the
 // odometry pose, and a jump bigger than the threshold means a bad loop edge.
-// Measured 2026-12-08 (dev container, aarch64, GCC 16, translation deskew, the
-// default): the map pose ends 0.9 mm from the odom pose and 0.0444 m from the
-// origin, with 31 accepted and 0 rejected loop verifications; the threshold
+// Measured 2026-12-28 (dev container, aarch64, GCC 16, translation deskew, the
+// default): the map pose ends 0.9 mm from the odom pose and 0.0443 m from the
+// origin, with 32 accepted and 0 rejected loop verifications; the threshold
 // leaves a factor of about 20.
 constexpr double k_max_map_odom_offset_m = 0.02;
 
@@ -456,11 +456,11 @@ TEST_F(SlamIntegration, PoseGraphClosesTheLoop) {
 // translated, and the default config (mslam.jsonc, translation) predicts the
 // registered pose better than this one.
 //
-// Measured 2026-12-07 (dev container, aarch64, GCC 16, bench_slam, same
-// config): pose [0.043684327 -0.000851051 0.001199693 -0.003658588
-// 0.002039034 0.487323628], first-round correction 8.998 mm (the default:
-// pose [0.044527819 -0.000733203 0.001518596 -0.003633488 0.002219126
-// 0.487132320], 4.466 mm).
+// Measured 2026-12-28 (dev container, aarch64, GCC 16, bench_slam, same
+// config): pose [0.043635006 -0.000614737 0.001149646 -0.003769194
+// 0.002025238 0.487240033], first-round correction 9.200 mm (the default:
+// pose [0.043911793 -0.000542393 -0.000557286 -0.003633519 0.002253967
+// 0.487193604], 4.452 mm).
 class SlamIntegrationRotationOnlyDeskew : public ::testing::Test {
 protected:
   static void SetUpTestSuite() {
@@ -605,31 +605,31 @@ TEST_F(SlamIntegrationRotationOnlyDeskew,
 // and CTest entry, since one replay takes about 40 s.
 //
 // The reference is the map pose of this synchronous replay (dev container,
-// aarch64, GCC 16, 2026-12-08, the default config of a file: translation
-// deskew, loop_max_rms 0.05; bench_slam gives the same): odom [-0.737045071
-// 0.696935434 -0.896609998 0.074298688 0.138573725 1.289207348], map
-// [-0.280246542 0.839715010 -0.148251595 0.073334800 0.140536577 1.265739075],
-// 411 keyframes, 45 of 48 loop verifications accepted (3 rejected) with gaps
-// 344 / 385 / 410 keyframes (min / median / max), the first revisit at
-// keyframe 366, a map-odom correction of 0.888 m. The rotation-only deskew,
-// with the gate at 0.08 (it rejected every verification at 0.05), gave map
-// [-0.285243254 0.836434214 -0.153361548 0.064470101 0.144025910 1.268837232]
-// (410 keyframes, 48 of 48, gaps 341 to 409, correction 0.90 m): 7.9 mm and
-// 0.009 rad from this one. The true final pose is not measured (the owner
-// placed the device about 1 m from the start); the owner's live run through
-// playback_publisher, which may drop scans and so is not reproducible, ended
-// near [-0.835 0.679 -0.656 0.071 0.148 1.259].
+// aarch64, GCC 16, 2026-12-28, the default config of a file: translation
+// deskew, loop_max_rms 0.05; bench_slam gives the same): odom [-0.723755012
+// 0.691775331 -0.934219403 0.070991031 0.144041223 1.290823955], map
+// [-0.278249207 0.836006420 -0.156348351 0.066274980 0.144619213 1.257174988],
+// 407 keyframes, 21 of 46 loop verifications accepted (25 rejected) with gaps
+// 383 / 395 / 406 keyframes (min / median / max), the first revisit at
+// keyframe 386, a map-odom correction of 0.908 m. Which loops close depends on
+// rounding: in 9 runs that differ only in the 12th digit of
+// imu_acceleration_scale, 8 closed the return (21 to 44 loops) and ended within
+// 11 mm and 7.3 mrad of this pose, one never closed it and ended 0.87 m away.
+// The true final pose is not measured (the owner placed the device about 1 m
+// from the start); the owner's live run through playback_publisher, which may
+// drop scans and so is not reproducible, ended near
+// [-0.835 0.679 -0.656 0.071 0.148 1.259].
 //
 // What is gated: a revisit closes, late in the recording; it moves the map
-// frame far from the odometry (0.888 m measured, so the 0.5 m threshold keeps
+// frame far from the odometry (0.908 m measured, so the 0.5 m threshold keeps
 // its margin); and the map pose stays near the reference (another toolchain
 // rounds differently, so not to the digit).
 constexpr double k_neighborhood_min_correction_m = 0.5;
 constexpr double k_neighborhood_max_position_error_m = 0.1;
 constexpr double k_neighborhood_max_rotation_error_rad = 0.02;
 const mslam::Pose3D k_neighborhood_reference_map_pose =
-    (mslam::Pose3D() << -0.280246542, 0.839715010, -0.148251595, 0.073334800,
-     0.140536577, 1.265739075)
+    (mslam::Pose3D() << -0.278249207, 0.836006420, -0.156348351, 0.066274980,
+     0.144619213, 1.257174988)
         .finished();
 
 class NeighborhoodLoopClosure : public ::testing::Test {

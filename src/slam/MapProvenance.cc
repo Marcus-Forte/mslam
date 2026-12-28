@@ -1,5 +1,7 @@
 #include "mslam/slam/MapProvenance.hh"
 
+#include "mslam/slam/NormalEstimator.hh"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -23,21 +25,26 @@ template <typename T> std::string number(T value) {
 
 std::string flag(bool value) { return value ? "true" : "false"; }
 
-// A setting that shapes the map's points. `compared`: checked against a
-// localization configuration; `numeric`: compared as a number.
+// A setting that shapes the map's points or its normals. `compared`: a
+// localization with another value is warned; `numeric`: compared as a number;
+// `shapes_normals`: the file's normals need the same value.
 struct Setting {
   std::string key;
   std::string value;
   bool numeric;
   bool compared;
+  bool shapes_normals = false;
 };
 
 std::vector<Setting> settingsOf(const SlamConfiguration &config) {
   const auto &map = config.map_parameters;
   const auto &pre = config.preprocessor;
   return {
-      {"map.resolution", number(map.resolution), true, true},
-      {"map.max_points_per_voxel", number(map.max_points_per_voxel), true,
+      {"map.resolution", number(map.resolution), true, true, true},
+      {"map.max_points_per_voxel", number(map.max_points_per_voxel), true, true,
+       true},
+      {"map.search_radius", number(map.search_radius), true, false, true},
+      {"normals.neighbors", number(NormalEstimator::kNeighbors), true, false,
        true},
       {"preprocessor.voxel_size", number(pre.voxel_size), true, true},
       {"preprocessor.downsample_filter",
@@ -71,6 +78,26 @@ bool sameValue(const Setting &setting, const std::string &other) {
     return false;
   }
   return std::abs(a - b) <= 1e-6 * std::max(std::abs(a), std::abs(b));
+}
+
+// The mslam lines, last one wins for a repeated key.
+std::map<std::string, std::string>
+mslamEntries(std::span<const std::string> comments) {
+  std::map<std::string, std::string> found;
+  for (const auto &comment : comments) {
+    if (!comment.starts_with(kPrefix)) {
+      continue;
+    }
+    const std::string_view rest =
+        std::string_view(comment).substr(kPrefix.size());
+    const auto separator = rest.find(" = ");
+    if (separator == std::string_view::npos) {
+      continue;
+    }
+    found[std::string(rest.substr(0, separator))] =
+        std::string(rest.substr(separator + 3));
+  }
+  return found;
 }
 
 } // namespace
@@ -110,21 +137,7 @@ std::vector<std::string> mapProvenanceComments(const SlamConfiguration &config,
 std::vector<std::string>
 mapProvenanceWarnings(std::span<const std::string> comments,
                       const SlamConfiguration &config) {
-  // The mslam lines, last one wins for a repeated key.
-  std::map<std::string, std::string> found;
-  for (const auto &comment : comments) {
-    if (!comment.starts_with(kPrefix)) {
-      continue;
-    }
-    const std::string_view rest =
-        std::string_view(comment).substr(kPrefix.size());
-    const auto separator = rest.find(" = ");
-    if (separator == std::string_view::npos) {
-      continue;
-    }
-    found[std::string(rest.substr(0, separator))] =
-        std::string(rest.substr(separator + 3));
-  }
+  const auto found = mslamEntries(comments);
 
   std::vector<std::string> warnings;
   if (found.empty()) {
@@ -154,6 +167,23 @@ mapProvenanceWarnings(std::span<const std::string> comments,
                        setting.value);
   }
   return warnings;
+}
+
+bool mapNormalsFit(std::span<const std::string> comments,
+                   const SlamConfiguration &config) {
+  const auto found = mslamEntries(comments);
+  const auto version = found.find("format_version");
+  if (version == found.end() ||
+      version->second != number(kMapProvenanceVersion)) {
+    return false;
+  }
+  return std::ranges::all_of(settingsOf(config), [&found](const Setting &s) {
+    if (!s.shapes_normals) {
+      return true;
+    }
+    const auto entry = found.find(s.key);
+    return entry != found.end() && sameValue(s, entry->second);
+  });
 }
 
 } // namespace mslam

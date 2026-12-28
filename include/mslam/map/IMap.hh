@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mslam/common/Points.hh"
+#include <Eigen/Core>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -14,8 +15,8 @@ namespace mslam {
  * Threading contract: getClosestNeighbor() and findClosestNeighbors() must be
  * safe to call from several threads at once while no non-const method runs;
  * the registrations rely on it to search in parallel during an alignment.
- * getPointCloudRepresentation() is excluded: it may rebuild a cached copy, so
- * it must not run concurrently with anything.
+ * getPointCloudRepresentation() and storeNormal() are excluded: they write (a
+ * cached copy, a normal), so they must not run concurrently with anything.
  */
 class IMap {
 public:
@@ -36,13 +37,40 @@ public:
    */
   virtual PointCloud addScan(const PointCloud &scan) = 0;
 
+  /// Identifies a point while it is in the map.
+  using PointId = std::uint32_t;
+
+  /// The map point closest to a query, with what a registration needs of it.
+  struct ClosestNeighbor {
+    Point point;
+    float squared_distance; ///< the largest float when there is no point
+    PointId id;             ///< for storeNormal()
+    Eigen::Vector3f normal; ///< the one stored with the point; zero: none
+  };
+
   /**
    * @brief Return the single closest neighbor to the query point.
    *
    * @param query Query point in map coordinates.
-   * @return Neighbor Closest point and its distance metric.
    */
-  virtual Neighbor getClosestNeighbor(const Point &query) const = 0;
+  virtual ClosestNeighbor getClosestNeighbor(const Point &query) const = 0;
+
+  /**
+   * @brief Keeps @p normal with a point for as long as the point is in the map;
+   * getClosestNeighbor() then returns it.
+   *
+   * It is not a change of the map: it changes neither a search nor
+   * contentVersion(), so it works on a frozen map too. Like
+   * getPointCloudRepresentation() it must not run concurrently with anything.
+   * A map that keeps no normals ignores it, the default.
+   *
+   * @param id Of a ClosestNeighbor found since the map last changed.
+   * @param normal Surface normal at that point.
+   */
+  virtual void storeNormal(PointId id, const Eigen::Vector3f &normal) const {
+    (void)id;
+    (void)normal;
+  }
 
   /**
    * @brief Find up to `out.size()` closest neighbors of the query point,
@@ -94,20 +122,17 @@ public:
   /**
    * @brief Identifies the content a search answers from.
    *
-   * Two calls that return the same value on the same map object (the same
-   * pointer, alive in between) saw the same content and search radius, so
-   * anything derived from them, such as a surface normal computed for a query
-   * point, is still valid. A value is never shared by two maps: take it with
-   * the map's address (a cache is keyed on map pointer + version). It changes
+   * Two calls that return the same value on the same map object saw the same
+   * content and search radius. A value is never shared by two maps. It changes
    * whenever a search could answer differently: points were inserted, voxels
    * were erased, the map was emptied, the search radius changed. A call that
-   * changes nothing, a rebuild of a cached copy (getPointCloudRepresentation())
-   * and freezing or unfreezing keep it. The value says nothing about order:
-   * compare for equality only.
+   * changes nothing, a rebuild of a cached copy
+   * (getPointCloudRepresentation()), storeNormal() and freezing or unfreezing
+   * keep it, so it shows that a frozen map is not written. The value says
+   * nothing about order: compare for equality only.
    *
    * The default, std::nullopt, means "unknown": the content may change
-   * without notice, so nothing derived from the map may be reused. A map
-   * that does not override this returns it.
+   * without notice.
    *
    * @return The version, or std::nullopt if the map does not keep one.
    */

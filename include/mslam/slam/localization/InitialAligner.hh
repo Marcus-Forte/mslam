@@ -200,7 +200,7 @@ public:
  * time (not thread-safe). No I/O.
  *
  * The fine map is used as it is (its search radius is the caller's and is never
- * changed: a radius change would invalidate the normal cache and a radius of 8
+ * changed: it shapes the normals the map keeps and a radius of 8
  * costs 4913 voxel probes per empty query). The coarse map is the caller's
  * too; it carries its own radius (coarseMapParameters()).
  */

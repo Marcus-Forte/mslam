@@ -36,7 +36,7 @@ keyframe to the next.
   view, because a run has no camera intrinsics or mounting pose.
 - During a stretch of localization no keyframe is open, so no cloud or image is
   shown.
-- A run that cannot be read (another `format_version`, files that do not match
+- A run that cannot be read (an unknown `format_version`, files that do not match
   the counts of `run.json`) is refused. Rerun then says `No importer support`;
   the reason is in the terminal, after `rerun-importer-mslam:`.
 - `uv run run_viewer runs/garden/run.json --save garden.rrd` makes one file that

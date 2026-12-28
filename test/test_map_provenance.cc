@@ -61,6 +61,8 @@ TEST(MapProvenanceComments, OdometryMapsAreInTheOdomFrame) {
   EXPECT_TRUE(has(lines, "mslam frame = odom"));
   EXPECT_TRUE(has(lines, "mslam map.resolution = 0.1"));
   EXPECT_TRUE(has(lines, "mslam map.max_points_per_voxel = 5"));
+  EXPECT_TRUE(has(lines, "mslam map.search_radius = 1"));
+  EXPECT_TRUE(has(lines, "mslam normals.neighbors = 5"));
   EXPECT_TRUE(has(lines, "mslam preprocessor.voxel_size = 0.05"));
   EXPECT_TRUE(has(lines, "mslam preprocessor.downsample_filter = voxel_grid"));
   EXPECT_TRUE(has(lines, "mslam preprocessor.min_distance_to_center = 1"));
@@ -161,6 +163,8 @@ TEST(MapProvenanceWarnings, SettingsThatDoNotShapeThePointsAreNotCompared) {
   lines = withValue(lines, "preprocessor.points_per_second", "1");
   lines = withValue(lines, "strategy", "odometry");
   lines = withValue(lines, "frame", "odom");
+  lines = withValue(lines, "map.search_radius", "4");
+  lines = withValue(lines, "normals.neighbors", "8");
   EXPECT_TRUE(mslam::mapProvenanceWarnings(lines, config).empty());
 }
 
@@ -186,6 +190,35 @@ TEST(MapProvenanceWarnings, AnUnknownFormatVersionIsReportedNotGuessed) {
   const auto warnings = mslam::mapProvenanceWarnings(lines, config);
   ASSERT_EQ(warnings.size(), 1U);
   EXPECT_NE(warnings[0].find("7"), std::string::npos);
+}
+
+TEST(MapNormalsFit, OnlyTheSameSettingsFit) {
+  const auto config = makeConfig();
+  const auto lines = mslam::mapProvenanceComments(config, "r", "c");
+  EXPECT_TRUE(mslam::mapNormalsFit(lines, config));
+  // What does not shape the normals does not matter.
+  EXPECT_TRUE(mslam::mapNormalsFit(
+      withValue(lines, "preprocessor.min_intensity", "0"), config));
+
+  const struct {
+    const char *key;
+    const char *other;
+  } cases[] = {
+      {"map.resolution", "0.2"},  {"map.max_points_per_voxel", "8"},
+      {"map.search_radius", "2"}, {"normals.neighbors", "6"},
+      {"format_version", "2"},
+  };
+  for (const auto &mismatch : cases) {
+    EXPECT_FALSE(mslam::mapNormalsFit(
+        withValue(lines, mismatch.key, mismatch.other), config))
+        << mismatch.key;
+    auto without = lines;
+    std::erase_if(without, [&mismatch](const std::string &line) {
+      return line.starts_with(std::string("mslam ") + mismatch.key + " = ");
+    });
+    EXPECT_FALSE(mslam::mapNormalsFit(without, config)) << mismatch.key;
+  }
+  EXPECT_FALSE(mslam::mapNormalsFit(std::vector<std::string>{}, config));
 }
 
 TEST(MapProvenanceLine, HasTheDocumentedShape) {

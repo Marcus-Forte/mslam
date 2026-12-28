@@ -109,9 +109,10 @@ RunInfo parseRunInfo(Json::Value &json) {
   // First: another version may have other fields.
   const auto version =
       field(root, "format_version", &Json::Value::isInt).asInt();
-  if (version != kRunFormatVersion) {
-    throw std::runtime_error(fmt::format(
-        "format version {}, this build reads {}", version, kRunFormatVersion));
+  if (version < 1 || version > kRunFormatVersion) {
+    throw std::runtime_error(
+        fmt::format("format version {}, this build reads 1 to {}", version,
+                    kRunFormatVersion));
   }
 
   RunInfo info;

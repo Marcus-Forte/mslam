@@ -296,7 +296,10 @@ runs name: the build does not see `.git`, and without the argument they say
 `unknown`.
 
 To save runs ("Saving a run"), mount a folder for them. `docker stop` kills the
-program after 10 s, and a run is written when it stops, so give it longer:
+program after 10 s, and a run is written when it stops, so give it longer. Most of
+that time goes into the surface normals of the map: 12 to 16 s on a Pi 5 or a Jetson
+Orin Nano for an outdoor map of 1.8 million points, 0.3 s for the 150,000 points of
+`living_room_garden`.
 
 ```bash
 docker run -it --rm --stop-timeout 60 -v ./config/:/config/ -v ./runs/:/runs/ \
@@ -399,8 +402,9 @@ mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
   graph the last keyframe joins and the loops close), then writes the TUM file,
   then the map. The PLY header carries `comment mslam <key> = <value>`
   provenance lines (strategy, frame, `map.resolution`,
-  `map.max_points_per_voxel`, the preprocessor settings, the sensor source and
-  the config); readers that skip unknown header lines ignore them.
+  `map.max_points_per_voxel`, `map.search_radius`, the preprocessor settings, the
+  sensor source and the config); readers that skip unknown header lines ignore
+  them.
 - `--save-run <folder>` on exit (SIGINT/SIGTERM) save the whole run as one new
   folder: configuration, trajectory, map, keyframes with their images, and what
   the run was made from (see "Saving a run"). It needs `-c`, because the folder
@@ -441,13 +445,13 @@ build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc \
     --tum loc.tum
 ```
 
-The first command prints `map: map.ply points=90311 size=1445768 bytes`. The second prints a
-`localization:` line (`state=tracking`, `accepted_at_scan=10
-confirmed_at_scan=11`, `tracked=1119 lost=0`, the map's points and voxels, the
-hash of the file and the final pose), a `localization alignment:` line (`reason=accepted
-matched=100.0 % rms=6.21 mm`, about 32 ms) and a `normal cache:` line. The final
-pose of the second command is `0.043895746 -0.000513901 0.001767714` (m; dev container,
-aarch64, GCC 16, 2026-12-14; the last digits depend on the compiler and CPU).
+The first command prints `map: map.ply points=90108 size=2523942 bytes`. The second
+prints a `localization:` line (`state=tracking`, `accepted_at_scan=10
+confirmed_at_scan=11`, `tracked=1119 lost=0`, the map's points and voxels, the hash
+of the file and the final pose) and a `localization alignment:` line
+(`reason=accepted matched=100.0 % rms=6.17 mm`, about 21 ms). The final pose of
+the second command is `0.043353108 -0.000556181 0.000379295` (m; dev container,
+aarch64, GCC 16, 2026-12-28; the last digits depend on the compiler and CPU).
 
 The same two steps live, with a replay server standing in for the sensor
 (`remote_scanner` of the configuration points at it; see "Running playback"):
@@ -470,17 +474,23 @@ live run drops scans); the localization run accepted its first window (matched
 
 What the file is:
 
-- A binary little-endian PLY, `x y z intensity` as floats, that the viewer in
-  `viewer/` and `readPlyPointCloud` read. With the pose graph the points are the
+- A binary little-endian PLY, `x y z intensity nx ny nz` as floats, that the viewer
+  in `viewer/` and `readPlyPointCloud` read. With the pose graph the points are the
   keyframe-owned voxels in the map frame; with `odometry` they are the registration
   map's increments in the odom frame (the frame of the session's start, but
   uncorrected: the map carries the odometry's drift).
+- `nx ny nz` is the surface normal at the point, `0 0 0` where the map has too few
+  points around it. Localizing with the same `map.resolution`,
+  `map.max_points_per_voxel` and `map.search_radius` takes them from the file, else
+  it computes them as it goes, as it does for a file without them. The poses are the
+  same either way. The log says which.
 - `comment mslam <key> = <value>` header lines record how it was made: the format
   version, the strategy, the frame (`map` or `odom`), `map.resolution`,
-  `map.max_points_per_voxel`, the preprocessor settings that shape the points
-  (voxel size and filter, minimum distance, minimum intensity, point rate, deskew
-  and its translation), the recording and the configuration path. Readers that
-  skip unknown header lines ignore them.
+  `map.max_points_per_voxel`, `map.search_radius`, the number of points a normal is
+  computed from (`normals.neighbors`), the preprocessor settings that shape the
+  points (voxel size and filter, minimum distance, minimum intensity, point rate,
+  deskew and its translation), the recording and the configuration path. Readers
+  that skip unknown header lines ignore them.
 - `--save-run` keeps the same map with everything else the run made, and `--map`
   takes that folder as well ("Saving a run").
 - Another source works too: a dense cloud (`dense_cloud`, thin it first with
@@ -738,28 +748,31 @@ There is no ground truth on the real recordings, so what is known is:
   simulator.
 - **Self-localization on a real recording.** `living_room_garden` in its own
   pose-graph map: accepted at scan 10, confirmed at 11, 1119 tracked, 0 Lost.
-  Its rows deviate from the mapping run's by a median of 4.0 mm / 1.2 mrad, p99
-  28.6 mm / 8.4 mrad, max 61.6 mm (docs/localization_history.md, Steps 4d and
-  4e). That is not a localization defect: the odometry and pose-graph mapping
-  rows differ from each other by up to 28.6 mm, and both trajectories fit the
-  frozen map equally well; the stretch is loosely constrained.
+  Its rows deviate from the mapping run's by a median of 4.4 mm / 1.1 mrad, p99
+  36 mm / 12 mrad, max 50 mm (2026-12-28; rounding alone moves the p99 between 30
+  and 41 mm). That is not a localization defect (docs/localization_history.md,
+  Steps 4d and 4e): the odometry and pose-graph mapping rows differ from each
+  other by up to 52 mm in the same stretch, which is loosely constrained, and both
+  trajectories fit the frozen map equally well.
 - **Another session, same house** (docs/localization_history.md, Step 4e): in
   the `full-house` map, `living-room-v2` is accepted at scan 10 (RMS 8.1 mm),
   tracks 1465 scans and ends Tracking; `full-house-fast` is accepted at scan 10
-  and then leaves the mapped area (Lost at scan 1001, never recovers,
-  WaitingForPose after 10 s). `living_room_garden` in the `full-house` map is
-  rejected in 3 windows (`low_matched_fraction`), which is right: the two places
-  do not overlap.
+  and then leaves the mapped area (Lost at scan 1001, WaitingForPose 10 s later).
+  `living_room_garden` in the `full-house` map is rejected in 3 windows
+  (`low_matched_fraction`), which is right: the two places do not overlap.
+- **Outside the map the state can be wrong.** A Lost pose runs away, and where it
+  happens to fit other walls it is reported as Tracking again: on the walk above in
+  15 of 64 runs that differ only by rounding, 3 to 5 m off, for 1 to 17 s
+  (2026-12-28). After Lost, check the pose before you use it.
 - **Gates.** Over a grid of 2040 alignments (10 recording pairs, 102 hints, 2
   windows) the defaults accepted no wrong pose; with the earlier gates (0.03 m,
   0.8) 31 simulator runs were accepted wrong. All of this is measured on the
   recordings and the simulator listed, so treat the gates as measured, not
   guaranteed.
-- **Speed.** At 1 thread in the dev container (minimum of 3 interleaved runs,
-  2026-12-14) `living_room_garden` is localized in its own map in 1129 ms (1129
-  scans), against 2311 ms for the pose-graph mapping run and 1684 ms for the odometry
-  run. The normal cache is kept while the map is frozen (9.4 MB held), which is why
-  a localization scan costs less than an odometry scan.
+- **Speed.** At 1 thread in the dev container (minimum of 5 interleaved runs,
+  2026-12-28) `living_room_garden` is localized in its own map in 1092 ms (1129
+  scans), against 1161 ms for the odometry run and 1765 ms for the pose-graph
+  mapping run.
 
 ### Limits
 
@@ -790,11 +803,10 @@ There is no ground truth on the real recordings, so what is known is:
   configured `map.search_radius` (1 voxel, 0.1 m in the integration configs), so the
   0.3 m `init_fine_gate` is only honoured at a radius of 3; the margins of the RMS
   gate were measured with the radius 1 of the configs.
-- **Large maps.** Memory is voxels x `map.max_points_per_voxel` x 16 B for the fine
-  map, plus the coarse map, the hash tables, the published chunks and the normal
-  cache (up to 19 MB held, 38 MB at the peak, per workspace; the aligner has three).
-  Load time and the Pi 5 were not measured (the maps used here have 76,000 to
-  144,000 points).
+- **Large maps.** Memory is voxels x `map.max_points_per_voxel` x 28 B (a point and
+  its normal) for the fine map, plus the coarse map, the hash tables and the
+  published chunks. A map of 1.8 million points (51 MB) loads in about 0.4 s in the
+  dev container; the Pi 5 was not measured.
 - **A loaded map extended by a switch** is a fixed background: no loop closes
   against it and it is never corrected. Multi-session mapping (merging graphs) is not
   supported.
@@ -834,7 +846,7 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
 | `run.json` | How the run was made, see below. Written last. |
 | `config.jsonc` | The configuration file, byte for byte. |
 | `trajectory.tum` | One pose per scan: the file `--tum` and `-t` write ("Trajectory export (TUM)"). |
-| `map.ply` | The merged cloud: what `--save-map` writes (to within 1 µm if a pose-graph run ends in localization). |
+| `map.ply` | The merged cloud with its surface normals: what `--save-map` writes (to within 1 µm if a pose-graph run ends in localization). |
 | `keyframes.csv` | One row per keyframe: `id`, `timestamp_ns` (the scan that opened it), its pose `x,y,z,qx,qy,qz,qw`, and the name and stamp of its image. |
 | `edges.csv` | One row per link between two keyframes: `from`, `to`, `kind` (`odometry` or `loop`), the measured pose of `to` in the frame of `from`, and for a loop the fit that confirmed it (`rms` in m, `matched_fraction`). |
 | `keyframes/0012.ply` | What keyframe 12 saw, thinned, in its own frame. |
@@ -880,7 +892,7 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
 | `modes` | The stretches of mapping and localization, each with the stamp of its first scan. |
 | `loaded_map` | `path` and `hash` of the map the run started in, if any. |
 | `counts` | Poses, map points, keyframes, odometry edges, loop closures, images. |
-| `format_version` | 1. Another version is refused. |
+| `format_version` | 2. Runs of version 1, whose `map.ply` has no normals, are still read; another version is refused. |
 
 Reading a run back:
 
@@ -1437,15 +1449,16 @@ binaries. It is not part of CTest.
 final accumulated map: every map increment the pipeline published,
 concatenated, which is what `SlamServer::GetMap` serves live (not the bounded
 registration map). The file is a binary little-endian PLY with
-`x y z intensity` floats that the TypeScript viewer in `viewer/` opens. With
+`x y z intensity nx ny nz` floats that the TypeScript viewer in `viewer/` opens. With
 `repeats` greater than 1 the map of the last run is written. The file is
 opened before the first run, so an unwritable path fails immediately; the
 default run, without the option, is unchanged. The PLY header carries
 `comment mslam <key> = <value>` provenance lines: a format version, the
 strategy and frame (`map` with the pose graph, `odom` with odometry),
-`map.resolution`, `map.max_points_per_voxel`, the preprocessor settings that
-shape the points (voxel size and filter, minimum distance, minimum intensity,
-point rate, deskew and its translation), the recording and the config path.
+`map.resolution`, `map.max_points_per_voxel`, `map.search_radius`, the number of
+points a normal is computed from, the preprocessor settings that shape the points
+(voxel size and filter, minimum distance, minimum intensity, point rate, deskew
+and its translation), the recording and the config path.
 
 ```bash
 build/gcc/test/bench_slam test/integration/mslam.jsonc test/data/living_room_garden.pbscan 1 --save-map map.ply
@@ -1543,16 +1556,13 @@ build time of the frozen map and its points and voxels, and the step of the
 published pose across the switch (with the pose graph it is what the final drain
 of the back end moved, a few millimetres). After the run a `modes:` line lists
 the segments and the time spent in the switches. A localization start can switch
-to mapping and back as well. A run that localized also prints a `normal cache:`
-line: how often tracking kept its surface normals from one scan to the next, how
-often a new map or the size cap dropped them, and the cache's size at the end. In
-localization `--save-map` writes the loaded map, unchanged. A switch to localization needs
-a map built from at least `kInitScans` scans and to mapping a tracking
-`Localizer`, so on a recording that leaves the mapped area (`living_room_garden`
-walks out of what 400 scans cover) the localization is lost and `800=mapping`
-is refused; `800=localization,1000=mapping` works. The `--tum` header gets a
-`# modes =` line when switches were applied. Without `--switch` the output is
-unchanged.
+to mapping and back as well. In localization `--save-map` writes the points of the
+loaded map, unchanged. A switch to localization needs a map built from at least
+`kInitScans` scans and to mapping a tracking `Localizer`, so on a recording that
+leaves the mapped area (`living_room_garden` walks out of what 400 scans cover) the
+localization is lost and `800=mapping` is refused; `800=localization,1000=mapping`
+works. The `--tum` header gets a `# modes =` line when switches were applied.
+Without `--switch` the output is unchanged.
 
 `--strategy <odometry|pose_graph>` overrides `slam.strategy`. With
 `pose_graph` each run ends with `SlamPipeline::finish()` (the open keyframe

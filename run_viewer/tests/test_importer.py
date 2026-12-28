@@ -95,10 +95,10 @@ def test_leaves_everything_but_run_json_to_rerun(run_folder: Path, path: str) ->
 
 
 def test_says_why_it_refuses_a_run(run_folder: Path) -> None:
-    edit_info(run_folder, format_version=2)
+    edit_info(run_folder, format_version=3)
     result = run_program("rerun-importer-mslam", run_folder / "run.json")
     assert (result.returncode, result.stdout) == (1, b"")
-    assert b"format version 2, this program reads 1" in result.stderr
+    assert b"format version 3, this program reads 1 and 2" in result.stderr
 
 
 def test_intensity_has_the_colours_of_the_live_viewer() -> None:

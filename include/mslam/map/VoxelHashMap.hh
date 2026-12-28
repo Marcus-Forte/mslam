@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <tsl/robin_map.h>
 #include <vector>
 
@@ -33,12 +34,23 @@ public:
   VoxelHashMap(float voxel_size, size_t max_points_per_voxel);
   /// \throws std::logic_error while frozen.
   PointCloud addScan(const PointCloud &scan) override;
+  /// addScan() of points whose normals are known. @p normals is empty, or has
+  /// one per point of @p scan, in order (zero: none). The normal of a point its
+  /// voxel has no room for is ignored.
+  /// \throws std::invalid_argument for any other size (nothing is added).
+  /// \throws std::logic_error while frozen.
+  PointCloud addScan(const PointCloud &scan,
+                     std::span<const Eigen::Vector3f> normals);
 
   /// Exhaustive search of the voxel neighbourhood, but neighbouring voxels
   /// that cannot contain a closer point than the best found so far are not
   /// looked up. Returns {0,0,0} at the maximum float distance when the
   /// neighbourhood is empty.
-  Neighbor getClosestNeighbor(const Point &query) const override;
+  ClosestNeighbor getClosestNeighbor(const Point &query) const override;
+  /// Allowed while frozen: it is not a change of the map.
+  void storeNormal(PointId id, const Eigen::Vector3f &normal) const override {
+    normals_[id] = normal;
+  }
   std::size_t findClosestNeighbors(const Point &query,
                                    std::span<Neighbor> out) const override;
   /// The point-copy rebuild it may do is allowed while frozen (it is not a
@@ -81,9 +93,9 @@ public:
   /// What the map holds in memory, for diagnostics.
   struct MemoryStatistics {
     std::size_t voxels = 0;
-    /// Bytes of the point pool (its capacity: chunks of pruned voxels waiting
-    /// for reuse count, the cached point copy of
-    /// getPointCloudRepresentation() does not).
+    /// Bytes of the point pool and of the normals beside it (their capacity:
+    /// chunks of pruned voxels waiting for reuse count, the cached point copy
+    /// of getPointCloudRepresentation() does not).
     std::size_t pool_bytes = 0;
     /// An ESTIMATE of the hash table: bucket count times the size of a bucket
     /// (the stored key and value plus 4 bytes of the table's own bookkeeping
@@ -138,6 +150,8 @@ private:
   // tsl::robin_map is faster than std::unordered_map.
   tsl::robin_map<Voxel3, Bucket> map_;
   std::vector<Point> pool_;
+  /// The normal of each point of pool_, same size and index; zero: none.
+  mutable std::vector<Eigen::Vector3f> normals_;
   std::vector<std::uint32_t> free_chunks_;
   mutable PointCloud map_rep_;
   mutable bool map_rep_dirty_ = true;

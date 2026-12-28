@@ -26,6 +26,8 @@ namespace mslam {
 ///                                     start: the loaded map's frame) | odom
 ///   map.resolution                    voxel size of the map, m
 ///   map.max_points_per_voxel
+///   map.search_radius                 voxels
+///   normals.neighbors                 NormalEstimator::kNeighbors
 ///   preprocessor.voxel_size           input scan voxel size, m
 ///   preprocessor.downsample_filter    voxel_grid | voxel_hash
 ///   preprocessor.min_distance_to_center
@@ -67,5 +69,12 @@ std::vector<std::string> mapProvenanceComments(const SlamConfiguration &config,
 std::vector<std::string>
 mapProvenanceWarnings(std::span<const std::string> comments,
                       const SlamConfiguration &config);
+
+/// Whether the normals a map file with these @p comments holds are the ones
+/// this configuration would compute: they have the known format version and
+/// all of map.resolution, map.max_points_per_voxel, map.search_radius and
+/// normals.neighbors, each equal to this configuration's.
+bool mapNormalsFit(std::span<const std::string> comments,
+                   const SlamConfiguration &config);
 
 } // namespace mslam

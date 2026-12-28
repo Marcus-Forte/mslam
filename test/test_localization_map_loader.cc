@@ -4,6 +4,7 @@
 
 #include "mslam/slam/LocalizationMapLoader.hh"
 #include "mslam/slam/MapProvenance.hh"
+#include "mslam/slam/NormalEstimator.hh"
 #include "mslam/slam/PointCloudIO.hh"
 #include "mslam/slam/localization/Localizer.hh"
 #include "mslam/slam/run/RunWriter.hh"
@@ -13,6 +14,7 @@
 #include <spdlog/spdlog.h>
 
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -228,6 +230,105 @@ TEST_F(LoaderTest, ARunFolderLoadsAsItsMap) {
   EXPECT_EQ(from_folder.points_read, from_ply.points_read);
   EXPECT_EQ(from_folder.start.map.statistics().points_kept,
             from_ply.start.map.statistics().points_kept);
+}
+
+// A map file as writeMapFile() makes it with @p config.
+void writeMapOf(const std::filesystem::path &path,
+                const mslam::SlamConfiguration &config,
+                const mslam::PointCloud &cloud) {
+  const std::vector<std::shared_ptr<const mslam::PointCloud>> chunks = {
+      std::make_shared<const mslam::PointCloud>(cloud)};
+  std::ofstream file(path, std::ios::binary);
+  mslam::writeMapFile(
+      file, path.string(), chunks, config.map_parameters,
+      mslam::mapProvenanceComments(config, "rec.pbscan", "cfg.jsonc"));
+}
+
+// How many of the loaded map's points have a stored normal.
+std::size_t storedNormals(const mslam::LoadedLocalizationMap &loaded) {
+  std::size_t stored = 0;
+  for (const auto &chunk : loaded.start.map.chunks()) {
+    for (const auto &point : *chunk) {
+      stored +=
+          loaded.start.map.map().getClosestNeighbor(point).normal.isZero(0.0F)
+              ? 0U
+              : 1U;
+    }
+  }
+  return stored;
+}
+
+TEST_F(LoaderTest, AMapFilesNormalsAreThoseTheLoadedMapWouldCompute) {
+  const auto path = dir_ / "room.ply";
+  const auto config = configFor(path);
+  // Two far points: a normal from fewer than 5 neighbours is not stored.
+  mslam::PointCloud cloud = test::sampleRoom(400.0F, 1);
+  cloud.emplace_back(20.0F, 20.0F, 20.0F, 1.0F);
+  cloud.emplace_back(20.01F, 20.0F, 20.0F, 1.0F);
+  writeMapOf(path, config, cloud);
+  const auto with = mslam::loadLocalizationMap(config, *silentLogger());
+
+  // The same points, without normals.
+  const auto plain = dir_ / "plain.ply";
+  mslam::writePlyPointCloud(plain, mslam::readPlyPointCloud(path));
+  const auto without =
+      mslam::loadLocalizationMap(configFor(plain), *silentLogger());
+  EXPECT_EQ(storedNormals(without), 0U);
+
+  std::size_t complete = 0;
+  for (const auto &chunk : with.start.map.chunks()) {
+    for (const auto &point : *chunk) {
+      const Eigen::Vector3f stored =
+          with.start.map.map().getClosestNeighbor(point).normal;
+      const auto estimate =
+          mslam::NormalEstimator::estimate(without.start.map.map(), point);
+      if (estimate.complete) {
+        ++complete;
+        ASSERT_EQ(std::memcmp(stored.data(), estimate.normal.data(),
+                              sizeof(float) * 3),
+                  0);
+      } else {
+        ASSERT_TRUE(stored.isZero(0.0F));
+      }
+    }
+  }
+  EXPECT_GT(complete, 1000U);
+  EXPECT_LT(complete, with.start.map.statistics().points_kept);
+}
+
+TEST_F(LoaderTest, NormalsMadeWithOtherSettingsAreNotTaken) {
+  const auto path = dir_ / "room.ply";
+  const auto config = configFor(path);
+  writeMapOf(path, config, test::sampleRoom(400.0F, 1));
+  EXPECT_GT(storedNormals(mslam::loadLocalizationMap(config, *silentLogger())),
+            0U);
+
+  auto resolution = config;
+  resolution.map_parameters.resolution = 0.2F;
+  auto per_voxel = config;
+  per_voxel.map_parameters.max_points_per_voxel = 8;
+  auto radius = config;
+  radius.map_parameters.search_radius = 2;
+  for (const auto &other : {resolution, per_voxel, radius}) {
+    EXPECT_EQ(storedNormals(mslam::loadLocalizationMap(other, *silentLogger())),
+              0U);
+  }
+}
+
+TEST_F(LoaderTest, NormalsOfAnotherProgramsFileAreNotTaken) {
+  const auto path = dir_ / "foreign.ply";
+  const mslam::PointCloud room = test::sampleRoom(400.0F, 1);
+  const std::vector<std::shared_ptr<const mslam::PointCloud>> chunks = {
+      std::make_shared<const mslam::PointCloud>(room)};
+  {
+    std::ofstream file(path, std::ios::binary);
+    mslam::writePlyPointCloud(
+        file, chunks, {},
+        std::vector<Eigen::Vector3f>(room.size(), Eigen::Vector3f::UnitZ()));
+  }
+  EXPECT_EQ(storedNormals(
+                mslam::loadLocalizationMap(configFor(path), *silentLogger())),
+            0U);
 }
 
 TEST(StartHints, AreTheConfigsPoseWithItsTwoSigmas) {

@@ -73,7 +73,7 @@ IcpOutcome runIcpRounds(IcpWorkspace &icp, const IMap &map,
 
   IcpOutcome outcome;
   auto total_T = initial_guess;
-  icp.begin(map, scan, total_T);
+  icp.begin(scan, total_T);
 
   // The pose the round that built the constraints in the workspace started
   // from (none if the last round found no constraints).

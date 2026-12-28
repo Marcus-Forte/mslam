@@ -12,7 +12,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <optional>
 #include <random>
 #include <span>
 #include <vector>
@@ -105,184 +104,160 @@ TEST(NormalEstimator, EstimatesPlaneNormalFromMap) {
   VoxelHashMap map(0.1F, 5);
   map.addScan(flatGrid(0.25F));
 
-  NormalEstimator estimator;
-  estimator.reset(map);
-  const auto normal = estimator.estimate(Point{0.25F, 0.25F, 0.25F});
-  ASSERT_TRUE(normal.has_value());
-  EXPECT_NEAR(std::abs(normal->z()), 1.0, 1e-6);
+  const auto estimate =
+      NormalEstimator::estimate(map, Point{0.25F, 0.25F, 0.25F});
+  EXPECT_TRUE(estimate.complete);
+  EXPECT_NEAR(std::abs(estimate.normal.z()), 1.0F, 1e-6F);
 }
 
-TEST(NormalEstimator, CachesPerPointAndResetDropsTheCache) {
-  VoxelHashMap map(0.1F, 5);
-  map.addScan(flatGrid(0.25F));
-
-  NormalEstimator estimator;
-  estimator.reset(map);
-  const Point query{0.25F, 0.25F, 0.25F};
-  const auto first = estimator.estimate(query);
-  EXPECT_EQ(estimator.cachedCount(), 1U);
-  const auto second = estimator.estimate(query);
-  EXPECT_EQ(estimator.cachedCount(), 1U);
-  ASSERT_TRUE(first.has_value());
-  EXPECT_EQ(*first, *second);
-
-  // reset() always drops the cache, whatever the map's version says.
-  VoxelHashMap tilted(0.1F, 5);
-  PointCloud wall;
-  for (int x = 0; x < 5; ++x) {
-    for (int z = 0; z < 5; ++z) {
-      wall.emplace_back(0.05F + 0.1F * static_cast<float>(x), 0.25F,
-                        0.05F + 0.1F * static_cast<float>(z));
-    }
-  }
-  tilted.addScan(wall);
-  estimator.reset(tilted);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-  const auto third = estimator.estimate(Point{0.25F, 0.25F, 0.25F});
-  ASSERT_TRUE(third.has_value());
-  EXPECT_NEAR(std::abs(third->y()), 1.0, 1e-6);
-}
-
-TEST(NormalEstimator, DistinguishesSignedZeroKeysWithoutFailing) {
-  VoxelHashMap map(0.1F, 5);
-  PointCloud cloud = flatGrid(0.0F);
-  map.addScan(cloud);
-  NormalEstimator estimator;
-  estimator.reset(map);
-  const auto positive = estimator.estimate(Point{0.05F, 0.05F, 0.0F});
-  const auto negative = estimator.estimate(Point{0.05F, 0.05F, -0.0F});
-  ASSERT_TRUE(positive.has_value());
-  ASSERT_TRUE(negative.has_value());
-  EXPECT_NEAR(std::abs(positive->dot(*negative)), 1.0, 1e-9);
-}
-
-TEST(NormalEstimator, IsolatedPointHasNoNormal) {
-  VoxelHashMap map(0.1F, 5);
-  PointCloud cloud;
-  cloud.emplace_back(0.05F, 0.05F, 0.05F);
-  map.addScan(cloud);
-  NormalEstimator estimator;
-  estimator.reset(map);
-  EXPECT_FALSE(estimator.estimate(Point{0.05F, 0.05F, 0.05F}).has_value());
-}
-
-// Bitwise equality of two optional normals.
-bool sameNormal(const std::optional<Eigen::Vector3d> &a,
-                const std::optional<Eigen::Vector3d> &b) {
-  if (a.has_value() != b.has_value()) {
-    return false;
-  }
-  if (!a.has_value()) {
-    return true;
-  }
+bool sameBits(const Eigen::Vector3f &a, const Eigen::Vector3f &b) {
   for (int i = 0; i < 3; ++i) {
-    if (std::bit_cast<std::uint64_t>((*a)[i]) !=
-        std::bit_cast<std::uint64_t>((*b)[i])) {
+    if (std::bit_cast<std::uint32_t>(a[i]) !=
+        std::bit_cast<std::uint32_t>(b[i])) {
       return false;
     }
   }
   return true;
 }
 
-// Correspondences whose map points are @p map_points, each listed twice (the
-// second time in reverse order), as several scan points matching one map point
-// would be. The scan side is irrelevant to the normals.
-mslam::Correspondences withDuplicates(const PointCloud &map_points) {
+// One correspondence per point of @p queries, with what a search of the map
+// gives for it. The scan side is irrelevant to the normals.
+mslam::Correspondences matchesOf(const IMap &map, const PointCloud &queries) {
   mslam::Correspondences correspondences;
-  for (const auto &point : map_points) {
-    correspondences.emplace_back(Point{}, point);
-  }
-  for (auto it = map_points.rbegin(); it != map_points.rend(); ++it) {
-    correspondences.emplace_back(Point{}, *it);
+  for (const auto &query : queries) {
+    correspondences.push_back({Point{}, map.getClosestNeighbor(query)});
   }
   return correspondences;
 }
 
-// estimateAll() on 4 threads gives, for every correspondence, the normal the
-// per-point estimate() gives, bit for bit, including the points without one.
-TEST(NormalEstimator, EstimateAllMatchesPerPointEstimates) {
+// The normal fillMissing() gives the map point at @p query.
+Eigen::Vector3f usedNormal(const IMap &map, const Point &query) {
+  auto correspondences = matchesOf(map, {query});
+  NormalEstimator estimator;
+  estimator.fillMissing(map, correspondences);
+  return correspondences.front().nearest.normal;
+}
+
+// Three points of a floor around the origin of its voxel, at z = 0.55.
+PointCloud threeFloorPoints() {
+  return {Point{0.55F, 0.55F, 0.55F}, Point{0.62F, 0.55F, 0.55F},
+          Point{0.55F, 0.62F, 0.55F}};
+}
+
+TEST(NormalEstimator, ANormalIsComputedOnceAndStaysWhenCloserPointsCome) {
+  const Point query{0.55F, 0.55F, 0.55F};
+  PointCloud floor = threeFloorPoints();
+  floor.emplace_back(0.62F, 0.62F, 0.55F);
+  floor.emplace_back(0.48F, 0.55F, 0.55F);
+  // Much closer to the query than the floor's points, and on a wall.
+  PointCloud wall;
+  for (const float x : {0.54F, 0.56F}) {
+    for (const float z : {0.53F, 0.57F}) {
+      wall.emplace_back(x, 0.55F, z);
+    }
+  }
+
   VoxelHashMap map(0.1F, 5);
+  map.addScan(floor);
+  const Eigen::Vector3f first = usedNormal(map, query);
+  EXPECT_NEAR(std::abs(first.z()), 1.0F, 1e-5F);
+  EXPECT_TRUE(sameBits(map.getClosestNeighbor(query).normal, first));
+
+  map.addScan(wall);
+  EXPECT_TRUE(sameBits(usedNormal(map, query), first));
+
+  // A map that had all the points from the start gives another one.
+  VoxelHashMap fresh(0.1F, 5);
+  fresh.addScan(floor);
+  fresh.addScan(wall);
+  const Eigen::Vector3f other = usedNormal(fresh, query);
+  EXPECT_LT(std::abs(other.dot(first)), 0.9F);
+}
+
+TEST(NormalEstimator, ANormalFromFewerThanFiveNeighborsIsUsedButNotStored) {
+  const Point query{0.55F, 0.55F, 0.55F};
+  VoxelHashMap map(0.1F, 5);
+  map.addScan(threeFloorPoints());
+  for (const Point &next :
+       {Point{0.62F, 0.62F, 0.55F}, Point{0.48F, 0.55F, 0.55F}}) {
+    // With 3, then 4.
+    const auto estimate = NormalEstimator::estimate(map, query);
+    EXPECT_FALSE(estimate.complete);
+    EXPECT_NEAR(std::abs(usedNormal(map, query).z()), 1.0F, 1e-5F);
+    EXPECT_TRUE(map.getClosestNeighbor(query).normal.isZero(0.0F));
+    map.addScan({next});
+  }
+  const Eigen::Vector3f normal = usedNormal(map, query);
+  EXPECT_NEAR(std::abs(normal.z()), 1.0F, 1e-5F);
+  EXPECT_TRUE(sameBits(map.getClosestNeighbor(query).normal, normal));
+}
+
+TEST(NormalEstimator, IsolatedPointHasNoNormal) {
+  VoxelHashMap map(0.1F, 5);
+  const Point point{0.05F, 0.05F, 0.05F};
+  map.addScan({point});
+  const auto estimate = NormalEstimator::estimate(map, point);
+  EXPECT_TRUE(estimate.normal.isZero(0.0F));
+  EXPECT_FALSE(estimate.complete);
+  EXPECT_TRUE(usedNormal(map, point).isZero(0.0F));
+  EXPECT_TRUE(map.getClosestNeighbor(point).normal.isZero(0.0F));
+}
+
+// fillMissing() on 4 threads gives, for every correspondence, the bits it gives
+// on 1: with points matched twice and points without a normal among them.
+TEST(NormalEstimator, FillMissingDoesNotDependOnTheThreadCount) {
   PointCloud cloud = test::sampleRoom(200.0F, 3, 2.0F);
   // Isolated points: no normal.
   cloud.emplace_back(20.05F, 20.05F, 20.05F);
   cloud.emplace_back(-20.05F, 20.05F, 20.05F);
-  map.addScan(cloud);
-  const PointCloud map_points = map.getPointCloudRepresentation();
+  VoxelHashMap one(0.1F, 5);
+  VoxelHashMap four(0.1F, 5);
+  one.addScan(cloud);
+  four.addScan(cloud);
+  const PointCloud map_points = one.getPointCloudRepresentation();
   ASSERT_GT(map_points.size(), 1000U);
 
-  // Two batches: the second overlaps the first (cache reuse) and adds points.
-  const std::size_t half = map_points.size() / 2;
-  const PointCloud first(map_points.begin(),
-                         map_points.begin() +
-                             static_cast<std::ptrdiff_t>(half));
-  const PointCloud second(map_points.begin() +
-                              static_cast<std::ptrdiff_t>(half / 2),
-                          map_points.end());
-
-  NormalEstimator reference;
-  reference.reset(map);
-  NormalEstimator parallel;
-  parallel.reset(map);
+  // Two batches, each point twice: the second overlaps the first (normals
+  // already stored) and adds points.
+  const auto half = static_cast<std::ptrdiff_t>(map_points.size() / 2);
+  PointCloud first(map_points.begin(), map_points.begin() + half);
+  PointCloud second(map_points.begin() + half / 2, map_points.end());
   const mslam::ParallelExecutor executor(4);
-  std::vector<std::uint32_t> slots;
-
+  NormalEstimator sequential;
+  NormalEstimator parallel;
   std::size_t without_normal = 0;
-  for (const auto *batch : {&first, &second}) {
-    const auto correspondences = withDuplicates(*batch);
-    parallel.estimateAll(correspondences, slots, &executor);
-    ASSERT_EQ(slots.size(), correspondences.size());
-    for (std::size_t i = 0; i < correspondences.size(); ++i) {
-      const auto expected = reference.estimate(correspondences[i].second);
-      without_normal += expected.has_value() ? 0 : 1;
-      ASSERT_TRUE(sameNormal(parallel.normal(slots[i]), expected))
+  for (PointCloud *batch : {&first, &second}) {
+    const PointCloud once = *batch;
+    batch->insert(batch->end(), once.rbegin(), once.rend());
+    auto expected = matchesOf(one, *batch);
+    auto actual = matchesOf(four, *batch);
+    sequential.fillMissing(one, expected);
+    parallel.fillMissing(four, actual,
+                         mslam::ParallelExecutor::available() ? &executor
+                                                              : nullptr);
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+      const Eigen::Vector3f normal = expected[i].nearest.normal;
+      without_normal += normal.isZero(0.0F) ? 1U : 0U;
+      ASSERT_TRUE(sameBits(actual[i].nearest.normal, normal))
           << "correspondence " << i;
+      // The map was not changed since, so the estimate is the same.
+      ASSERT_TRUE(sameBits(
+          normal,
+          NormalEstimator::estimate(one, expected[i].nearest.point).normal));
     }
-    EXPECT_EQ(parallel.cachedCount(), reference.cachedCount());
   }
-  EXPECT_EQ(parallel.cachedCount(), map_points.size());
   EXPECT_GT(without_normal, 0U);
-
-  // estimate() reads the same cache: no new entry, same value.
-  const auto again = parallel.estimate(map_points.front());
-  EXPECT_EQ(parallel.cachedCount(), map_points.size());
-  EXPECT_TRUE(sameNormal(again, reference.estimate(map_points.front())));
 }
 
-TEST(NormalEstimator, EstimateAllWithoutExecutorAndAfterReset) {
-  VoxelHashMap map(0.1F, 5);
-  map.addScan(flatGrid(0.25F));
-  NormalEstimator estimator;
-  estimator.reset(map);
-
-  std::vector<std::uint32_t> slots{7, 7, 7, 7};
-  estimator.estimateAll({}, slots);
-  EXPECT_TRUE(slots.empty());
-
-  const mslam::Correspondences correspondences{
-      {Point{}, Point{0.25F, 0.25F, 0.25F}},
-      {Point{}, Point{0.25F, 0.25F, 0.25F}}};
-  estimator.estimateAll(correspondences, slots);
-  ASSERT_EQ(slots.size(), 2U);
-  EXPECT_EQ(slots[0], slots[1]);
-  EXPECT_EQ(estimator.cachedCount(), 1U);
-  ASSERT_TRUE(estimator.normal(slots[0]).has_value());
-  EXPECT_NEAR(std::abs(estimator.normal(slots[0])->z()), 1.0, 1e-6);
-
-  estimator.reset(map);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-  estimator.estimateAll(correspondences, slots);
-  EXPECT_EQ(slots[0], 0U);
-}
-
-// A map that keeps no content version (the IMap default): nothing derived from
-// it may be reused. It delegates to a VoxelHashMap.
-class UnversionedMap : public IMap {
+// A map that keeps no normals: the IMap default. It delegates to a
+// VoxelHashMap.
+class MapWithoutNormals : public IMap {
 public:
-  UnversionedMap() : inner_(0.1F, 5) {}
+  MapWithoutNormals() : inner_(0.1F, 5) {}
   PointCloud addScan(const PointCloud &scan) override {
     return inner_.addScan(scan);
   }
-  Neighbor getClosestNeighbor(const Point &query) const override {
+  ClosestNeighbor getClosestNeighbor(const Point &query) const override {
     return inner_.getClosestNeighbor(query);
   }
   std::size_t findClosestNeighbors(const Point &query,
@@ -298,189 +273,14 @@ private:
   VoxelHashMap inner_;
 };
 
-constexpr std::size_t kNoCap = std::numeric_limits<std::size_t>::max();
-
-// The cache outlives begin() while the map is the same object at the same
-// content version: the values and the count stay, nothing is recomputed.
-TEST(NormalEstimator, BeginKeepsTheCacheForTheSameMapAndVersion) {
-  VoxelHashMap map(0.1F, 5);
+TEST(NormalEstimator, AMapThatKeepsNoNormalsGetsThemComputedEveryTime) {
+  MapWithoutNormals map;
   map.addScan(flatGrid(0.25F));
-
-  NormalEstimator estimator;
-  EXPECT_EQ(estimator.begin(map, kNoCap), NormalEstimator::Begin::Reset);
   const Point query{0.25F, 0.25F, 0.25F};
-  const auto first = estimator.estimate(query);
-  ASSERT_TRUE(first.has_value());
-  ASSERT_EQ(estimator.cachedCount(), 1U);
-
-  EXPECT_EQ(estimator.begin(map, kNoCap), NormalEstimator::Begin::Kept);
-  EXPECT_EQ(estimator.cachedCount(), 1U);
-  EXPECT_TRUE(sameNormal(estimator.estimate(query), first));
-  EXPECT_EQ(estimator.cachedCount(), 1U); // a hit, not a new entry
-
-  // Freezing does not change the content: still kept.
-  map.freeze();
-  EXPECT_EQ(estimator.begin(map, kNoCap), NormalEstimator::Begin::Kept);
-  EXPECT_EQ(estimator.cachedCount(), 1U);
-  // So does a call that inserts nothing (every voxel is full).
-  map.unfreeze();
-  VoxelHashMap one_per_voxel(0.1F, 1);
-  one_per_voxel.addScan(flatGrid(0.25F));
-  estimator.begin(one_per_voxel, kNoCap);
-  estimator.estimate(query);
-  ASSERT_EQ(estimator.cachedCount(), 1U);
-  EXPECT_TRUE(one_per_voxel.addScan(flatGrid(0.25F)).empty());
-  EXPECT_EQ(estimator.begin(one_per_voxel, kNoCap),
-            NormalEstimator::Begin::Kept);
-  EXPECT_EQ(estimator.cachedCount(), 1U);
-}
-
-TEST(NormalEstimator, BeginDropsTheCacheWhenTheMapContentChanges) {
-  VoxelHashMap map(0.1F, 5);
-  map.addScan(flatGrid(0.25F));
-  NormalEstimator estimator;
-  estimator.begin(map, kNoCap);
-  const Point query{0.25F, 0.25F, 0.25F};
-  ASSERT_TRUE(estimator.estimate(query).has_value());
-  ASSERT_EQ(estimator.cachedCount(), 1U);
-
-  // Inserting points changes what a search sees.
-  PointCloud more;
-  more.emplace_back(5.05F, 5.05F, 5.05F);
-  ASSERT_EQ(map.addScan(more).size(), 1U);
-  EXPECT_EQ(estimator.begin(map, kNoCap), NormalEstimator::Begin::Reset);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-
-  // Erasing voxels does as well (a prune that removes something).
-  estimator.estimate(query);
-  ASSERT_EQ(estimator.cachedCount(), 1U);
-  map.prune(Point{0.0F, 0.0F, 0.0F}, 1.0F, 0);
-  EXPECT_EQ(estimator.begin(map, kNoCap), NormalEstimator::Begin::Reset);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-
-  // And the search radius (a normal reads the neighbourhood).
-  estimator.estimate(query);
-  ASSERT_EQ(estimator.cachedCount(), 1U);
-  map.setNumAdjacentVoxelSearch(2);
-  EXPECT_EQ(estimator.begin(map, kNoCap), NormalEstimator::Begin::Reset);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-}
-
-TEST(NormalEstimator, BeginDropsTheCacheForAnotherMapEvenWithEqualContent) {
-  VoxelHashMap map(0.1F, 5);
-  VoxelHashMap twin(0.1F, 5);
-  map.addScan(flatGrid(0.25F));
-  twin.addScan(flatGrid(0.25F));
-  NormalEstimator estimator;
-  estimator.begin(map, kNoCap);
-  estimator.estimate(Point{0.25F, 0.25F, 0.25F});
-  ASSERT_EQ(estimator.cachedCount(), 1U);
-
-  EXPECT_EQ(estimator.begin(twin, kNoCap), NormalEstimator::Begin::Reset);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-  // Back to the first one: it is another map again.
-  estimator.estimate(Point{0.25F, 0.25F, 0.25F});
-  EXPECT_EQ(estimator.begin(map, kNoCap), NormalEstimator::Begin::Reset);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-}
-
-TEST(NormalEstimator, BeginNeverKeepsTheCacheOfAMapWithoutAVersion) {
-  UnversionedMap map;
-  map.addScan(flatGrid(0.25F));
-  ASSERT_FALSE(map.contentVersion().has_value());
-  NormalEstimator estimator;
-  estimator.begin(map, kNoCap);
-  ASSERT_TRUE(estimator.estimate(Point{0.25F, 0.25F, 0.25F}).has_value());
-  ASSERT_EQ(estimator.cachedCount(), 1U);
-  EXPECT_EQ(estimator.begin(map, kNoCap), NormalEstimator::Begin::Reset);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-}
-
-// A map built at the address of a destroyed one is a different map: versions
-// come from one process-wide counter, so the pointer alone would not do.
-TEST(NormalEstimator, BeginDropsTheCacheForANewMapAtTheSameAddress) {
-  std::optional<VoxelHashMap> storage;
-  storage.emplace(0.1F, 5);
-  storage->addScan(flatGrid(0.25F)); // a floor: normals along z
-  const VoxelHashMap *const address = &*storage;
-  const Point query{0.25F, 0.25F, 0.25F};
-
-  NormalEstimator estimator;
-  estimator.begin(*storage, kNoCap);
-  const auto floor_normal = estimator.estimate(query);
-  ASSERT_TRUE(floor_normal.has_value());
-  EXPECT_NEAR(std::abs(floor_normal->z()), 1.0, 1e-6);
-
-  storage.emplace(0.1F, 5); // destroys the first map, builds the second
-  ASSERT_EQ(&*storage, address);
-  PointCloud wall; // the same query point, now on a wall: normals along y
-  for (int x = 0; x < 5; ++x) {
-    for (int z = 0; z < 5; ++z) {
-      wall.emplace_back(0.05F + 0.1F * static_cast<float>(x), 0.25F,
-                        0.05F + 0.1F * static_cast<float>(z));
-    }
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_NEAR(std::abs(usedNormal(map, query).z()), 1.0F, 1e-6F);
+    EXPECT_TRUE(map.getClosestNeighbor(query).normal.isZero(0.0F));
   }
-  storage->addScan(wall);
-
-  EXPECT_EQ(estimator.begin(*storage, kNoCap), NormalEstimator::Begin::Reset);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-  const auto wall_normal = estimator.estimate(query);
-  ASSERT_TRUE(wall_normal.has_value());
-  EXPECT_NEAR(std::abs(wall_normal->y()), 1.0, 1e-6);
-}
-
-// The cap is checked at begin() only: above it the cache is dropped, at it the
-// cache stays.
-TEST(NormalEstimator, BeginDropsTheCacheAboveTheCap) {
-  VoxelHashMap map(0.1F, 5);
-  map.addScan(flatGrid(0.25F));
-  NormalEstimator estimator;
-  estimator.begin(map, 3);
-  for (int i = 0; i < 3; ++i) {
-    estimator.estimate(
-        Point{0.05F + 0.1F * static_cast<float>(i), 0.25F, 0.25F});
-  }
-  ASSERT_EQ(estimator.cachedCount(), 3U);
-  EXPECT_EQ(estimator.begin(map, 3), NormalEstimator::Begin::Kept);
-  EXPECT_EQ(estimator.cachedCount(), 3U);
-
-  estimator.estimate(Point{0.35F, 0.25F, 0.25F});
-  ASSERT_EQ(estimator.cachedCount(), 4U); // never trimmed mid-registration
-  EXPECT_EQ(estimator.begin(map, 3), NormalEstimator::Begin::ResetOverCap);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-  // The cache works again, and is kept below the cap.
-  estimator.estimate(Point{0.25F, 0.25F, 0.25F});
-  EXPECT_EQ(estimator.begin(map, 3), NormalEstimator::Begin::Kept);
-  EXPECT_EQ(estimator.cachedCount(), 1U);
-}
-
-TEST(NormalEstimator, ResetStillDropsTheCacheOfAnUnchangedMap) {
-  VoxelHashMap map(0.1F, 5);
-  map.addScan(flatGrid(0.25F));
-  NormalEstimator estimator;
-  estimator.begin(map, kNoCap);
-  estimator.estimate(Point{0.25F, 0.25F, 0.25F});
-  ASSERT_EQ(estimator.cachedCount(), 1U);
-  estimator.reset(map);
-  EXPECT_EQ(estimator.cachedCount(), 0U);
-  // reset() records the version: an empty cache is kept for the same content.
-  EXPECT_EQ(estimator.begin(map, kNoCap), NormalEstimator::Begin::Kept);
-}
-
-TEST(NormalEstimator, MemoryBytesGrowsWithTheCache) {
-  VoxelHashMap map(0.1F, 5);
-  map.addScan(test::sampleRoom(200.0F, 3, 2.0F));
-  NormalEstimator estimator;
-  estimator.begin(map, kNoCap);
-  EXPECT_EQ(estimator.memoryBytes(), 0U);
-  const PointCloud points = map.getPointCloudRepresentation();
-  for (const Point &point : points) {
-    estimator.estimate(point);
-  }
-  ASSERT_EQ(estimator.cachedCount(), points.size());
-  // At least the normals themselves.
-  EXPECT_GE(estimator.memoryBytes(),
-            points.size() * sizeof(std::optional<Eigen::Vector3d>));
 }
 
 } // namespace

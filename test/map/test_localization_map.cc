@@ -83,8 +83,8 @@ TEST(LocalizationMap, ListOrderEqualsOneAddScanOfTheConcatenation) {
       const Point query(coordinate(rng), coordinate(rng), coordinate(rng));
       const auto a = map.getClosestNeighbor(query);
       const auto b = reference.getClosestNeighbor(query);
-      EXPECT_EQ(a.second, b.second);
-      EXPECT_EQ(a.first.x, b.first.x);
+      EXPECT_EQ(a.squared_distance, b.squared_distance);
+      EXPECT_EQ(a.point.x, b.point.x);
     }
   }
 }
@@ -413,4 +413,45 @@ TEST(LocalizationMapCoarse, MovesWithTheMap) {
   LocalizationMap second = std::move(first);
   EXPECT_TRUE(second.hasCoarseMap());
   EXPECT_EQ(&second.coarseMap(), coarse);
+}
+
+TEST(LocalizationMap, NormalsGivenAtStartUpArriveAtTheKeptPoints) {
+  // Dense enough that some points are refused, over clouds with a null one
+  // among them.
+  const std::vector<SharedCloud> clouds = {randomCloud(4000, 4.0F, 1), nullptr,
+                                           randomCloud(3000, 4.0F, 2)};
+  std::vector<Eigen::Vector3f> normals;
+  for (int i = 0; i < 7000; ++i) {
+    normals.emplace_back(static_cast<float>(i), 1.0F, 0.0F);
+  }
+
+  const auto frozen = LocalizationMap::forStartup(clouds, kParameters, normals);
+  ASSERT_LT(frozen.statistics().points_kept, normals.size());
+  std::size_t checked = 0;
+  for (const auto &chunk : frozen.chunks()) {
+    for (const Point &point : *chunk) {
+      // randomCloud() numbers its points in the intensity.
+      const auto nearest = frozen.map().getClosestNeighbor(point);
+      const auto first = static_cast<std::size_t>(point.intensity);
+      const std::size_t row =
+          nearest.normal.x() < 4000.0F ? first : first + 4000;
+      EXPECT_EQ(nearest.normal, normals[row]);
+      const Point &source =
+          row < 4000 ? (*clouds[0])[row] : (*clouds[2])[row - 4000];
+      EXPECT_EQ(source.x, point.x);
+      ++checked;
+    }
+  }
+  EXPECT_EQ(checked, frozen.statistics().points_kept);
+}
+
+TEST(LocalizationMap, ANormalCountThatDoesNotFitThePointsIsRefused) {
+  const std::vector<SharedCloud> clouds = {randomCloud(10, 4.0F, 1)};
+  for (const std::size_t count : {9U, 11U}) {
+    EXPECT_THROW(
+        LocalizationMap::forStartup(
+            clouds, kParameters,
+            std::vector<Eigen::Vector3f>(count, Eigen::Vector3f::UnitZ())),
+        std::invalid_argument);
+  }
 }

@@ -96,7 +96,7 @@ TEST(PointToPlaneRegistration, IsReusableAcrossAlignCalls) {
   mslam::transformCloud(first.inverse(), scan_a);
   const auto state_a = registration.Align(mslam::SlamState{}, map, scan_a);
 
-  // A second registration against a changed map must not see cached normals
+  // A second registration against a changed map must not see the normals stored
   // from the first one.
   map.clear();
   mslam::PointCloud shifted_room = test::sampleRoom(400.0F, 1);
@@ -169,7 +169,7 @@ TEST(IcpWorkspace, PlaneConstraintsHoldSourceNormalAndPlaneOffset) {
   mslam::IcpWorkspace workspace(
       mslam::IcpParameters{3, 3, 0.2F}, silentLogger(),
       std::make_shared<mslam::CorrespondenceFinder>());
-  workspace.begin(map, scan, Eigen::Affine3d::Identity());
+  workspace.begin(scan, Eigen::Affine3d::Identity());
   ASSERT_EQ(workspace.findPlaneConstraints(map), 1U);
 
   const auto inputs = workspace.planeInputs();
@@ -213,7 +213,7 @@ TEST(IcpWorkspace, FitAfterEvaluatesTheCurrentConstraintsAtAMovedSource) {
   mslam::IcpWorkspace workspace(
       mslam::IcpParameters{3, 3, 0.2F}, silentLogger(),
       std::make_shared<mslam::CorrespondenceFinder>());
-  workspace.begin(map, scan, Eigen::Affine3d::Identity());
+  workspace.begin(scan, Eigen::Affine3d::Identity());
 
   // Nothing found yet: nothing to evaluate.
   EXPECT_FALSE(workspace.fitAfter(Eigen::Affine3d::Identity()).valid);
@@ -387,82 +387,12 @@ makeWorkspace(const std::shared_ptr<const mslam::ParallelExecutor> &executor) {
       std::make_shared<mslam::CorrespondenceFinder>(executor), executor);
 }
 
-// The normal cache lives across begin() while the map's content version does:
-// the second registration of the same scan finds every normal already cached
-// and gives the same constraints; a change of the map drops it.
-TEST(IcpWorkspace, KeepsTheNormalCacheWhileTheMapIsUnchanged) {
-  mslam::VoxelHashMap map(0.1F, 5);
-  map.addScan(test::sampleRoom(400.0F, 1));
-  mslam::PointCloud scan = test::sampleRoom(150.0F, 2, 2.5F);
-  mslam::transformCloud(mslam::toAffine(0.02, -0.01, 0.0, 0, 0, 0.01).inverse(),
-                        scan);
+// The normals a frozen map gathers change no bit: scan after scan, registering
+// against a map that already has them gives the constraints and the poses of a
+// new map each time, at one and at four threads.
+class NormalsInTheMap : public ::testing::TestWithParam<unsigned> {};
 
-  auto workspace = makeWorkspace(nullptr);
-  auto fresh = makeWorkspace(nullptr);
-  workspace.begin(map, scan, Eigen::Affine3d::Identity());
-  ASSERT_GT(workspace.findPlaneConstraints(map), 1000U);
-  const auto first = workspace.normalCacheStatistics();
-  EXPECT_EQ(first.begins, 1U);
-  EXPECT_EQ(first.kept, 0U);
-  EXPECT_EQ(first.resets, 1U);
-  EXPECT_GT(first.entries, 1000U);
-  EXPECT_GT(first.bytes, first.entries * 32U);
-
-  // Same map, same version: nothing is recomputed, nothing changes.
-  workspace.begin(map, scan, Eigen::Affine3d::Identity());
-  EXPECT_EQ(workspace.normalCacheStatistics().kept, 1U);
-  EXPECT_EQ(workspace.normalCacheStatistics().entries, first.entries);
-  ASSERT_GT(workspace.findPlaneConstraints(map), 1000U);
-  EXPECT_EQ(workspace.normalCacheStatistics().entries, first.entries);
-  fresh.begin(map, scan, Eigen::Affine3d::Identity());
-  fresh.findPlaneConstraints(map);
-  EXPECT_TRUE(sameConstraints(workspace, fresh));
-
-  // Inserting points drops it (the content changed).
-  mslam::PointCloud more;
-  more.emplace_back(2.05F, 2.05F, 2.05F, 1.0F);
-  ASSERT_EQ(map.addScan(more).size(), 1U);
-  workspace.begin(map, scan, Eigen::Affine3d::Identity());
-  const auto after_insert = workspace.normalCacheStatistics();
-  EXPECT_EQ(after_insert.kept, 1U);
-  EXPECT_EQ(after_insert.resets, 2U);
-  EXPECT_EQ(after_insert.entries, 0U);
-
-  // Another map (even with the same content) drops it.
-  workspace.findPlaneConstraints(map);
-  mslam::VoxelHashMap other(0.1F, 5);
-  other.addScan(test::sampleRoom(400.0F, 1));
-  other.addScan(more);
-  workspace.begin(other, scan, Eigen::Affine3d::Identity());
-  EXPECT_EQ(workspace.normalCacheStatistics().resets, 3U);
-  EXPECT_EQ(workspace.normalCacheStatistics().entries, 0U);
-
-  // The cap, checked at begin() only: with the cache above it, dropped.
-  workspace.findPlaneConstraints(other);
-  ASSERT_GT(workspace.normalCacheStatistics().entries, 1000U);
-  workspace.setMaxCachedNormals(1000);
-  EXPECT_EQ(workspace.maxCachedNormals(), 1000U);
-  workspace.begin(other, scan, Eigen::Affine3d::Identity());
-  const auto capped = workspace.normalCacheStatistics();
-  EXPECT_EQ(capped.over_cap, 1U);
-  EXPECT_EQ(capped.entries, 0U);
-  EXPECT_EQ(capped.begins, 5U);
-  EXPECT_EQ(capped.kept + capped.resets + capped.over_cap, capped.begins);
-}
-
-TEST(IcpWorkspace, TheDefaultCapIsKMaxCachedNormals) {
-  auto workspace = makeWorkspace(nullptr);
-  EXPECT_EQ(workspace.maxCachedNormals(),
-            mslam::IcpWorkspace::kMaxCachedNormals);
-}
-
-// The kept cache and the cap change no bit: scan after scan against a frozen
-// map, a workspace that keeps its cache gives the constraints of one that is
-// new each time, and so does a registration (same poses to the last bit), at
-// one and at four threads.
-class KeptNormalCache : public ::testing::TestWithParam<unsigned> {};
-
-TEST_P(KeptNormalCache, GivesTheResultsOfAFreshWorkspaceEveryScan) {
+TEST_P(NormalsInTheMap, GiveTheResultsOfANewMapEveryScan) {
   const unsigned threads = GetParam();
   std::shared_ptr<const mslam::ParallelExecutor> executor;
   if (threads > 1) {
@@ -471,9 +401,14 @@ TEST_P(KeptNormalCache, GivesTheResultsOfAFreshWorkspaceEveryScan) {
     }
     executor = std::make_shared<const mslam::ParallelExecutor>(threads);
   }
-  mslam::VoxelHashMap map(0.1F, 5);
-  map.addScan(test::sampleRoom(400.0F, 1));
-  map.freeze();
+  const mslam::PointCloud room = test::sampleRoom(400.0F, 1);
+  const auto frozenRoom = [&room] {
+    mslam::VoxelHashMap map(0.1F, 5);
+    map.addScan(room);
+    map.freeze();
+    return map;
+  };
+  const mslam::VoxelHashMap map = frozenRoom();
 
   std::vector<mslam::PointCloud> scans;
   for (unsigned i = 0; i < 4; ++i) {
@@ -484,43 +419,41 @@ TEST_P(KeptNormalCache, GivesTheResultsOfAFreshWorkspaceEveryScan) {
   }
 
   // Constraints, over several rounds per scan (moveSource between them).
-  auto kept = makeWorkspace(executor);
+  auto workspace = makeWorkspace(executor);
   for (const auto &scan : scans) {
+    const mslam::VoxelHashMap new_map = frozenRoom();
     auto fresh = makeWorkspace(executor);
-    kept.begin(map, scan, Eigen::Affine3d::Identity());
-    fresh.begin(map, scan, Eigen::Affine3d::Identity());
+    workspace.begin(scan, Eigen::Affine3d::Identity());
+    fresh.begin(scan, Eigen::Affine3d::Identity());
     for (int round = 0; round < 3; ++round) {
-      ASSERT_EQ(kept.findPlaneConstraints(map),
-                fresh.findPlaneConstraints(map));
-      EXPECT_TRUE(sameConstraints(kept, fresh)) << "round " << round;
+      ASSERT_EQ(workspace.findPlaneConstraints(map),
+                fresh.findPlaneConstraints(new_map));
+      EXPECT_TRUE(sameConstraints(workspace, fresh)) << "round " << round;
       const auto step = mslam::toAffine(0.004, -0.002, 0.001, 0, 0, 0.002);
-      kept.moveSource(step);
+      workspace.moveSource(step);
       fresh.moveSource(step);
     }
   }
-  EXPECT_EQ(kept.normalCacheStatistics().kept, scans.size() - 1);
 
-  // The registration itself, with the cap on as well.
+  // The registration itself.
   mslam::PointToPlaneRegistration persistent(
       10, 5, 0.5F, silentLogger(),
       std::make_shared<mslam::CorrespondenceFinder>(executor), executor);
   for (const auto &scan : scans) {
+    const mslam::VoxelHashMap new_map = frozenRoom();
     mslam::PointToPlaneRegistration newly_built(
         10, 5, 0.5F, silentLogger(),
         std::make_shared<mslam::CorrespondenceFinder>(executor), executor);
-    const auto expected = newly_built.Align(mslam::SlamState{}, map, scan);
+    const auto expected = newly_built.Align(mslam::SlamState{}, new_map, scan);
     const auto actual = persistent.Align(mslam::SlamState{}, map, scan);
     EXPECT_TRUE(sameBits(actual.position, expected.position))
         << actual.position.transpose() << " vs "
         << expected.position.transpose();
     EXPECT_TRUE(sameBits(actual.rotation, expected.rotation));
   }
-  const auto statistics = persistent.normalCacheStatistics();
-  EXPECT_EQ(statistics.kept, scans.size() - 1);
-  EXPECT_EQ(statistics.resets, 1U);
 }
 
-INSTANTIATE_TEST_SUITE_P(Threads, KeptNormalCache, ::testing::Values(1U, 4U));
+INSTANTIATE_TEST_SUITE_P(Threads, NormalsInTheMap, ::testing::Values(1U, 4U));
 
 // A scan whose every fifth point sits 0.12 m off its surface (a changed
 // scene): the least-squares fit is pulled by them, a robust loss much less.
@@ -617,9 +550,8 @@ TEST(IcpWorkspace, PointToPointConstraintsAreThreeAxisRowsPerCorrespondence) {
   mslam::IcpWorkspace workspace(
       mslam::IcpParameters{3, 3, 0.2F, mslam::RegistrationMetric::PointToPoint},
       silentLogger(), std::make_shared<mslam::CorrespondenceFinder>());
-  workspace.begin(map, scan, Eigen::Affine3d::Identity());
+  workspace.begin(scan, Eigen::Affine3d::Identity());
   ASSERT_EQ(workspace.findPlaneConstraints(map), 6U);
-  EXPECT_EQ(workspace.normalCacheStatistics().entries, 0U);
   EXPECT_EQ(workspace.timings().normals.count(), 0);
 
   const auto inputs = workspace.planeInputs();
@@ -631,7 +563,8 @@ TEST(IcpWorkspace, PointToPointConstraintsAreThreeAxisRowsPerCorrespondence) {
   double squared_distances = 0.0;
   double squared_residuals = 0.0;
   for (std::size_t i = 0; i < correspondences.size(); ++i) {
-    const auto &[source, target] = correspondences[i];
+    const mslam::Point &source = correspondences[i].scan_point;
+    const mslam::Point &target = correspondences[i].nearest.point;
     const Eigen::Vector3d p(source.x, source.y, source.z);
     const Eigen::Vector3d q(target.x, target.y, target.z);
     squared_distances += (q - p).squaredNorm();

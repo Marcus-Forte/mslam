@@ -492,4 +492,89 @@ TEST(PointCloudIOComments, AnAsciiFileWithCommentsAndAnObjInfoLineReads) {
   EXPECT_EQ(file.comments, (std::vector<std::string>{"made by hand", ""}));
 }
 
+std::vector<Eigen::Vector3f> makeNormals(std::size_t n) {
+  std::vector<Eigen::Vector3f> normals;
+  for (std::size_t i = 0; i < n; ++i) {
+    const float v = static_cast<float>(i);
+    normals.emplace_back(1.0F / (v + 3.0F), -0.0F, -v / 7.0F);
+  }
+  return normals;
+}
+
+bool sameNormalBits(const std::vector<Eigen::Vector3f> &a,
+                    const std::vector<Eigen::Vector3f> &b) {
+  return a.size() == b.size() &&
+         std::memcmp(a.data(), b.data(), a.size() * sizeof(Eigen::Vector3f)) ==
+             0;
+}
+
+using SharedClouds = std::vector<std::shared_ptr<const mslam::PointCloud>>;
+
+TEST(PointCloudIONormals, TheyRoundTripBitForBitWithTheirHeaderAndSize) {
+  const SharedClouds chunks = {
+      std::make_shared<const mslam::PointCloud>(makeCloud(3, 1.0F)), nullptr,
+      std::make_shared<const mslam::PointCloud>(makeCloud(2, 9.0F))};
+  const auto normals = makeNormals(5);
+  const auto path = makeTemporaryPlyPath();
+  std::uintmax_t bytes = 0;
+  {
+    std::ofstream out(path, std::ios::binary);
+    bytes = mslam::writePlyPointCloud(out, chunks, {}, normals);
+  }
+  const std::string header =
+      kHeader10 + "5" +
+      "\nproperty float x\nproperty float y\nproperty float z\n"
+      "property float intensity\nproperty float nx\nproperty float ny\n"
+      "property float nz\nend_header\n";
+  const std::string written = readFile(path);
+  EXPECT_EQ(written.substr(0, header.size()), header);
+  EXPECT_EQ(written.size(), header.size() + 5 * 28);
+  EXPECT_EQ(bytes, written.size());
+
+  const auto file = mslam::readPlyPointCloudWithComments(path);
+  std::filesystem::remove(path);
+  ASSERT_EQ(file.cloud.size(), 5U);
+  EXPECT_EQ(file.cloud[3].x, (*chunks[2])[0].x);
+  EXPECT_EQ(file.cloud[3].intensity, (*chunks[2])[0].intensity);
+  EXPECT_TRUE(sameNormalBits(file.normals, normals));
+}
+
+TEST(PointCloudIONormals, AFileWithoutAllThreeReadsAsNone) {
+  const auto path = makeTemporaryPlyPath();
+  mslam::writePlyPointCloud(path, makeCloud(3, 1.0F));
+  EXPECT_TRUE(mslam::readPlyPointCloudWithComments(path).normals.empty());
+  {
+    std::ofstream output(path);
+    output << "ply\nformat ascii 1.0\nelement vertex 1\n"
+              "property float x\nproperty float y\nproperty float z\n"
+              "property float nx\nproperty float ny\nend_header\n"
+              "1 2 3 0 1\n";
+  }
+  const auto partial = mslam::readPlyPointCloudWithComments(path);
+  EXPECT_EQ(partial.cloud.size(), 1U);
+  EXPECT_TRUE(partial.normals.empty());
+  {
+    std::ofstream output(path);
+    output << "ply\nformat ascii 1.0\nelement vertex 1\n"
+              "property float x\nproperty float y\nproperty float z\n"
+              "property double nz\nproperty float ny\nproperty float nx\n"
+              "end_header\n1 2 3 6 5 4\n";
+  }
+  const auto reordered = mslam::readPlyPointCloudWithComments(path);
+  std::filesystem::remove(path);
+  ASSERT_EQ(reordered.normals.size(), 1U);
+  EXPECT_EQ(reordered.normals[0], Eigen::Vector3f(4.0F, 5.0F, 6.0F));
+}
+
+TEST(PointCloudIONormals, AnotherCountThrowsAndWritesNothing) {
+  const SharedClouds chunks = {
+      std::make_shared<const mslam::PointCloud>(makeCloud(3, 1.0F))};
+  for (const std::size_t count : {2U, 4U}) {
+    std::ostringstream out;
+    EXPECT_THROW(mslam::writePlyPointCloud(out, chunks, {}, makeNormals(count)),
+                 std::invalid_argument);
+    EXPECT_TRUE(out.str().empty());
+  }
+}
+
 } // namespace

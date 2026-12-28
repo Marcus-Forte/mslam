@@ -29,8 +29,8 @@ public:
     return scan;
   }
 
-  Neighbor getClosestNeighbor(const mslam::Point &query) const override {
-    return {query, 0.0F};
+  ClosestNeighbor getClosestNeighbor(const mslam::Point &query) const override {
+    return {query, 0.0F, 0, Eigen::Vector3f::Zero()};
   }
 
   std::size_t findClosestNeighbors(const mslam::Point & /*query*/,
@@ -562,8 +562,9 @@ public:
   mslam::PointCloud addScan(const mslam::PointCloud &scan) override {
     return room_.addScan(scan);
   }
-  Neighbor getClosestNeighbor(const mslam::Point &query) const override {
-    return enabled_ ? room_.getClosestNeighbor(query) : Neighbor{query, 0.0F};
+  ClosestNeighbor getClosestNeighbor(const mslam::Point &query) const override {
+    return enabled_ ? room_.getClosestNeighbor(query)
+                    : ClosestNeighbor{query, 0.0F, 0, Eigen::Vector3f::Zero()};
   }
   std::size_t findClosestNeighbors(const mslam::Point &query,
                                    std::span<Neighbor> out) const override {

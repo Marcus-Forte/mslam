@@ -113,8 +113,16 @@ private:
 LocalizationMap
 LocalizationMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
                        const LocalizationMapParameters &parameters,
-                       bool publish) {
+                       bool publish, std::span<const Eigen::Vector3f> normals) {
   validate(parameters);
+  std::size_t points = 0;
+  for (const auto &cloud : clouds) {
+    points += cloud ? cloud->size() : 0;
+  }
+  if (!normals.empty() && normals.size() != points) {
+    throw std::invalid_argument(
+        "LocalizationMap: one normal per point, or none");
+  }
 
   LocalizationMap frozen;
   auto map =
@@ -135,8 +143,12 @@ LocalizationMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
     if (!cloud) {
       continue;
     }
+    const auto cloud_normals =
+        normals.empty()
+            ? normals
+            : normals.subspan(statistics.points_read, cloud->size());
     statistics.points_read += cloud->size();
-    const PointCloud kept = map->addScan(*cloud);
+    const PointCloud kept = map->addScan(*cloud, cloud_normals);
     if (coarse) {
       statistics.coarse_points += coarse->addScan(*cloud).size();
     }
@@ -185,14 +197,15 @@ LocalizationMap::build(std::vector<std::shared_ptr<const PointCloud>> clouds,
 
 LocalizationMap LocalizationMap::forStartup(
     std::vector<std::shared_ptr<const PointCloud>> clouds,
-    const LocalizationMapParameters &parameters) {
-  return build(std::move(clouds), parameters, true);
+    const LocalizationMapParameters &parameters,
+    std::vector<Eigen::Vector3f> normals) {
+  return build(std::move(clouds), parameters, true, normals);
 }
 
 LocalizationMap LocalizationMap::forSwitch(
     std::vector<std::shared_ptr<const PointCloud>> clouds,
     const LocalizationMapParameters &parameters) {
-  return build(std::move(clouds), parameters, false);
+  return build(std::move(clouds), parameters, false, {});
 }
 
 const std::shared_ptr<VoxelHashMap> &

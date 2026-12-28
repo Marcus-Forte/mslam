@@ -1,6 +1,8 @@
 #include "mslam/slam/run/RunWriter.hh"
 
+#include "mslam/map/VoxelHashMap.hh"
 #include "mslam/slam/MapProvenance.hh"
+#include "mslam/slam/NormalEstimator.hh"
 #include "mslam/slam/PlyIO.hh"
 #include "mslam/slam/SlamPipeline.hh"
 #include "mslam/utils/BuildInfo.hh"
@@ -61,6 +63,53 @@ void syncFolder(const std::filesystem::path &folder) {
   }
 }
 
+// The PLY of @p chunks into @p file, closed and checked.
+std::uintmax_t
+writeCloudFile(std::ofstream &file, const std::string &path,
+               std::span<const std::shared_ptr<const PointCloud>> chunks,
+               std::span<const std::string> comments,
+               std::span<const Eigen::Vector3f> normals = {}) {
+  std::uintmax_t bytes = 0;
+  try {
+    bytes = writePlyPointCloud(file, chunks, comments, normals);
+    file.close();
+  } catch (const std::exception &error) {
+    throw std::runtime_error("writing " + path + ": " + error.what());
+  }
+  if (!file) {
+    throw std::runtime_error("writing " + path + " failed");
+  }
+  return bytes;
+}
+
+// The normal of every point of @p chunks, in order, in a map filled with them
+// as the localization loader fills it: what it would compute, bit for bit.
+std::vector<Eigen::Vector3f>
+mapNormals(std::span<const std::shared_ptr<const PointCloud>> chunks,
+           const MapParameters &parameters) {
+  VoxelHashMap map(parameters.resolution, parameters.max_points_per_voxel);
+  map.setNumAdjacentVoxelSearch(parameters.search_radius);
+  for (const auto &chunk : chunks) {
+    if (chunk) {
+      map.addScan(*chunk);
+    }
+  }
+  std::vector<Eigen::Vector3f> normals;
+  for (const auto &chunk : chunks) {
+    if (!chunk) {
+      continue;
+    }
+    for (const Point &point : *chunk) {
+      const auto estimate = NormalEstimator::estimate(map, point);
+      // Zero is "none stored": the same rule as in the map.
+      normals.push_back(estimate.complete
+                            ? estimate.normal
+                            : Eigen::Vector3f(Eigen::Vector3f::Zero()));
+    }
+  }
+  return normals;
+}
+
 std::string keyframeNumber(std::size_t id) { return fmt::format("{:04}", id); }
 
 std::string imagePath(std::size_t id) {
@@ -93,13 +142,13 @@ void writeKeyframes(const std::filesystem::path &folder,
                        formatTumPose(keyframe.pose, ','), image);
 
     const std::vector<std::string> comments = {
-        provenanceLine("format_version", std::to_string(kRunFormatVersion)),
+        provenanceLine("format_version", std::to_string(kMapProvenanceVersion)),
         provenanceLine("frame", "keyframe"),
         provenanceLine("keyframe", std::to_string(id))};
     const std::filesystem::path path =
         folder / "keyframes" / (keyframeNumber(id) + ".ply");
     std::ofstream file = openNewFile(path);
-    writeMapFile(file, path.string(), {&keyframe.view, 1}, comments);
+    writeCloudFile(file, path.string(), {&keyframe.view, 1}, comments);
   }
   writeBytes(folder / "keyframes.csv", csv);
 }
@@ -230,6 +279,7 @@ std::optional<RunData> collectRun(const SlamPipeline &pipeline,
   });
   run.map_comments =
       mapProvenanceComments(start, info.source.name, source.path);
+  run.map_parameters = start.map_parameters;
   if (run.has_map) {
     run.map = std::move(snapshot->map);
   }
@@ -327,7 +377,8 @@ RunCounts RunWriter::save(const RunData &run) {
   if (run.has_map) {
     const std::filesystem::path map = folder_ / "map.ply";
     std::ofstream file = openNewFile(map);
-    writeMapFile(file, map.string(), run.map, run.map_comments);
+    writeMapFile(file, map.string(), run.map, run.map_parameters,
+                 run.map_comments);
   }
   if (!run.graph.keyframes.empty()) {
     writeKeyframes(folder_, run.graph);
@@ -366,18 +417,8 @@ void writeTrajectoryFile(std::ofstream &file, const std::string &path,
 std::uintmax_t
 writeMapFile(std::ofstream &file, const std::string &path,
              std::span<const std::shared_ptr<const PointCloud>> chunks,
-             std::span<const std::string> comments) {
-  std::uintmax_t bytes = 0;
-  try {
-    bytes = writePlyPointCloud(file, chunks, comments);
-    file.close();
-  } catch (const std::exception &error) {
-    throw std::runtime_error("writing " + path + ": " + error.what());
-  }
-  if (!file) {
-    throw std::runtime_error("writing " + path + " failed");
-  }
-  return bytes;
+             const MapParameters &map, std::span<const std::string> comments) {
+  return writeCloudFile(file, path, chunks, comments, mapNormals(chunks, map));
 }
 
 } // namespace mslam

@@ -62,28 +62,32 @@ TEST_F(TestVoxelHashMap, query_point_inside_voxel_corners) {
 
   auto neighbor = map_->getClosestNeighbor({0.8, 0.8, 0.0});
   // squared dist (0.8, 0.8) -> (0.9 ,0.9) = squaredNorm(0.1, 0.1)
-  EXPECT_NEAR(neighbor.second, Eigen::Vector2d(0.1, 0.1).squaredNorm(), 1e-5);
-  EXPECT_NEAR(neighbor.first.x, 0.9, 1e-5);
-  EXPECT_NEAR(neighbor.first.y, 0.9, 1e-5);
-  EXPECT_NEAR(neighbor.first.z, 0.0, 1e-5);
+  EXPECT_NEAR(neighbor.squared_distance,
+              Eigen::Vector2d(0.1, 0.1).squaredNorm(), 1e-5);
+  EXPECT_NEAR(neighbor.point.x, 0.9, 1e-5);
+  EXPECT_NEAR(neighbor.point.y, 0.9, 1e-5);
+  EXPECT_NEAR(neighbor.point.z, 0.0, 1e-5);
 
   neighbor = map_->getClosestNeighbor({0.3, 0.3, 0.0});
   // squared dist (0.3, 0.3) -> (0.1, 0.1) = squaredNorm(0.2, 0.2)
-  EXPECT_NEAR(neighbor.second, Eigen::Vector2d(0.2, 0.2).squaredNorm(), 1e-5);
-  EXPECT_NEAR(neighbor.first.x, 0.1, 1e-5);
-  EXPECT_NEAR(neighbor.first.y, 0.1, 1e-5);
+  EXPECT_NEAR(neighbor.squared_distance,
+              Eigen::Vector2d(0.2, 0.2).squaredNorm(), 1e-5);
+  EXPECT_NEAR(neighbor.point.x, 0.1, 1e-5);
+  EXPECT_NEAR(neighbor.point.y, 0.1, 1e-5);
 
   neighbor = map_->getClosestNeighbor({0.15, 0.75, 0.0});
   // squared dist (0.15, 0.75) -> (0.1 0.9) = squaredNorm(0.05, 0.15)
-  EXPECT_NEAR(neighbor.second, Eigen::Vector2d(0.05, 0.15).squaredNorm(), 1e-5);
-  EXPECT_NEAR(neighbor.first.x, 0.1, 1e-5);
-  EXPECT_NEAR(neighbor.first.y, 0.9, 1e-5);
+  EXPECT_NEAR(neighbor.squared_distance,
+              Eigen::Vector2d(0.05, 0.15).squaredNorm(), 1e-5);
+  EXPECT_NEAR(neighbor.point.x, 0.1, 1e-5);
+  EXPECT_NEAR(neighbor.point.y, 0.9, 1e-5);
 
   neighbor = map_->getClosestNeighbor({0.7, 0.2, 0.0});
   // squared dist (0.7, 0.2) -> (0.9, 0.1) = squaredNorm(0.2, 0.1)
-  EXPECT_NEAR(neighbor.second, Eigen::Vector2d(0.2, 0.1).squaredNorm(), 1e-5);
-  EXPECT_NEAR(neighbor.first.x, 0.9, 1e-5);
-  EXPECT_NEAR(neighbor.first.y, 0.1, 1e-5);
+  EXPECT_NEAR(neighbor.squared_distance,
+              Eigen::Vector2d(0.2, 0.1).squaredNorm(), 1e-5);
+  EXPECT_NEAR(neighbor.point.x, 0.9, 1e-5);
+  EXPECT_NEAR(neighbor.point.y, 0.1, 1e-5);
 }
 
 TEST_F(TestVoxelHashMap, query_point_outside_voxel_corners) {
@@ -99,16 +103,17 @@ TEST_F(TestVoxelHashMap, query_point_outside_voxel_corners) {
 
   auto neighbor = map_->getClosestNeighbor({-0.5, -0.5, 0.0});
   // squared dist (-0.5, -0.5) -> (0.1 ,0.1) = squaredNorm(0.6, 0.6)
-  EXPECT_NEAR(neighbor.second, Eigen::Vector2d(0.6, 0.6).squaredNorm(), 1e-5);
-  EXPECT_NEAR(neighbor.first.x, 0.1, 1e-5);
-  EXPECT_NEAR(neighbor.first.y, 0.1, 1e-5);
+  EXPECT_NEAR(neighbor.squared_distance,
+              Eigen::Vector2d(0.6, 0.6).squaredNorm(), 1e-5);
+  EXPECT_NEAR(neighbor.point.x, 0.1, 1e-5);
+  EXPECT_NEAR(neighbor.point.y, 0.1, 1e-5);
 
   neighbor = map_->getClosestNeighbor({-1.5, -1.5, 0.0});
   // Point outside voxel resolution, return convention is (0,0) and distance
   // is numeric max.
-  EXPECT_EQ(neighbor.second, std::numeric_limits<float>::max());
-  EXPECT_EQ(neighbor.first.x, 0.0);
-  EXPECT_EQ(neighbor.first.y, 0.0);
+  EXPECT_EQ(neighbor.squared_distance, std::numeric_limits<float>::max());
+  EXPECT_EQ(neighbor.point.x, 0.0);
+  EXPECT_EQ(neighbor.point.y, 0.0);
 }
 
 TEST_F(TestVoxelHashMap, query_point_adjacent_voxels) {
@@ -122,18 +127,18 @@ TEST_F(TestVoxelHashMap, query_point_adjacent_voxels) {
 
   auto neighbor = map_->getClosestNeighbor({1.5, 1.5, 0.0});
   // query inside default adjacent voxel.
-  EXPECT_EQ(neighbor.first.x, 0.5);
-  EXPECT_EQ(neighbor.first.y, 0.5);
+  EXPECT_EQ(neighbor.point.x, 0.5);
+  EXPECT_EQ(neighbor.point.y, 0.5);
 
   neighbor = map_->getClosestNeighbor({2.5, 2.5, 0.0});
   // query outside default adjacent voxel.
-  EXPECT_EQ(neighbor.first.x, 0.0);
-  EXPECT_EQ(neighbor.first.y, 0.0);
+  EXPECT_EQ(neighbor.point.x, 0.0);
+  EXPECT_EQ(neighbor.point.y, 0.0);
   // Increase adjacent search. Hereafter 0.5 will be found.
   map_->setNumAdjacentVoxelSearch(2);
   neighbor = map_->getClosestNeighbor({2.5, 2.5, 0.0});
-  EXPECT_EQ(neighbor.first.x, 0.5);
-  EXPECT_EQ(neighbor.first.y, 0.5);
+  EXPECT_EQ(neighbor.point.x, 0.5);
+  EXPECT_EQ(neighbor.point.y, 0.5);
 }
 
 TEST_F(TestVoxelHashMap, query_multiple_closest_neighbors) {
@@ -247,9 +252,9 @@ TEST_F(TestVoxelHashMap, reuses_storage_after_pruning_voxels) {
 
   ASSERT_EQ(map_->getPointCloudRepresentation().size(), 2U);
   const auto neighbor = map_->getClosestNeighbor({20.5F, 20.5F, 20.5F});
-  EXPECT_FLOAT_EQ(neighbor.first.x, 20.5F);
-  EXPECT_FLOAT_EQ(neighbor.first.y, 20.5F);
-  EXPECT_FLOAT_EQ(neighbor.first.z, 20.5F);
+  EXPECT_FLOAT_EQ(neighbor.point.x, 20.5F);
+  EXPECT_FLOAT_EQ(neighbor.point.y, 20.5F);
+  EXPECT_FLOAT_EQ(neighbor.point.z, 20.5F);
 }
 
 namespace {
@@ -321,12 +326,12 @@ TEST(VoxelHashMapSearch, ClosestNeighborMatchesExhaustiveSearch) {
         const auto candidates = reference.sortedCandidates(query);
         const auto result = map.getClosestNeighbor(query);
         if (candidates.empty()) {
-          EXPECT_EQ(result.second, std::numeric_limits<float>::max());
+          EXPECT_EQ(result.squared_distance, std::numeric_limits<float>::max());
           continue;
         }
         // Distances must be identical. Only an exact tie may pick a different
         // point, and the lowest-shift rule is checked below by value.
-        ASSERT_EQ(result.second, candidates.front().second);
+        ASSERT_EQ(result.squared_distance, candidates.front().second);
       }
     }
   }
@@ -405,7 +410,7 @@ TEST(VoxelHashMapSearch, LargeCoordinatesAreNotSkippedByVoxelBounds) {
     const auto candidates = reference.sortedCandidates(query);
     const auto result = map.getClosestNeighbor(query);
     if (!candidates.empty()) {
-      ASSERT_EQ(result.second, candidates.front().second);
+      ASSERT_EQ(result.squared_distance, candidates.front().second);
     }
   }
 }
@@ -444,8 +449,8 @@ TEST(VoxelHashMapSearch, ClosestNeighborTieResolvesToLowestShift) {
   map.addScan(scan);
 
   const auto neighbor = map.getClosestNeighbor({0.25F, 0.5F, 0.5F});
-  EXPECT_FLOAT_EQ(neighbor.second, 0.25F);
-  EXPECT_FLOAT_EQ(neighbor.first.x, -0.25F);
+  EXPECT_FLOAT_EQ(neighbor.squared_distance, 0.25F);
+  EXPECT_FLOAT_EQ(neighbor.point.x, -0.25F);
 }
 
 // --- freeze() and the content version ---
@@ -503,7 +508,7 @@ TEST(VoxelHashMapFreeze, ReadsKeepWorkingWhileFrozen) {
   map.freeze();
 
   const auto neighbor = map.getClosestNeighbor({0.3F, 0.5F, 0.5F});
-  EXPECT_FLOAT_EQ(neighbor.first.x, 0.25F);
+  EXPECT_FLOAT_EQ(neighbor.point.x, 0.25F);
   std::array<IMap::Neighbor, 2> out{};
   EXPECT_EQ(map.findClosestNeighbors({0.3F, 0.5F, 0.5F}, out), 2U);
   EXPECT_EQ(map.getPointCloudRepresentation().size(), 3U);
@@ -547,14 +552,14 @@ TEST(VoxelHashMapFreeze, ConcurrentReadersAgreeWithASequentialRun) {
   }
   std::vector<float> expected;
   for (const auto &query : queries) {
-    expected.push_back(map.getClosestNeighbor(query).second);
+    expected.push_back(map.getClosestNeighbor(query).squared_distance);
   }
   std::vector<std::vector<float>> got(4);
   std::vector<std::thread> threads;
   for (auto &result : got) {
     threads.emplace_back([&] {
       for (const auto &query : queries) {
-        result.push_back(map.getClosestNeighbor(query).second);
+        result.push_back(map.getClosestNeighbor(query).squared_distance);
       }
     });
   }
@@ -720,4 +725,122 @@ TEST(SearchRadiusForGate, IsTheCeilingWithATolerance) {
   EXPECT_EQ(clamped.voxels, VoxelHashMap::kMaxAdjacentVoxels);
   EXPECT_TRUE(clamped.clamped);
   EXPECT_EQ(clamped.wanted, 10.0);
+}
+
+// --- The normals kept with the points ---
+
+namespace {
+
+// A distinct "normal" per number, to tell whose it is.
+Eigen::Vector3f marker(int number) {
+  return {static_cast<float>(number), 1.0F, -1.0F};
+}
+
+Eigen::Vector3f normalAt(const VoxelHashMap &map, const Point &point) {
+  return map.getClosestNeighbor(point).normal;
+}
+
+void storeAt(const VoxelHashMap &map, const Point &point,
+             const Eigen::Vector3f &normal) {
+  map.storeNormal(map.getClosestNeighbor(point).id, normal);
+}
+
+} // namespace
+
+TEST(VoxelHashMapNormals, AStoredNormalComesBackWithItsPointAndOnlyWithIt) {
+  VoxelHashMap map(0.1F, 5);
+  const Point first{0.02F, 0.02F, 0.02F};
+  const Point neighbour{0.08F, 0.08F, 0.08F}; // the same voxel
+  const Point far{5.05F, 0.05F, 0.05F};
+  map.addScan({first, neighbour, far});
+  EXPECT_TRUE(normalAt(map, first).isZero(0.0F));
+
+  storeAt(map, first, marker(1));
+  storeAt(map, far, marker(2));
+  EXPECT_EQ(normalAt(map, first), marker(1));
+  EXPECT_EQ(normalAt(map, far), marker(2));
+  EXPECT_TRUE(normalAt(map, neighbour).isZero(0.0F));
+
+  // Thousands of later points: the pool has grown and moved.
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<float> along(10.0F, 30.0F);
+  PointCloud many;
+  for (int i = 0; i < 20000; ++i) {
+    many.emplace_back(along(rng), along(rng), along(rng));
+  }
+  map.addScan(many);
+  EXPECT_EQ(normalAt(map, first), marker(1));
+  EXPECT_EQ(normalAt(map, far), marker(2));
+
+  // Other voxels are pruned.
+  map.prune(Point{0.0F, 0.0F, 0.0F}, 8.0F, 0);
+  EXPECT_EQ(normalAt(map, first), marker(1));
+  EXPECT_EQ(normalAt(map, far), marker(2));
+}
+
+TEST(VoxelHashMapNormals, StoringChangesNoSearchNorTheVersionAlsoWhileFrozen) {
+  VoxelHashMap map(0.1F, 5);
+  const Point point{0.05F, 0.05F, 0.05F};
+  map.addScan({point, Point{0.15F, 0.05F, 0.05F}});
+  map.freeze();
+  const auto version = map.contentVersion();
+  const Point query{0.06F, 0.05F, 0.05F};
+  const auto before = map.getClosestNeighbor(query);
+  std::array<IMap::Neighbor, 5> neighbours_before{};
+  const auto count = map.findClosestNeighbors(query, neighbours_before);
+
+  storeAt(map, point, marker(7));
+
+  EXPECT_EQ(map.contentVersion(), version);
+  const auto after = map.getClosestNeighbor(query);
+  EXPECT_EQ(after.id, before.id);
+  EXPECT_EQ(after.point.x, before.point.x);
+  EXPECT_EQ(after.squared_distance, before.squared_distance);
+  EXPECT_EQ(after.normal, marker(7));
+  std::array<IMap::Neighbor, 5> neighbours_after{};
+  ASSERT_EQ(map.findClosestNeighbors(query, neighbours_after), count);
+  for (std::size_t i = 0; i < count; ++i) {
+    EXPECT_EQ(neighbours_after[i].first.x, neighbours_before[i].first.x);
+    EXPECT_EQ(neighbours_after[i].second, neighbours_before[i].second);
+  }
+}
+
+TEST(VoxelHashMapNormals, ARecycledChunkAndAClearedMapHaveNoOldNormal) {
+  VoxelHashMap map(0.1F, 5);
+  const Point pruned{5.05F, 0.05F, 0.05F};
+  map.addScan({pruned});
+  storeAt(map, pruned, marker(1));
+  const auto old_id = map.getClosestNeighbor(pruned).id;
+  map.prune(Point{0.0F, 0.0F, 0.0F}, 1.0F, 0);
+
+  const Point recycled{0.05F, 0.05F, 0.05F};
+  map.addScan({recycled});
+  ASSERT_EQ(map.getClosestNeighbor(recycled).id, old_id);
+  EXPECT_TRUE(normalAt(map, recycled).isZero(0.0F));
+
+  storeAt(map, recycled, marker(2));
+  map.clear();
+  map.addScan({recycled});
+  EXPECT_TRUE(normalAt(map, recycled).isZero(0.0F));
+}
+
+TEST(VoxelHashMapNormals, PointsAddedWithNormalsKeepThem) {
+  VoxelHashMap map(0.1F, 2);
+  const PointCloud scan = {Point{0.02F, 0.05F, 0.05F},
+                           Point{0.05F, 0.05F, 0.05F},
+                           Point{0.08F, 0.05F, 0.05F}, // no room for it
+                           Point{1.05F, 0.05F, 0.05F}};
+  const std::vector<Eigen::Vector3f> normals = {marker(1), marker(2), marker(3),
+                                                marker(4)};
+  EXPECT_EQ(map.addScan(scan, normals).size(), 3U);
+  EXPECT_EQ(normalAt(map, scan[0]), marker(1));
+  EXPECT_EQ(normalAt(map, scan[1]), marker(2));
+  EXPECT_EQ(normalAt(map, scan[3]), marker(4));
+
+  const auto version = map.contentVersion();
+  const std::vector<Eigen::Vector3f> three(3, marker(9));
+  const PointCloud more = {Point{3.0F, 0.0F, 0.0F}, Point{4.0F, 0.0F, 0.0F}};
+  EXPECT_THROW(map.addScan(more, three), std::invalid_argument);
+  EXPECT_EQ(map.contentVersion(), version);
+  EXPECT_EQ(map.getPointCloudRepresentation().size(), 3U);
 }

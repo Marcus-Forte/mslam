@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace mslam {
@@ -92,12 +93,17 @@ public:
   };
 
   /// The start-up build (see the class comment). Null clouds are skipped.
-  /// \throws std::invalid_argument if no point is kept, or the parameters are
-  ///         not valid (voxel size not finite and > 0, no points per voxel,
-  ///         search radius outside [0, VoxelHashMap::kMaxAdjacentVoxels]).
+  /// @p normals is empty, or has one surface normal per point of the clouds, in
+  /// order (zero: none); the map keeps those of the points it keeps. The coarse
+  /// map gets none.
+  /// \throws std::invalid_argument if no point is kept, @p normals has another
+  ///         size, or the parameters are not valid (voxel size not finite and >
+  ///         0, no points per voxel, search radius outside [0,
+  ///         VoxelHashMap::kMaxAdjacentVoxels]).
   static LocalizationMap
   forStartup(std::vector<std::shared_ptr<const PointCloud>> clouds,
-             const LocalizationMapParameters &parameters);
+             const LocalizationMapParameters &parameters,
+             std::vector<Eigen::Vector3f> normals = {});
 
   /// The build at a mapping-to-localization switch (see the class comment).
   /// Same errors as forStartup().
@@ -157,7 +163,8 @@ private:
   LocalizationMap() = default;
   static LocalizationMap
   build(std::vector<std::shared_ptr<const PointCloud>> clouds,
-        const LocalizationMapParameters &parameters, bool publish);
+        const LocalizationMapParameters &parameters, bool publish,
+        std::span<const Eigen::Vector3f> normals);
   /// map_. \throws std::logic_error naming @p method when it was released.
   const std::shared_ptr<VoxelHashMap> &heldMap(const char *method) const;
 

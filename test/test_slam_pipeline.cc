@@ -2609,7 +2609,8 @@ TEST(SlamPipelineSwitch, LocalizationToMappingExtendsTheFrozenMap) {
   std::size_t checked = 0;
   for (const auto &cloud : background) {
     for (std::size_t i = 0; i < cloud->size(); i += 37) {
-      EXPECT_LT(f.fine->getClosestNeighbor((*cloud)[i]).second, 1e-6F);
+      EXPECT_LT(f.fine->getClosestNeighbor((*cloud)[i]).squared_distance,
+                1e-6F);
       ++checked;
     }
   }

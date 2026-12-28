@@ -118,15 +118,15 @@ public:
     double sum_squares = 0.0;
     for (const auto &point : cloud) {
       const auto neighbor = map_.getClosestNeighbor(point);
-      if (neighbor.second == std::numeric_limits<float>::max()) {
+      if (neighbor.squared_distance == std::numeric_limits<float>::max()) {
         continue;
       }
-      inside += neighbor.second <= gate_squared_;
-      if (neighbor.second <= 0.01F) {
+      inside += neighbor.squared_distance <= gate_squared_;
+      if (neighbor.squared_distance <= 0.01F) {
         ++near;
-        sum_squares += static_cast<double>(neighbor.second);
+        sum_squares += static_cast<double>(neighbor.squared_distance);
       }
-      distances_.push_back(std::sqrt(neighbor.second));
+      distances_.push_back(std::sqrt(neighbor.squared_distance));
     }
     double median = std::numeric_limits<double>::quiet_NaN();
     if (!distances_.empty()) {

@@ -905,8 +905,8 @@ Reading a run back:
   `run_viewer/README.md`.
 - `--map <folder>` (or `localization.map`) localizes in the run's `map.ply`.
 - `dense_cloud <folder> -o dense.ply` makes its dense cloud, from the run's
-  configuration, trajectory and recording ("Dense point cloud from a
-  trajectory").
+  configuration, trajectory and recording; for a live run, give the recording
+  after the folder ("Dense point cloud from a trajectory").
 
 `runs/` is in `.gitignore`: runs show rooms, and people if they have images.
 
@@ -1127,6 +1127,16 @@ its voxel and distance options and the deskew mode it applied):
 
 ```bash
 cmake --build --preset build-gcc --target bench_slam dense_cloud
+# from a saved run of a replay: the folder is all it needs
+build/gcc/dense_cloud runs/garden -o dense.ply
+# from a saved live run: the folder and the recording
+build/gcc/dense_cloud runs/house house.pbscan -o dense.ply
+```
+
+For a trajectory without a run folder, name the config, the trajectory and the
+recording:
+
+```bash
 # loop-corrected, from the TUM trajectory (see "Trajectory export (TUM)"):
 build/gcc/test/bench_slam config/mslam.jsonc test/data/living_room_garden.pbscan 1 \
     --tum run.tum
@@ -1136,19 +1146,15 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t run.tum -o dense.ply \
 build/gcc/test/bench_slam config/mslam.jsonc test/data/living_room_garden.pbscan 1 --trajectory traj.csv
 build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
     test/data/living_room_garden.pbscan
-# or from a saved run (see "Saving a run"), which knows its inputs:
-build/gcc/dense_cloud runs/garden -o dense.ply
 ```
 
-- **From a run folder** the configuration with its overrides, the trajectory and
-  the recording are the run's. The recording's path is as it was typed, so if it
-  moved, or you are in another directory, give it as second argument: `dense_cloud
-  runs/garden /data/garden.pbscan -o dense.ply`. Its hash must be the run's. A live
-  run has no recording to compare with: the argument is required, and a warning
-  says that it was not checked. `-c`, `-t`, `--no-deskew` and
-  `--deskew-translation` are refused with a folder, so the deskew is always that
-  of the run; the other options stay.
-
+- **From a run folder** (see "Saving a run") the configuration with its
+  overrides, the trajectory and the recording are the run's. The recording's path
+  is as it was typed, so if it moved, or you are in another directory, give it as
+  second argument. Its hash must be the run's. A live run has no recording to
+  compare with: the argument is required, and a warning says that it was not
+  checked. `-c`, `-t`, `--no-deskew` and `--deskew-translation` are refused with a
+  folder, so the deskew is always that of the run; the other options stay.
 - `-c` is the config of the SLAM run that produced the trajectory, `-t` the
   trajectory and `-o` the output; with the recording they are required. From
   the config the tool takes what the pipeline uses to pair IMU samples with

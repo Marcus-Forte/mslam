@@ -39,41 +39,39 @@ namespace {
 int usage(const char *program) {
   std::fprintf(
       stderr,
-      "usage: %s -c <mslam config.jsonc> -t <trajectory> -o <out.ply> "
-      "[--voxel <m>] [--min-distance <m>] [--max-distance <m>] "
-      "[--min-intensity <v>] [--every <n>] [--no-deskew] "
-      "[--deskew-translation <on|off>] [--max-time-diff <ms>] "
+      "usage: %s <run folder> [<recording.pbscan>] -o <out.ply> [options]\n"
+      "       %s -c <config.jsonc> -t <trajectory> -o <out.ply> [options] "
       "<recording.pbscan>\n"
-      "       %s <run folder> [<recording.pbscan>] -o <out.ply> [options]\n"
-      "  With a folder saved by --save-run, the config, its overrides, the "
-      "trajectory and the recording are the run's (give the recording if it "
-      "moved, or for a live run); -c, -t, --no-deskew and "
-      "--deskew-translation are refused.\n"
-      "  Writes every scan of the recording that has a pose in the trajectory "
-      "as one dense cloud (map frame, binary PLY), deskewed and filtered as "
-      "the SLAM pipeline does. No SLAM runs.\n"
-      "  -c              config of the SLAM run that produced the trajectory "
-      "(IMU, deskew, points_per_second, min distance and intensity)\n"
-      "  -t              trajectory: the CSV of bench_slam --trajectory "
-      "(columns timestamp_ns,x,y,z,roll,pitch,yaw by name, keyed by the scan's "
-      "first point, exact match) or a TUM file (bench_slam --tum, mslam -t; "
-      "keyed by the scan's last point, needs preprocessor.points_per_second)\n"
-      "  -o              output PLY (x y z intensity floats)\n"
-      "  --voxel         keep the first point of each voxel of this size over "
-      "the whole cloud (default 0: every point)\n"
-      "  --min-distance  overrides preprocessor.min_distance_to_center\n"
-      "  --max-distance  drop points farther than this from the sensor "
-      "(default 0: off)\n"
-      "  --min-intensity overrides preprocessor.min_intensity\n"
-      "  --every         use every n-th scan that has a pose (default 1)\n"
-      "  --no-deskew     use the points as recorded\n"
-      "  --deskew-translation  also remove the translation over the scan, "
-      "with the velocity taken from the trajectory (default: "
-      "preprocessor.deskew_translation of the config, which is on unless the "
-      "key says false, whenever deskew, imu and points_per_second allow it); "
-      "needs deskew, imu and points_per_second\n"
-      "  --max-time-diff  TUM only: a row also matches a scan end up to this "
-      "many ms away, nearest unused row (default 1)\n",
+      "The folder of a saved run has the config, its overrides and the "
+      "trajectory.\n"
+      "Give the recording for a live run, or if it moved.\n"
+      "Writes every scan that has a pose as one dense cloud (map frame, binary "
+      "PLY).\n"
+      "No SLAM runs.\n"
+      "\n"
+      "Options, with or without a folder:\n"
+      "  -o <out.ply>          output (x y z intensity floats)\n"
+      "  --voxel <m>           keep the first point of each voxel (default 0: "
+      "every point)\n"
+      "  --min-distance <m>    overrides preprocessor.min_distance_to_center\n"
+      "  --max-distance <m>    drop points farther from the sensor (default 0: "
+      "off)\n"
+      "  --min-intensity <v>   overrides preprocessor.min_intensity\n"
+      "  --every <n>           use every n-th scan that has a pose (default "
+      "1)\n"
+      "  --max-time-diff <ms>  TUM only: how far a row may be from the scan "
+      "end (default 1)\n"
+      "\n"
+      "Only without a folder (a run has its own):\n"
+      "  -c <config.jsonc>     config of the run that made the trajectory\n"
+      "  -t <trajectory>       TUM file, or the CSV of bench_slam "
+      "--trajectory\n"
+      "  --no-deskew           use the points as recorded\n"
+      "  --deskew-translation <on|off>\n"
+      "                        also remove the translation over the scan "
+      "(default:\n"
+      "                        preprocessor.deskew_translation of the "
+      "config)\n",
       program, program);
   return 1;
 }
@@ -234,7 +232,8 @@ bool checkArguments(const Arguments &arguments) {
     std::fprintf(stderr, "error: no such run folder or recording: %s\n",
                  arguments.recording_path->c_str());
     return false;
-  } else if (!(require(!arguments.config_path.empty(), "-c <config>") &&
+  } else if (!(require(!arguments.config_path.empty(),
+                       "a run folder, or -c <config>,") &&
                require(!arguments.trajectory_path.empty(), "-t <trajectory>") &&
                require(!arguments.output_path.empty(), "-o <out.ply>") &&
                require(arguments.recording_path.has_value(),

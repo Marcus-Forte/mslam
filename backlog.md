@@ -373,7 +373,7 @@ prints 0.1 as 0.10000000000000001 (tried on 2026-12-23).
 - Whether step 3 goes beyond Reset.
 - Who may write: the server has no authentication, so anyone who reaches its
   port could change the configuration.
-- Whether the Mid360's `publisher_config.json` is included.
+- Whether the Mid360's `msensor_config.json` is included.
 
 ## Sensor weights and a calibrated covariance
 

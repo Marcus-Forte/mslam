@@ -354,7 +354,7 @@ scp -r deployment pi@<address>:
 ssh pi@<address> 'cd deployment && docker compose pull msensor mslam mslam-viewer && docker compose up -d'
 ```
 
-`config/publisher_config.json` and `config/mid360_config.json` configure the
+`config/msensor_config.json` and `config/mid360_config.json` configure the
 sensors, `config/mslam.jsonc` the SLAM, which reads them at `localhost:50051`.
 Copying again overwrites configs edited on the Pi. For mslam alone on another
 machine, point `remote_scanner` at the Pi and run `docker compose up -d mslam`.
@@ -390,7 +390,7 @@ non-interactive playback.
 
 Set `remote_scanner` to `"local"` in the SLAM configuration to use a local
 Mid360. Its enable flag, SDK config path, and scan accumulation count are read
-from `config/publisher_config.json` (or the `publisher_config.json` beside the
+from `config/msensor_config.json` (or the `msensor_config.json` beside the
 SLAM config passed with `-c`). Relative Mid360 config paths are resolved
 relative to that file. The repository's sensor configs are installed alongside
 the SLAM config.

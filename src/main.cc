@@ -371,25 +371,25 @@ struct Sensors {
   std::shared_ptr<const mslam::ISensorStatus> status;
 };
 
-// The on-board Mid360, set up by the msensor publisher config next to the SLAM
+// The on-board Mid360, set up by the msensor config next to the SLAM
 // config, or msensor's default one.
 Sensors startLocalMid360(const std::filesystem::path &slam_config_path,
                          spdlog::logger &logger) {
   auto sensor_config_path =
       slam_config_path.empty()
-          ? std::filesystem::path("config/publisher_config.json")
-          : slam_config_path.parent_path() / "publisher_config.json";
+          ? std::filesystem::path("config/msensor_config.json")
+          : slam_config_path.parent_path() / "msensor_config.json";
   if (!std::filesystem::exists(sensor_config_path)) {
     sensor_config_path = msensor::Config::defaultConfigPath();
   }
   auto sensor_config = msensor::Config::fromFile(sensor_config_path);
   if (!sensor_config.mid360.enable) {
     throw std::runtime_error(
-        "Local mode requires mid360.enable in the msensor publisher config");
+        "Local mode requires mid360.enable in the msensor config");
   }
   if (sensor_config.mid360.config.empty()) {
     throw std::runtime_error(
-        "Local mode requires mid360.config in the msensor publisher config");
+        "Local mode requires mid360.config in the msensor config");
   }
 
   std::filesystem::path mid360_config_path(sensor_config.mid360.config);

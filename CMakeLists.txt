@@ -110,7 +110,7 @@ install(
 install(
 	FILES
 		${CMAKE_CURRENT_SOURCE_DIR}/config/mslam.jsonc
-		${CMAKE_CURRENT_SOURCE_DIR}/config/publisher_config.json
+		${CMAKE_CURRENT_SOURCE_DIR}/config/msensor_config.json
 		${CMAKE_CURRENT_SOURCE_DIR}/config/mid360_config.json
 	DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}
 )

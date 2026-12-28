@@ -14,7 +14,7 @@ namespace mslam {
 ///
 /// The callers rely on one rule to get results that do not depend on the
 /// thread count: a body writes only the output slots of its own indexes, and
-/// everything order-dependent (compaction, cache insertion, accumulation) stays
+/// everything order-dependent (compaction, storing normals, accumulation) stays
 /// outside the body, sequential and in index order.
 ///
 /// forRange() may be called from several threads at once; each call blocks

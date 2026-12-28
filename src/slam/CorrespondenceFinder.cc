@@ -37,11 +37,11 @@ void CorrespondenceFinder::find(const IMap &map, const PointCloud &scan,
         Point(scan_point.x, scan_point.y, scan_point.z));
   };
   const auto keepWithinGate = [&](const Point &scan_point,
-                                  const IMap::Neighbor &nearest) {
-    if (nearest.second >= max_correspondence_distance_squared) {
+                                  const IMap::ClosestNeighbor &nearest) {
+    if (nearest.squared_distance >= max_correspondence_distance_squared) {
       return;
     }
-    correspondences.emplace_back(scan_point, nearest.first);
+    correspondences.push_back({scan_point, nearest});
   };
 
   if (executor_ == nullptr) {

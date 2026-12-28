@@ -207,17 +207,6 @@ inline void printLocalization(const SlamPipeline &pipeline,
   }
 }
 
-/// Localization: what the normal caches of the tracking registrations did over
-/// the run (the cache is kept while the map's content version is unchanged).
-/// entries / MB are the state at the end, the MB the capacity (the peak). The
-/// global aligner's workspaces are not included.
-inline void printNormalCache(const NormalCacheStatistics &cache) {
-  std::printf("  normal cache: begins=%zu kept=%zu reset=%zu over_cap=%zu | "
-              "entries=%zu bytes=%.2f MB\n",
-              cache.begins, cache.kept, cache.resets, cache.over_cap,
-              cache.entries, static_cast<double>(cache.bytes) / 1e6);
-}
-
 /// The `modes:` line of a run with switches.
 inline void printModes(const SlamPipeline &pipeline) {
   std::printf("  modes:");

@@ -1,5 +1,5 @@
 """The viewer's own GUI controls (viser glue): the status rows, the view settings, the run and save buttons and
-the camera reset. viser lays elements out in creation order; `viewer.py` creates these between the other panels."""
+the camera resets. viser lays elements out in creation order; `viewer.py` creates these between the other panels."""
 
 import logging
 import threading
@@ -171,11 +171,16 @@ def _send(name: str, rpc: Callable[[Any], Any], on_success: Callable[[], None] |
         logger.error("%s RPC failed: %s", name, exc)
 
 
-def add_reset_camera_button(gui: Any, on_click: Callable[[], None]) -> None:
-    """The "Reset camera (R)" button and the page's `r` shortcut for it."""
-    button = gui.add_button(RESET_CAMERA_LABEL, hint="Look at the origin from the default viewpoint (shortcut: R).")
+def add_reset_camera_buttons(gui: Any, to_origin: Callable[[], None], to_sensor: Callable[[], None]) -> None:
+    """The "Reset camera (R)" button with the page's `r` shortcut for it, and "Reset camera to sensor" below."""
+    origin = gui.add_button(RESET_CAMERA_LABEL, hint="Look at the origin from the default viewpoint (shortcut: R).")
+    sensor = gui.add_button("Reset camera to sensor", hint="Look at the sensor from the default viewpoint.")
     gui.add_html(RESET_CAMERA_KEY_HTML)
 
-    @button.on_click
+    @origin.on_click
     def _on_reset_camera(_: Any) -> None:
-        on_click()
+        to_origin()
+
+    @sensor.on_click
+    def _on_reset_camera_to_sensor(_: Any) -> None:
+        to_sensor()

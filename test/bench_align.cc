@@ -331,7 +331,7 @@ alignmentHint(const AlignOptions &options,
 }
 
 /// The grid of hints of one pair (--grid): prints one CSV line per run.
-void runGrid(mslam::InitialAligner &aligner, const mslam::LocalizationMap &map,
+void runGrid(mslam::InitialAligner &aligner, mslam::LocalizationMap &map,
              const Window &window, const mslam::AlignmentHint &base,
              const mslam::bench::GridOptions &grid) {
   const mslam::InitialPose center = grid.center.value_or(base.pose);
@@ -383,9 +383,8 @@ void keepMinimum(mslam::AlignmentTimes &best,
 
 /// Aligns @p repeats times (at least once) with the same aligner.
 Repeated alignRepeatedly(mslam::InitialAligner &aligner,
-                         const mslam::LocalizationMap &map,
-                         const Window &window, const mslam::AlignmentHint &hint,
-                         unsigned repeats) {
+                         mslam::LocalizationMap &map, const Window &window,
+                         const mslam::AlignmentHint &hint, unsigned repeats) {
   const auto align = [&] {
     return aligner.align(map.map(), map.coarseMap(), window.points,
                          window.force.mean, hint);
@@ -413,8 +412,7 @@ int run(const AlignOptions &options) {
   logger->set_level(options.log_level.value_or(spdlog::level::off));
 
   const auto parameters = alignerParameters(options, loc);
-  const mslam::LocalizationMap map =
-      loadMaps(options, config, parameters, *logger);
+  mslam::LocalizationMap map = loadMaps(options, config, parameters, *logger);
   const Window window = readWindow(options, config, num_scans);
   const mslam::AlignmentHint hint = alignmentHint(options, loc);
 

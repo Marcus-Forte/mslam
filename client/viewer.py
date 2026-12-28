@@ -11,7 +11,7 @@ import numpy as np
 from camera_panel import CameraPanel
 from camera_status import CameraFeedInfo
 from connection import ConnectionMonitor
-from control_panel import RunButtons, SaveButton, StatusRows, ViewControls, add_reset_camera_button
+from control_panel import RunButtons, SaveButton, StatusRows, ViewControls, add_reset_camera_buttons
 from geometry import IDENTITY
 from localization_panel import LocalizationPanel
 from pose_view import PoseView, pose_to_transform
@@ -63,7 +63,7 @@ class SlamViewerClient:
             get_root=self._pose_view.world_root,
             point_size=point_size * SCAN_POINT_SIZE_SCALE,
         )
-        add_reset_camera_button(gui, self._pose_view.reset_camera)
+        add_reset_camera_buttons(gui, self._pose_view.reset_camera, self._pose_view.reset_camera_to_sensor)
 
         def show_camera_feed(info: CameraFeedInfo) -> None:
             rows.show_camera_feed(info)

@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace mslam {
@@ -45,8 +46,8 @@ struct LocalizationMapParameters {
  * same insertion rule as the registration map (`addScan`: the first
  * `max_points_per_voxel` points of a voxel stay), so the result equals one
  * addScan() of the concatenated clouds. The map is frozen at the end of the
- * build: nothing can write to it, and its content version never changes while
- * it is frozen.
+ * build: its points never change; a registration may add normals
+ * (IMap::storeNormal()).
  *
  * Two builds, because the two uses differ:
  * - forStartup(): the points of a map file. What addScan() kept is also stored
@@ -92,12 +93,17 @@ public:
   };
 
   /// The start-up build (see the class comment). Null clouds are skipped.
-  /// \throws std::invalid_argument if no point is kept, or the parameters are
-  ///         not valid (voxel size not finite and > 0, no points per voxel,
-  ///         search radius outside [0, VoxelHashMap::kMaxAdjacentVoxels]).
+  /// @p normals is empty, or has one surface normal per point of the clouds, in
+  /// order (zero: none); the map keeps those of the points it keeps. The coarse
+  /// map gets none.
+  /// \throws std::invalid_argument if no point is kept, @p normals has another
+  ///         size, or the parameters are not valid (voxel size not finite and >
+  ///         0, no points per voxel, search radius outside [0,
+  ///         VoxelHashMap::kMaxAdjacentVoxels]).
   static LocalizationMap
   forStartup(std::vector<std::shared_ptr<const PointCloud>> clouds,
-             const LocalizationMapParameters &parameters);
+             const LocalizationMapParameters &parameters,
+             std::vector<Eigen::Vector3f> normals = {});
 
   /// The build at a mapping-to-localization switch (see the class comment).
   /// Same errors as forStartup().
@@ -113,13 +119,10 @@ public:
   /// False after releaseForMapping().
   bool holdsMap() const { return map_ != nullptr; }
 
-  /// The frozen map, for reading.
+  /// The frozen map; the non-const one is for a registration.
   /// \throws std::logic_error after releaseForMapping().
   const IMap &map() const;
-  /// The same map as a shared pointer to a const object, for a reader that
-  /// keeps it (registrations). \throws std::logic_error after
-  /// releaseForMapping().
-  std::shared_ptr<const VoxelHashMap> sharedMap() const;
+  IMap &map();
 
   /// The frozen map as the `IMap` a `Slam` registers against: the same object
   /// as map(), for the one Slam that tracks in it (SlamPipeline checks the
@@ -130,11 +133,12 @@ public:
 
   /// Whether a coarse map was built and is still held.
   bool hasCoarseMap() const { return coarse_map_ != nullptr; }
-  /// The frozen coarse map, for reading. Its search radius is the one of
+  /// The frozen coarse map, like map(). Its search radius is the one of
   /// CoarseMapParameters.
   /// \throws std::logic_error when there is none (not requested, or released
   ///         by releaseForMapping()).
   const VoxelHashMap &coarseMap() const;
+  VoxelHashMap &coarseMap();
 
   /// The kept points as chunks of at most kMaxChunkPoints, in insertion
   /// order; empty for forSwitch() and after releaseForMapping().
@@ -146,10 +150,10 @@ public:
   /// at release time (the map is no longer measured).
   const Statistics &statistics() const { return statistics_; }
 
-  /// Unfreezes the VoxelHashMap and returns it, with its content and content
-  /// version unchanged, for a pipeline that goes on mapping into it. The
-  /// LocalizationMap holds no map afterwards (holdsMap() is false, map() and
-  /// sharedMap() throw) and no chunks or coarse map.
+  /// Unfreezes the VoxelHashMap and returns it, with its content unchanged, for
+  /// a pipeline that goes on mapping into it. The LocalizationMap holds no map
+  /// afterwards (holdsMap() is false, map() throws) and no chunks or coarse
+  /// map.
   /// \throws std::logic_error if called twice.
   std::shared_ptr<VoxelHashMap> releaseForMapping();
 
@@ -157,7 +161,8 @@ private:
   LocalizationMap() = default;
   static LocalizationMap
   build(std::vector<std::shared_ptr<const PointCloud>> clouds,
-        const LocalizationMapParameters &parameters, bool publish);
+        const LocalizationMapParameters &parameters, bool publish,
+        std::span<const Eigen::Vector3f> normals);
   /// map_. \throws std::logic_error naming @p method when it was released.
   const std::shared_ptr<VoxelHashMap> &heldMap(const char *method) const;
 

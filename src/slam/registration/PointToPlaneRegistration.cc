@@ -80,8 +80,7 @@ void PointToPlaneRegistration::setRobustLoss(RobustLossKind kind,
   }
 }
 
-SlamState PointToPlaneRegistration::Align(const SlamState &state,
-                                          const IMap &map,
+SlamState PointToPlaneRegistration::Align(const SlamState &state, IMap &map,
                                           const PointCloud &scan) {
   const auto &parameters = icp_.parameters();
   report_ = {};

@@ -9,6 +9,7 @@ export type PlyWorkerResponse =
       positions: Float32Array;
       intensityColors: Uint8Array | null;
       rgb: Uint8Array | null;
+      normals: Float32Array | null;
     }
   | { id: number; ok: false; error: string };
 
@@ -22,12 +23,13 @@ scope.onmessage = (e) => {
   file
     .arrayBuffer()
     .then((buffer) => {
-      const { positions, intensity, rgb } = parsePly(buffer);
+      const { positions, intensity, rgb, normals } = parsePly(buffer);
       const intensityColors = intensity ? bakeRainbow(intensity) : null;
       const transfer: Transferable[] = [positions.buffer];
       if (intensityColors) transfer.push(intensityColors.buffer);
       if (rgb) transfer.push(rgb.buffer);
-      scope.postMessage({ id, ok: true, positions, intensityColors, rgb }, transfer);
+      if (normals) transfer.push(normals.buffer);
+      scope.postMessage({ id, ok: true, positions, intensityColors, rgb, normals }, transfer);
     })
     .catch((error: unknown) => {
       scope.postMessage(

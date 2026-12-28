@@ -120,7 +120,7 @@ ImuRegistration::ImuRegistration(
            std::move(executor), std::move(context)),
       manifold_(Factor::makeManifold()) {}
 
-SlamState ImuRegistration::Align(const SlamState &current, const IMap &map,
+SlamState ImuRegistration::Align(const SlamState &current, IMap &map,
                                  const PointCloud &scan,
                                  const SlamState &prev_state,
                                  const ImuPreintegrator &preintegrator) {

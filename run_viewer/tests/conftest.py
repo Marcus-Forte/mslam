@@ -18,11 +18,15 @@ def stamp_ns(scan: int) -> int:
     return START_NS + scan * SCAN_NS
 
 
-def write_ply(path: Path, points: np.ndarray) -> None:
+def write_ply(path: Path, points: np.ndarray, normals: bool = False) -> None:
+    """`points` as x y z intensity; with `normals`, followed by nx ny nz."""
+    if normals:
+        points = np.hstack([points, np.full((len(points), 3), 0.5)])
+    extra = "".join(f"property float {name}\n" for name in ("nx", "ny", "nz")) if normals else ""
     header = (
         "ply\nformat binary_little_endian 1.0\ncomment mslam frame = map\n"
         f"element vertex {len(points)}\nproperty float x\nproperty float y\nproperty float z\n"
-        "property float intensity\nend_header\n"
+        f"property float intensity\n{extra}end_header\n"
     )
     path.write_bytes(header.encode() + points.astype("<f4").tobytes())
 
@@ -46,7 +50,7 @@ def run_folder(tmp_path: Path) -> Path:
         for scan in range(SCANS)
     ]
     (folder / "trajectory.tum").write_text("# TUM trajectory written by mslam\n" + "\n".join(rows) + "\n")
-    write_ply(folder / "map.ply", np.arange(20).reshape(5, 4))
+    write_ply(folder / "map.ply", np.arange(20).reshape(5, 4), normals=True)
     keyframes = "id,timestamp_ns,x,y,z,qx,qy,qz,qw,image,image_timestamp_ns\n"
     for id, scan in enumerate(KEYFRAME_SCANS):
         write_ply(folder / "keyframes" / f"{id:04}.ply", np.full((id + 1, 4), float(id)))
@@ -63,7 +67,7 @@ def run_folder(tmp_path: Path) -> Path:
         f"0,2,loop,1,0,0,{QUARTER_TURN},0.020000,0.900000\n"
     )
     info = {
-        "format_version": 1,
+        "format_version": 2,
         "mslam_commit": "unknown",
         "strategy": "pose_graph",
         "frame": "map",

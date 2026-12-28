@@ -61,6 +61,8 @@ TEST(MapProvenanceComments, OdometryMapsAreInTheOdomFrame) {
   EXPECT_TRUE(has(lines, "mslam frame = odom"));
   EXPECT_TRUE(has(lines, "mslam map.resolution = 0.1"));
   EXPECT_TRUE(has(lines, "mslam map.max_points_per_voxel = 5"));
+  EXPECT_TRUE(has(lines, "mslam map.search_radius = 1"));
+  EXPECT_TRUE(has(lines, "mslam normals.version = 1"));
   EXPECT_TRUE(has(lines, "mslam preprocessor.voxel_size = 0.05"));
   EXPECT_TRUE(has(lines, "mslam preprocessor.downsample_filter = voxel_grid"));
   EXPECT_TRUE(has(lines, "mslam preprocessor.min_distance_to_center = 1"));
@@ -161,6 +163,8 @@ TEST(MapProvenanceWarnings, SettingsThatDoNotShapeThePointsAreNotCompared) {
   lines = withValue(lines, "preprocessor.points_per_second", "1");
   lines = withValue(lines, "strategy", "odometry");
   lines = withValue(lines, "frame", "odom");
+  lines = withValue(lines, "map.search_radius", "4");
+  lines = withValue(lines, "normals.version", "0");
   EXPECT_TRUE(mslam::mapProvenanceWarnings(lines, config).empty());
 }
 
@@ -186,6 +190,47 @@ TEST(MapProvenanceWarnings, AnUnknownFormatVersionIsReportedNotGuessed) {
   const auto warnings = mslam::mapProvenanceWarnings(lines, config);
   ASSERT_EQ(warnings.size(), 1U);
   EXPECT_NE(warnings[0].find("7"), std::string::npos);
+}
+
+TEST(MapNormalsFit, OnlyTheSameSettingsFit) {
+  const auto config = makeConfig();
+  const std::vector<std::shared_ptr<const mslam::PointCloud>> points = {
+      std::make_shared<const mslam::PointCloud>(
+          mslam::PointCloud{{1.0F, 2.0F, 3.0F, 4.0F}})};
+  const std::vector<Eigen::Vector3f> normals = {Eigen::Vector3f::UnitZ()};
+  const auto fits = [&](const std::vector<std::string> &comments) {
+    return mslam::mapNormalsFit(comments, config, points, normals);
+  };
+  auto lines = mslam::mapProvenanceComments(config, "r", "c");
+  EXPECT_FALSE(fits(lines)); // no hash
+  lines.push_back(mslam::provenanceLine(
+      "normals.hash", mslam::mapNormalsHash(points, normals)));
+  EXPECT_TRUE(fits(lines));
+  // What does not shape the normals does not matter.
+  EXPECT_TRUE(fits(withValue(lines, "preprocessor.min_intensity", "0")));
+  // Other normals than those hashed.
+  EXPECT_FALSE(mslam::mapNormalsFit(
+      lines, config, points,
+      std::vector<Eigen::Vector3f>{Eigen::Vector3f::UnitX()}));
+
+  const struct {
+    const char *key;
+    const char *other;
+  } cases[] = {
+      {"map.resolution", "0.2"},  {"map.max_points_per_voxel", "8"},
+      {"map.search_radius", "2"}, {"normals.version", "0"},
+      {"format_version", "2"},    {"normals.hash", "fnv1a64:0"},
+  };
+  for (const auto &mismatch : cases) {
+    EXPECT_FALSE(fits(withValue(lines, mismatch.key, mismatch.other)))
+        << mismatch.key;
+    auto without = lines;
+    std::erase_if(without, [&mismatch](const std::string &line) {
+      return line.starts_with(std::string("mslam ") + mismatch.key + " = ");
+    });
+    EXPECT_FALSE(fits(without)) << mismatch.key;
+  }
+  EXPECT_FALSE(fits({}));
 }
 
 TEST(MapProvenanceLine, HasTheDocumentedShape) {

@@ -163,25 +163,37 @@ LoadedLocalizationMap loadLocalizationMap(const SlamConfiguration &config,
   parameters.coarse = coarseMapParameters(
       InitialAlignerParameters::fromLocalization(config.localization), logger);
 
+  auto cloud = std::make_shared<const PointCloud>(std::move(file.cloud));
+  // Normals made with other settings, or for other points, are not the ones
+  // this map would compute.
+  const bool file_normals =
+      !file.normals.empty() &&
+      mapNormalsFit(file.comments, config, {&cloud, 1}, file.normals);
+  if (!file_normals) {
+    file.normals.clear();
+  }
+
   // The file's cloud is handed to the map's build, which frees it once the map
   // is built.
   std::vector<std::shared_ptr<const PointCloud>> clouds;
-  clouds.push_back(std::make_shared<const PointCloud>(std::move(file.cloud)));
+  clouds.push_back(std::move(cloud));
   LocalizationStart start{
-      .map = LocalizationMap::forStartup(std::move(clouds), parameters),
+      .map = LocalizationMap::forStartup(std::move(clouds), parameters,
+                                         std::move(file.normals)),
       .map_path = path.string(),
       .map_hash = fnv1a64HexOfFile(path),
       .hints = startHints(config.localization),
   };
 
   const auto &statistics = start.map.statistics();
-  logger.info("Loaded the localization map {}: {} points read, {} kept in {} "
-              "voxels of {} m, coarse {} points in {} voxels of {} m, hash "
-              "fnv1a64:{}",
-              path.string(), points_read, statistics.points_kept,
-              statistics.voxels, config.map_parameters.resolution,
-              statistics.coarse_points, statistics.coarse_voxels,
-              parameters.coarse->voxel_size, start.map_hash);
+  logger.info(
+      "Loaded the localization map {}: {} points read, {} kept in {} "
+      "voxels of {} m, coarse {} points in {} voxels of {} m, surface "
+      "normals {}, hash fnv1a64:{}",
+      path.string(), points_read, statistics.points_kept, statistics.voxels,
+      config.map_parameters.resolution, statistics.coarse_points,
+      statistics.coarse_voxels, parameters.coarse->voxel_size,
+      file_normals ? "from the file" : "computed as needed", start.map_hash);
   return LoadedLocalizationMap{std::move(start), std::move(warnings),
                                std::move(floor), points_read};
 }

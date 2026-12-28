@@ -25,18 +25,19 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - `test/bench_slam <config> <recording> [repeats]`: deterministic replay through `SlamPipeline`, the regression check. Prints timings and the final pose. Main options: `--threads`, `--strategy`, `--imu-fusion`, `--metric`, `--deskew-translation on|off`, `--trajectory <csv>`, `--tum <file>`, `--save-map <ply>`, `--save-run <new folder>`, `--save-run-at <scan>=<new folder>`, `--map <ply or run folder> --initial-pose x,y,z,heading`, `--switch`.
 - `test/bench_threads.py`: compares builds and thread counts; exits 1 if a pose changes.
 - `register_scans`: registers whole clouds point-to-plane. It exits 0 on a wrong convergence too, so read the matched % and RMS. No deskew: `.pbscan` inputs must be static.
-- `dense_cloud`: dense cloud from a recording plus a trajectory. Use the same config and deskew mode as the trajectory's run; mixing modes is the largest error. `dense_cloud <run folder> -o <ply>` takes them all from a saved run.
+- `dense_cloud <run folder> [<recording>] -o <ply>`: dense cloud of a saved run (recording: live run, or moved). Without a folder: `-c`, `-t` and the recording, with the config and deskew mode of the trajectory's run; mixing modes is the largest error.
 - `playback_publisher -f <file>.pbscan [-s speed] [-p port] [--autoplay]` (target `replay-server`) and `remote_recorder -a <host:port>` (target `remote-recorder`): msensor tools, wired in `cmake/msensor_tools.cmake`.
 - `mslam -c config/mslam.jsonc`: live run. `remote_scanner` is `"local"` for the on-board Mid360 or the `host:port` of a sensor server. The owner edits `config/mslam.jsonc` for live runs; do not gate on its contents.
 - `bench_align`, `bench_coverage`, `test/localization_{align,basin,truth}.py`: localization. Run `test/localization_truth.py --check` (host) after any change to localization or to the simulator's conventions.
 
 ## Rules to keep
 - **Same results:** a refactor must keep `bench_slam` poses equal to the last digit, against a baseline binary of the same toolchain (compiler, flags and CPU change the last digits). After a change near `IcpWorkspace`, `VoxelHashMap`, `SlamPipeline` or the output interface, check odometry, pose graph and `register_scans`. Compare timings as minima over interleaved runs; the host is noisy.
-- **Threads:** results are bit-identical at any thread count (`slam.num_threads`, `--threads` 1, 4, 0). A parallel body writes only its own index's slot; compaction, cache insertion and assembly stay sequential in the original order. A pose that differs is a bug, not noise. `IMap` lookups must stay safe for concurrent readers. TBB headers only in `src/utils/Parallel.cc`.
+- **Threads:** results are bit-identical at any thread count (`slam.num_threads`, `--threads` 1, 4, 0). A parallel body writes only its own index's slot; compaction, storing normals and assembly stay sequential in the original order. A pose that differs is a bug, not noise. `IMap` lookups must stay safe for concurrent readers. TBB headers only in `src/utils/Parallel.cc`.
 - **Live = replay:** the live loop must equal the synchronous replay bit for bit; nothing may depend on the wall clock. Pose-graph replays use `synchronous: true`.
 - **Clients never alter the algorithm:** connecting, disconnecting or a slow client may not change a result or hold up the SLAM thread; only the explicit commands Start, Stop, Reset, SetPose and SetMode act on it, and `SaveRun` only reads the run. The camera relay follows it: started by the config, its own thread and connection; the SLAM thread only polls a subscription of its own, and only when the run can be saved (`--save-run` or `runs_folder`).
 - **Pose graph:** the front end stays in the odom frame and `T_map_odom` is applied on the output side only. `ISlamOutput` is called from the SLAM thread only. `clearMap()` re-sends the map, `reset()` clears map and keyframes and bumps the keyframe epoch. The loop policy is left as it is by the owner's choice.
-- **Localization:** the frozen map is never written, and `contentVersion()` stays constant while localizing. The map frame must be z up. A map extended by a switch is fixed background (no loop closure against it). Reset in any mode is an empty mapping run without seed scans; `SetPose` is how to keep the map.
+- **Localization:** the frozen map is never written (`freeze()`; a registration only adds surface normals). The map frame must be z up. A map extended by a switch is fixed background (no loop closure against it). Reset in any mode is an empty mapping run without seed scans; `SetPose` is how to keep the map.
+- **Surface normals** live in the map with their points (`IMap::storeNormal()`): computed once, when a scan first matches the point, and stored only if it has 5 neighbours. No statistics, caps or invalidation: updating them was measured and is slower and less accurate. A stored normal changes no search, so a frozen map takes it too. A map file's normals are used only if `mapNormalsFit()` (same settings and `NormalEstimator::kVersion`, points and normals unchanged), and must then equal the computed ones bit for bit.
 - **Trust is read-only:** the trust numbers are computed after the solve, from the scan match alone, and may change nothing in it. Keep them few and plain (owner, 2026-12-23): two sigmas and one flag, no per-sensor breakdown. Adding a sensor: `docs/arch.md`, "Trust in the pose".
 - **IMU extrinsic:** samples are converted where they enter (`pushImu`), and the state stays in the LiDAR frame. Without the `imu_extrinsic` key they stay untouched, bit-identical. It is not set in the `test/integration/` configs, on purpose.
 - **Translation deskew** (`preprocessor.deskew_translation`) is on by default in a config file when `deskew`, `imu` and `points_per_second` are on; the struct default stays false.
@@ -62,16 +63,16 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - Judge a change by the final pose, the mean first-round correction and the final RMS against the references below, not only by the integration tests. A large first-round correction means the IMU prediction and the scan disagree in time or frame.
 
 ### Current references
-2026-12-08, dev container aarch64, GCC 16, `bench_slam <config> <recording> 1`. Other recordings, timings, counters, localization and `register_scans` figures: engineering notes, "References and measurements" and the topic's section.
+2026-12-28, dev container aarch64, GCC 16, `bench_slam <config> <recording> 1`. Other recordings, timings, counters, localization and `register_scans` figures: engineering notes, "References and measurements" and the topic's section.
 
 | Recording, config in `test/integration/` | Final pose (x y z roll pitch yaw) |
 |---|---|
-| `living_room_garden`, `mslam.jsonc` | `0.044527819 -0.000733203 0.001518596 -0.003633488 0.002219126 0.487132320` |
-| same, `mslam_pose_graph.jsonc`, map frame (odom = the row above) | `0.044370475 -0.000735907 0.002387255 -0.003666853 0.003040790 0.486976127` |
-| `full-house`, `mslam.jsonc` | `0.008291452 0.010357633 0.000080501 0.000338002 -0.002058389 0.042986231` |
-| `neighboorhood`, `mslam_neighborhood.jsonc`, map frame | `-0.280246542 0.839715010 -0.148251595 0.073334800 0.140536577 1.265739075` |
+| `living_room_garden`, `mslam.jsonc` | `0.043911793 -0.000542393 -0.000557286 -0.003633519 0.002253967 0.487193604` |
+| same, `mslam_pose_graph.jsonc`, map frame (odom = the row above) | `0.044349088 -0.000016140 0.000086828 -0.003332945 0.002803357 0.487098708` |
+| `full-house`, `mslam.jsonc` | `0.009174197 0.010559847 -0.000353747 0.000532364 -0.001980584 0.043008861` |
+| `neighboorhood`, `mslam_neighborhood.jsonc`, map frame | `-0.278249207 0.836006420 -0.156348351 0.066274980 0.144619213 1.257174988` |
 
-`living_room_garden` with `mslam.jsonc`: first-round correction 4.466 mm / 1.047 mrad, final RMS 13.183 mm, 1119 IMU-path scans, 0 LiDAR-only. Loops accepted: 31 of 31 with `mslam_pose_graph.jsonc`, 45 of 48 on `neighboorhood`.
+`living_room_garden` with `mslam.jsonc`: first-round correction 4.452 mm / 1.071 mrad, final RMS 12.805 mm, 1119 IMU-path scans, 0 LiDAR-only. Loops accepted: 32 of 32 with `mslam_pose_graph.jsonc`, 21 of 46 on `neighboorhood` (rounding decides between about 21 and 44, and in 1 of 9 runs the return to the start never closes).
 
 ## Simulator (`simulator/`)
 - `msim` is a MuJoCo Mid360 + IMU simulator (uv, Python 3.13) serving the msensor gRPC protocol; user docs in `simulator/readme.md`. It runs on the macOS host only: `cd simulator && uv sync && uv run pytest`.
@@ -82,7 +83,6 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 
 ## Known open issues
 Details and shares of the run time: engineering notes, "Known open issues"; more in `backlog.md`.
-- Surface normals are recomputed every scan in mapping, because the map version changes with each insertion.
 - Tilted start (from the code, untested): seed scans enter the map in the raw sensor frame while roll and pitch come from a single accelerometer sample.
 - `SlamState` stores Euler angles (singular at ±90° pitch).
 - A scan is inserted into the map even when registration found no correspondences. There is no robust loss and no planarity check on the normals.

@@ -42,8 +42,7 @@ public:
   /// @param map   Reference map.
   /// @param scan  Scan in the sensor (body) frame.
   /// @return The refined state.
-  SlamState Align(const SlamState &state, const IMap &map,
-                  const PointCloud &scan);
+  SlamState Align(const SlamState &state, IMap &map, const PointCloud &scan);
 
   /// Attaches a robust loss to the point-to-plane cost (Huber: quadratic up to
   /// @p scale_m, linear beyond; Cauchy: scale_m is its scale), for the Align
@@ -71,9 +70,6 @@ public:
 
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
-  NormalCacheStatistics normalCacheStatistics() const {
-    return icp_.normalCacheStatistics();
-  }
 
   PointToPlaneRegistration(const PointToPlaneRegistration &) = delete;
   PointToPlaneRegistration &

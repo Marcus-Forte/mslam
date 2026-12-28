@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import KEYFRAME_SCANS, SCANS, edit_info, stamp_ns
+from conftest import KEYFRAME_SCANS, SCANS, edit_info, stamp_ns, write_ply
 
 from run_viewer.run_folder import Edge, Run, RunError, read_cloud, read_info, read_run
 
@@ -41,9 +41,17 @@ def test_a_localization_run_has_no_map(run_folder: Path) -> None:
 
 
 def test_refuses_another_format_version(run_folder: Path) -> None:
-    edit_info(run_folder, format_version=2)
-    with pytest.raises(RunError, match="format version 2, this program reads 1"):
+    edit_info(run_folder, format_version=3)
+    with pytest.raises(RunError, match="format version 3, this program reads 1 and 2"):
         read(run_folder)
+
+
+def test_reads_a_version_1_run_without_normals(run_folder: Path) -> None:
+    write_ply(run_folder / "map.ply", np.arange(20).reshape(5, 4))
+    edit_info(run_folder, format_version=1)
+    path = read(run_folder).map
+    assert path is not None
+    np.testing.assert_array_equal(read_cloud(path).intensity, [3, 7, 11, 15, 19])
 
 
 def test_leaves_the_run_json_of_other_programs(tmp_path: Path) -> None:
@@ -73,8 +81,12 @@ def test_refuses_a_cut_or_foreign_cloud(run_folder: Path) -> None:
     path = run_folder / "map.ply"
     data = path.read_bytes()
     path.write_bytes(data[:-1])
-    with pytest.raises(RunError, match="79 bytes of points, 80 expected"):
+    with pytest.raises(RunError, match="139 bytes of points, 140 expected"):
         read_cloud(path)
-    path.write_bytes(data.replace(b"float intensity", b"double intensity"))
-    with pytest.raises(RunError, match="not a cloud written by mslam"):
-        read_cloud(path)
+    for changed in (
+        data.replace(b"float intensity", b"double intensity"),
+        data.replace(b"property float nz\n", b""),
+    ):
+        path.write_bytes(changed)
+        with pytest.raises(RunError, match="not a cloud written by mslam"):
+            read_cloud(path)

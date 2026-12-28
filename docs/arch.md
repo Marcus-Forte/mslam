@@ -51,7 +51,9 @@ At a high level:
   `RequestedSaves` makes the folders of the saves clients ask for, and
   `RunFolder.hh` reads them back. See "Saved runs".
 - `VoxelHashMap` is the `IMap` implementation. Its points live in one contiguous
-  pool, one fixed-size chunk per voxel, behind a `tsl::robin_map`.
+  pool, one fixed-size chunk per voxel, behind a `tsl::robin_map`. Beside each
+  point it keeps the surface normal there, once a registration has computed one.
+  See "Surface normals".
 - Registration: `PointToPlaneRegistration` registers a scan from a first guess;
   `ImuRegistration` also takes the previous state and the preintegrated IMU data
   and solves for both states. Each owns an `IcpWorkspace` (configuration,
@@ -360,6 +362,40 @@ without them is an error, and the default of a hand-built
     LiDAR frame and the velocity is the LiDAR origin's.
 - The mode is in the header of the TUM trajectory (`# deskew = translation` or
   `rotation-only` or `off`).
+
+## Surface normals
+
+Point-to-plane needs the direction of the surface at every matched map point. It is
+computed from the 5 map points nearest to it (`NormalEstimator`), and kept in the
+map (`IMap::storeNormal()`).
+
+- **Computed once.** The first scan that matches a point has its normal computed,
+  from the neighbours of that moment. It stays with the point until the point is
+  pruned: later scans get it from `getClosestNeighbor()`, together with the point,
+  and points that land nearby later do not change it. Computing it again whenever a
+  neighbour changes is slower and not more accurate (measured against the
+  simulator's ground truth: `docs/engineering_notes.md`, "Surface normals").
+- **Not kept while incomplete.** With 3 or 4 neighbours in reach the normal is used
+  and computed again the next time, until there are 5. With fewer there is none, and
+  the match is left out.
+- **The same in every map**: the registration map, a loop closure's, the frozen map
+  of a localization, the map of `register_scans`.
+- **A frozen map takes it as well**: a stored normal changes no search. Storing is
+  a write all the same, so a registration takes the map as `IMap &`.
+- **Threads.** The normals a round is missing are computed in parallel, each into a
+  slot of its own, then stored one after the other. Nothing may read the map while
+  a normal is stored.
+
+`map.ply` and `--save-map` files have the normals too, so a localization run
+computes almost none. They are computed when the file is written, from the points in
+the file, in a map filled the way the loader fills its own. Those of the
+registration map would not fit: loop closures move the saved points, and the loader
+keeps only some of them. The header names what they depend on (`map.resolution`,
+`map.max_points_per_voxel`, `map.search_radius`, `NormalEstimator::kVersion`) and a
+hash of the points and normals. The loader takes them only if the settings equal the
+configuration's and the hash is that of what it read (`mapNormalsFit()`), so a file
+whose points another program turned or edited has its normals computed again. While
+localizing, the poses are the same with and without the file's normals, only sooner.
 
 ## IMU fusion modes
 
@@ -697,11 +733,12 @@ end is completed before the program exits, and one that was not copied yet has t
 finished run. What the command line asked for is written first, and `--save-run` uses a
 `RunSaver` of its own: no client can be in its way.
 
-**Reading.** `openRun()` is the only way in, and refuses a folder without
-`run.json`, another `format_version` or a missing field. `resolveMapFile()` gives
-the `map.ply` of a folder and any other path unchanged; `loadLocalizationMap()`
-calls it, so `mslam` and `bench_slam` take a folder wherever they take a map
-(`bench_align` and `bench_coverage` read a PLY themselves and need the file).
+**Reading.** `openRun()` is the only way in. It reads `format_version` 1 (a
+`map.ply` without normals) and 2, and refuses a folder without `run.json`, of
+another version or with a missing field. `resolveMapFile()` gives the `map.ply` of a
+folder and any other path unchanged; `loadLocalizationMap()` calls it, so `mslam` and
+`bench_slam` take a folder wherever they take a map (`bench_align` and
+`bench_coverage` read a PLY themselves and need the file).
 `loadRunConfiguration()` gives the configuration of the run again, and
 `checkRecording()` compares the hash of the recording.
 
@@ -806,35 +843,19 @@ so this is enforced in the types and not left as a convention.
   coarse map at the end of the build, and `registrationMap()` returns the frozen
   object as the `IMap` that `Slam` registers against; the pipeline refuses a `Slam`
   built on any other map object, so a stray write through the estimator throws too.
-- `IMap::contentVersion()`: `VoxelHashMap` takes a value from one process-wide
-  counter at construction and whenever a search could answer differently: an
-  `addScan` that inserted, a `prune` that erased, a `clear` of a non-empty map, a
-  changed search radius. `freeze()`, `unfreeze()` and the lazy rebuild of the point
-  copy keep it. While localizing it is constant, from load to the end of the run.
-  An `IMap` that does not keep one returns `nullopt` ("unknown").
-- What depends on it: the normal cache. `IcpWorkspace::begin` calls
-  `NormalEstimator::begin(map, max_cached_entries)`, which keeps the cache when the map
-  pointer and the version are equal and not `nullopt` (a pointer alone is not
-  enough: a new map can sit at the address of a destroyed one) and drops it
-  otherwise, or above 2^18 entries. A normal is a pure function of the map's
-  content, the search radius, k and the query point, so keeping it is bitwise
-  neutral. Localization keeps it for the whole run (1118 of 1119 `begin`s on
-  `living_room_garden`, 9.4 MB held); mapping almost never does, because every
-  insertion changes the version.
+- The surface normals are the one exception: a registration stores those the map
+  does not have yet ("Surface normals"), which changes no search. The non-const
+  `LocalizationMap::map()` and `coarseMap()` hand the aligner the map for that.
 - `LocalizationMap::releaseForMapping()` is the only way back to a writable map: it
-  unfreezes the `VoxelHashMap` and returns it with its content and version
-  unchanged, and the `LocalizationMap` is empty afterwards (`map()` and a second
-  release throw). The pipeline then writes through the ordinary mapping path.
+  unfreezes the `VoxelHashMap` and returns it with its content unchanged, and the
+  `LocalizationMap` is empty afterwards (`map()` and a second release throw). The
+  pipeline then writes through the ordinary mapping path.
 - Tests that enforce it: `VoxelHashMapFreeze.*` (every writer throws and names
   itself, reads keep working, `unfreeze()` restores writes),
-  `LocalizationMap.TheMapIsFrozenAndKeepsItsVersion` and
-  `LocalizationMapCoarse.IsFrozenAndKeepsItsVersion`, `NormalEstimator.Begin*`
-  (kept for the same map and version; dropped after an insert, a prune that erases,
-  a radius change, another map with equal content, a map without a version, a new
-  map at the same address, above the cap),
+  `LocalizationMap.TheMapIsFrozen` and `LocalizationMapCoarse.IsFrozen`,
   `SlamLocalization.TheMapIsNeverWrittenAndNothingIsRepublished` and
-  `SlamLocalizationSwitch.TheFrozenMapIsNotWrittenWhileLocalizing` (the version at
-  the end equals the one at the start, one chunk publication and nothing after).
+  `SlamLocalizationSwitch.TheFrozenMapIsNotWrittenWhileLocalizing` (as many points
+  at the end as at the start, one chunk publication and nothing after).
 
 ### Dispatch and per-scan sequence
 

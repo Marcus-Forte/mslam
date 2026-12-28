@@ -17,15 +17,17 @@ public:
     return scan;
   }
 
-  Neighbor getClosestNeighbor(const Point &query) const override {
-    Neighbor nearest{Point{}, std::numeric_limits<float>::max()};
+  ClosestNeighbor getClosestNeighbor(const Point &query) const override {
+    ClosestNeighbor nearest{Point{}, std::numeric_limits<float>::max(), 0,
+                            Eigen::Vector3f::Zero()};
     for (const auto &point : points_) {
       const float dx = query.x - point.x;
       const float dy = query.y - point.y;
       const float dz = query.z - point.z;
       const float distance_squared = dx * dx + dy * dy + dz * dz;
-      if (distance_squared < nearest.second) {
-        nearest = {point, distance_squared};
+      if (distance_squared < nearest.squared_distance) {
+        nearest.point = point;
+        nearest.squared_distance = distance_squared;
       }
     }
     return nearest;
@@ -85,8 +87,9 @@ void expectSameCorrespondences(const Correspondences &actual,
                                const Correspondences &expected) {
   ASSERT_EQ(actual.size(), expected.size());
   for (std::size_t i = 0; i < actual.size(); ++i) {
-    ASSERT_TRUE(sameBits(actual[i].first, expected[i].first)) << "index " << i;
-    ASSERT_TRUE(sameBits(actual[i].second, expected[i].second))
+    ASSERT_TRUE(sameBits(actual[i].scan_point, expected[i].scan_point))
+        << "index " << i;
+    ASSERT_TRUE(sameBits(actual[i].nearest.point, expected[i].nearest.point))
         << "index " << i;
   }
 }

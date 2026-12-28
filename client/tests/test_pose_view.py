@@ -1,4 +1,4 @@
-"""The pose redraw: only on a change, the camera orbit when following starts, and the camera reset."""
+"""The pose redraw: only on a change, the camera orbit when following starts, and the camera resets."""
 
 import contextlib
 import unittest
@@ -75,6 +75,40 @@ class PoseViewTest(unittest.TestCase):
             np.testing.assert_allclose(self.world.position, [-x, -2.0, 0.0])
             np.testing.assert_allclose(self.axes.position, [x, 2.0, 0.0])
         np.testing.assert_allclose(self.server.camera.look_at, 0.0)
+
+    def assert_camera_at(self, target: list[float]) -> None:
+        np.testing.assert_allclose(self.server.camera.look_at, target)
+        np.testing.assert_allclose(self.server.camera.position, RESET_CAMERA_OFFSET + target)
+        self.assertEqual(self.server.camera.up_direction, (0.0, 0.0, 1.0))
+
+    def test_the_sensor_reset_looks_where_following_keeps_the_sensor(self) -> None:
+        self.view.set_latest(pose_to_transform(slam_pb2.Pose3D(x=1.0)))
+        self.view.render()
+        self.mode = FollowMode.POSITION
+        self.view.render()
+        self.view.set_latest(pose_to_transform(slam_pb2.Pose3D(x=4.0, y=2.0)))
+        self.view.render()
+        self.view.reset_camera_to_sensor()
+        self.assert_camera_at([1.0, 0.0, 0.0])  # where the sensor was when following started
+
+    def test_the_sensor_reset_looks_at_the_sensor_without_following(self) -> None:
+        self.view.reset_camera_to_sensor()
+        self.assert_camera_at([0.0, 0.0, 0.0])  # no pose yet
+        self.view.set_latest(pose_to_transform(slam_pb2.Pose3D(x=4.0, y=2.0, z=1.0)))
+        self.view.render()
+        self.view.reset_camera_to_sensor()
+        self.assert_camera_at([4.0, 2.0, 1.0])
+
+    def test_the_sensor_reset_ignores_a_pose_not_drawn_yet(self) -> None:
+        for mode, drawn in ((FollowMode.OFF, [4.0, 0.0, 0.0]), (FollowMode.POSITION, [0.0, 0.0, 0.0])):
+            with self.subTest(mode=mode):
+                self.mode = mode
+                view = PoseView(self.server, self.world, self.axes, lambda: self.mode)
+                view.set_latest(pose_to_transform(slam_pb2.Pose3D(x=4.0)))
+                view.render()
+                view.set_latest(pose_to_transform(slam_pb2.Pose3D(x=9.0)))
+                view.reset_camera_to_sensor()
+                self.assert_camera_at(drawn)
 
 
 if __name__ == "__main__":

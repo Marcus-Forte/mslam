@@ -64,8 +64,7 @@ struct IcpOutcome {
  * and the trust are those of the last round's constraints at the final pose.
  */
 template <class SolveRound, class AfterRound>
-IcpOutcome runIcpRounds(IcpWorkspace &icp, const IMap &map,
-                        const PointCloud &scan,
+IcpOutcome runIcpRounds(IcpWorkspace &icp, IMap &map, const PointCloud &scan,
                         const Eigen::Affine3d &initial_guess,
                         SolveRound &&solve, AfterRound &&after_round) {
   static constexpr int k_max_negligible_steps = 3;
@@ -73,7 +72,7 @@ IcpOutcome runIcpRounds(IcpWorkspace &icp, const IMap &map,
 
   IcpOutcome outcome;
   auto total_T = initial_guess;
-  icp.begin(map, scan, total_T);
+  icp.begin(scan, total_T);
 
   // The pose the round that built the constraints in the workspace started
   // from (none if the last round found no constraints).

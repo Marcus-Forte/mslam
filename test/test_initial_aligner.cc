@@ -135,28 +135,28 @@ Scene makeScene(std::vector<Patch> patches, double density = 250.0,
 }
 
 // The scenes are built once: the maps are the expensive part.
-const Scene &room() {
-  static const Scene scene = makeScene(asymmetricRoom());
+Scene &room() {
+  static Scene scene = makeScene(asymmetricRoom());
   return scene;
 }
 // The same room with a fine map whose radius matches the 0.3 m gate (3
 // voxels), for the one test that shows what the radius of 1 costs.
-const Scene &roomWideRadius() {
-  static const Scene scene = makeScene(asymmetricRoom(), 250.0, 3);
+Scene &roomWideRadius() {
+  static Scene scene = makeScene(asymmetricRoom(), 250.0, 3);
   return scene;
 }
-const Scene &square() {
-  static const Scene scene = makeScene(emptyRoom(6.0, 6.0, 2.5));
+Scene &square() {
+  static Scene scene = makeScene(emptyRoom(6.0, 6.0, 2.5));
   return scene;
 }
-const Scene &hall() {
-  static const Scene scene = makeScene(corridor(), 150.0);
+Scene &hall() {
+  static Scene scene = makeScene(corridor(), 150.0);
   return scene;
 }
 
 // A bare floor: nothing constrains x, y or the heading.
-const Scene &flatGround() {
-  static const Scene scene =
+Scene &flatGround() {
+  static Scene scene =
       makeScene({{{-6, -6, 0}, {12, 0, 0}, {0, 12, 0}}}, 150.0);
   return scene;
 }
@@ -459,7 +459,7 @@ TEST(InitialAligner, RejectsAHintOutsideTheBasin) {
 TEST(InitialAligner,
      ThePlaceAlikeMinimumIsRejectedWhenTheFineMapReachesTheGate) {
   const Eigen::Affine3d truth = levelPose(1.8, 2.3, 1.2, 0.3);
-  const Scene &wide = roomWideRadius();
+  Scene &wide = roomWideRadius();
   InitialAlignerParameters parameters = testParameters();
   parameters.reg_iterations = 10;
   InitialAligner aligner(parameters, silentLogger(), 1);

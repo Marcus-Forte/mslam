@@ -1,21 +1,12 @@
 #include "mslam/map/VoxelHashMap.hh"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <string>
 
 namespace {
-
-// One counter for every map in the process, so two maps never share a content
-// version (a cache keyed on map pointer + version cannot confuse a new map
-// allocated at an old one's address with it).
-std::uint64_t nextContentVersion() {
-  static std::atomic<std::uint64_t> counter{0};
-  return counter.fetch_add(1, std::memory_order_relaxed) + 1;
-}
 
 inline float squaredDistance(const mslam::Point &lhs, const mslam::Point &rhs) {
   const float dx = lhs.x - rhs.x;
@@ -42,7 +33,7 @@ namespace mslam {
 VoxelHashMap::VoxelHashMap(float voxel_size, size_t max_points_per_voxel)
     : voxel_size_(voxel_size), inverse_voxel_size_(1.0F / voxel_size),
       max_points_per_voxel_(max_points_per_voxel), adjacent_voxels_(1),
-      version_(nextContentVersion()), voxel_shifts_(buildVoxelShifts(1)),
+      voxel_shifts_(buildVoxelShifts(1)),
       home_shift_index_(voxel_shifts_.size() / 2) {}
 
 void VoxelHashMap::requireWritable(const char *method) const {
@@ -55,7 +46,8 @@ void VoxelHashMap::requireWritable(const char *method) const {
 VoxelHashMap::MemoryStatistics VoxelHashMap::memoryStatistics() const {
   MemoryStatistics statistics;
   statistics.voxels = map_.size();
-  statistics.pool_bytes = pool_.capacity() * sizeof(Point);
+  statistics.pool_bytes = pool_.capacity() * sizeof(Point) +
+                          normals_.capacity() * sizeof(Eigen::Vector3f);
   statistics.table_bytes =
       map_.bucket_count() *
       (sizeof(std::pair<Voxel3, Bucket>) + sizeof(std::uint32_t));
@@ -70,11 +62,21 @@ std::uint32_t VoxelHashMap::allocateChunk() {
   }
   const auto offset = static_cast<std::uint32_t>(pool_.size());
   pool_.resize(pool_.size() + max_points_per_voxel_);
+  normals_.resize(pool_.size());
   return offset;
 }
 
 PointCloud VoxelHashMap::addScan(const PointCloud &scan) {
+  return addScan(scan, {});
+}
+
+PointCloud VoxelHashMap::addScan(const PointCloud &scan,
+                                 std::span<const Eigen::Vector3f> normals) {
   requireWritable("addScan");
+  if (!normals.empty() && normals.size() != scan.size()) {
+    throw std::invalid_argument("VoxelHashMap::addScan: one normal per point, "
+                                "or none");
+  }
   PointCloud added;
   added.reserve(scan.size());
 
@@ -82,8 +84,8 @@ PointCloud VoxelHashMap::addScan(const PointCloud &scan) {
     return added;
   }
 
-  for (const auto &point : scan) {
-
+  for (std::size_t i = 0; i < scan.size(); ++i) {
+    const Point &point = scan[i];
     const auto voxel = PointToVoxel(point, inverse_voxel_size_);
 
     auto it = map_.find(voxel);
@@ -92,16 +94,18 @@ PointCloud VoxelHashMap::addScan(const PointCloud &scan) {
     }
     Bucket &bucket = it.value();
     if (bucket.count < max_points_per_voxel_) {
-      pool_[bucket.offset + bucket.count] = point;
+      const std::size_t slot = bucket.offset + bucket.count;
+      pool_[slot] = point;
+      // Always written: a recycled chunk still has a pruned point's normal.
+      normals_[slot] = normals.empty()
+                           ? Eigen::Vector3f(Eigen::Vector3f::Zero())
+                           : normals[i];
       ++bucket.count;
       added.emplace_back(point);
       map_rep_dirty_ = true;
     }
   }
 
-  if (!added.empty()) {
-    version_ = nextContentVersion();
-  }
   return added;
 }
 
@@ -167,26 +171,32 @@ void VoxelHashMap::searchNeighborhood(const Point &query, Limit limit,
   }
 }
 
-IMap::Neighbor VoxelHashMap::getClosestNeighbor(const Point &query) const {
-  IMap::Neighbor best_neighbor{{0, 0, 0}, std::numeric_limits<float>::max()};
+IMap::ClosestNeighbor
+VoxelHashMap::getClosestNeighbor(const Point &query) const {
+  const Point *best = nullptr;
+  float best_distance = std::numeric_limits<float>::max();
   // Ties between equal distances resolve to the lowest shift index, which is
   // what an exhaustive scan of voxel_shifts_ in order returns, even though the
   // home voxel is visited first.
   size_t best_shift = std::numeric_limits<size_t>::max();
 
   searchNeighborhood(
-      query, [&] { return best_neighbor.second; },
+      query, [&] { return best_distance; },
       [&](size_t shift_index, const Point &point) {
         const float squared_distance = squaredDistance(point, query);
-        if (squared_distance < best_neighbor.second ||
-            (squared_distance == best_neighbor.second &&
-             shift_index < best_shift)) {
-          best_neighbor = {Point{point.x, point.y, point.z}, squared_distance};
+        if (squared_distance < best_distance ||
+            (squared_distance == best_distance && shift_index < best_shift)) {
+          best = &point;
+          best_distance = squared_distance;
           best_shift = shift_index;
         }
       });
 
-  return best_neighbor;
+  if (best == nullptr) {
+    return {Point{0, 0, 0}, best_distance, 0, Eigen::Vector3f::Zero()};
+  }
+  const auto id = static_cast<PointId>(best - pool_.data());
+  return {Point{best->x, best->y, best->z}, best_distance, id, normals_[id]};
 }
 
 std::size_t VoxelHashMap::findClosestNeighbors(const Point &query,
@@ -245,7 +255,6 @@ void VoxelHashMap::prune(const Point &center, float max_range,
     return;
   }
 
-  const std::size_t voxels_before = map_.size();
   const Eigen::Vector3d center_vec(center.x, center.y, center.z);
   const float max_range_squared =
       bounded_by_range ? max_range * max_range : 0.0F;
@@ -290,9 +299,6 @@ void VoxelHashMap::prune(const Point &center, float max_range,
   }
 
   map_rep_dirty_ = true;
-  if (map_.size() != voxels_before) {
-    version_ = nextContentVersion();
-  }
 }
 
 const PointCloud &VoxelHashMap::getPointCloudRepresentation() const {
@@ -318,11 +324,9 @@ const PointCloud &VoxelHashMap::getPointCloudRepresentation() const {
 
 void VoxelHashMap::clear() {
   requireWritable("clear");
-  if (!map_.empty()) {
-    version_ = nextContentVersion();
-  }
   map_.clear();
   pool_.clear();
+  normals_.clear();
   free_chunks_.clear();
   map_rep_.clear();
   map_rep_dirty_ = true;
@@ -338,7 +342,6 @@ void VoxelHashMap::setNumAdjacentVoxelSearch(int adjacent_voxels) {
     return;
   }
   adjacent_voxels_ = adjacent_voxels;
-  version_ = nextContentVersion();
   voxel_shifts_ = buildVoxelShifts(adjacent_voxels);
   home_shift_index_ = voxel_shifts_.size() / 2;
 }

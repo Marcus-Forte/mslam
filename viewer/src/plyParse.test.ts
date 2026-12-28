@@ -358,6 +358,87 @@ describe("parsePly vertex colours", () => {
   });
 });
 
+describe("parsePly normals", () => {
+  // Point i has normal (nxs[i], nys[i], nzs[i]); the last point has none.
+  const nxs = [1, -0.6, 0];
+  const nys = [0, 0.8, 0];
+  const nzs = [0, 0, 0];
+  const expectedNormals = [1, 0, 0, -0.6, 0.8, 0, 0, 0, 0].map(Math.fround);
+  const names = ["nx", "ny", "nz"];
+  const normalColumns = (type: ColumnType): Column[] =>
+    [nxs, nys, nzs].map((values, i) => ({ name: names[i], type, values }));
+  const intensityColumn: Column = { name: "intensity", type: "float", values: is };
+
+  /** Checks both paths give the expected normals, positions and intensity. */
+  function expectNormalsOnBothPaths(buffer: ArrayBuffer): void {
+    const fast = parsePlyFast(buffer);
+    expect(fast, "expected the fast path").not.toBeNull();
+    for (const parsed of [fast!, parsePlyFallback(buffer)]) {
+      expect(Array.from(parsed.normals!)).toEqual(expectedNormals);
+      expect(Array.from(parsed.positions)).toEqual(expectedPositions);
+      expect(Array.from(parsed.intensity!)).toEqual(is);
+    }
+  }
+
+  it.each(["float", "double"] as const)("reads %s normals in mslam's order", (type) => {
+    expectNormalsOnBothPaths(binaryPly([...xyzColumns, intensityColumn, ...normalColumns(type)]));
+  });
+
+  it("reads normals between xyz and intensity", () => {
+    expectNormalsOnBothPaths(binaryPly([...xyzColumns, ...normalColumns("float"), intensityColumn]));
+  });
+
+  it.each(names)("returns null when %s is missing", (missing) => {
+    const buffer = binaryPly([...xyzColumns, ...normalColumns("float").filter((c) => c.name !== missing)]);
+    expect(parsePlyFast(buffer)!.normals).toBeNull();
+    expect(parsePlyFallback(buffer).normals).toBeNull();
+  });
+
+  /** The normals of a file with the given ones, after checking both paths give the same bits. */
+  function normalsOfBothPaths(type: ColumnType, normals: number[][]): Float32Array {
+    const columns = names.map((name, axis) => ({ name, type, values: normals.map((n) => n[axis]) }));
+    const buffer = binaryPly([...xyzColumns, ...columns]);
+    const fast = parsePlyFast(buffer)!.normals!;
+    expectSameArray(parsePlyFallback(buffer).normals, fast);
+    return fast;
+  }
+
+  it.each(["float", "double"] as const)("scales %s normals to unit length", (type) => {
+    const normals = normalsOfBothPaths(type, [[2, 0, 0], [0, -3, 4], [0, 0, 0.5]]);
+    expectSameArray(normals, new Float32Array([1, 0, 0, 0, -0.6, 0.8, 0, 0, 1]));
+  });
+
+  it("gives 0 0 0 for a normal that is not finite", () => {
+    const normals = normalsOfBothPaths("float", [
+      [Number.NaN, 0, 1],
+      [0, Number.POSITIVE_INFINITY, 0],
+      [1, 0, Number.NEGATIVE_INFINITY],
+    ]);
+    expectSameArray(normals, new Float32Array(9));
+  });
+
+  it("keeps the bits of a normal that is already unit length", () => {
+    // Unit in float32 only up to rounding, as mslam writes them.
+    const unit = new Float32Array([1, 2, 3, -5, 1, 7, 0.3, -0.4, 0.5]);
+    for (let i = 0; i < 9; i += 3) {
+      const length = Math.hypot(unit[i], unit[i + 1], unit[i + 2]);
+      for (let k = 0; k < 3; k += 1) unit[i + k] /= length;
+    }
+    const rows = [0, 3, 6].map((i) => Array.from(unit.subarray(i, i + 3)));
+    expectSameArray(normalsOfBothPaths("float", rows), unit);
+  });
+
+  it("keeps one normal per vertex next to face colours", () => {
+    const columns = [...xyzColumns, intensityColumn, ...normalColumns("float")];
+    for (const [format, buffer] of colouredFaceFiles(columns)) {
+      const parsed = parsePly(buffer);
+      // ASCII is read as double and stored as float32, as the expectation is.
+      expect(Array.from(parsed.normals!), format).toEqual(expectedNormals);
+      expect(Array.from(parsed.positions), format).toEqual(expectedPositions);
+    }
+  });
+});
+
 /** A face element of one triangle with its own colour, for the header and the two body formats. */
 const colouredFaceHeader =
   "element face 1\nproperty list uchar int vertex_indices\n" +

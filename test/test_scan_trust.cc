@@ -193,7 +193,7 @@ TEST(IcpWorkspaceInformation, MatchesCentralDifferencesOfThePlaneResiduals) {
   mslam::IcpWorkspace workspace(
       mslam::IcpParameters{3, 3, 0.3F}, silentLogger(),
       std::make_shared<mslam::CorrespondenceFinder>());
-  workspace.begin(map, scan, guess);
+  workspace.begin(scan, guess);
   ASSERT_GT(workspace.findPlaneConstraints(map), 500U);
 
   // The final pose a round moved to, a little away from the one the
@@ -244,7 +244,7 @@ TEST(IcpWorkspaceInformation, AtTheIdentityIsTheSumOverTheConstraints) {
   mslam::IcpWorkspace workspace(
       mslam::IcpParameters{3, 3, 0.3F}, silentLogger(),
       std::make_shared<mslam::CorrespondenceFinder>());
-  workspace.begin(map, scan, Eigen::Affine3d::Identity());
+  workspace.begin(scan, Eigen::Affine3d::Identity());
   ASSERT_GT(workspace.findPlaneConstraints(map), 500U);
 
   const Eigen::Vector3d centre(0.7, -0.3, 0.25);
@@ -292,7 +292,7 @@ TEST(ScanTrust, MatchesAnIndependentComputation) {
   mslam::IcpWorkspace workspace(
       mslam::IcpParameters{3, 3, 0.3F}, silentLogger(),
       std::make_shared<mslam::CorrespondenceFinder>());
-  workspace.begin(map, scan, pose);
+  workspace.begin(scan, pose);
   const std::size_t count = workspace.findPlaneConstraints(map);
   ASSERT_GT(count, 1000U);
   const Eigen::Vector3d sensor = pose.translation();

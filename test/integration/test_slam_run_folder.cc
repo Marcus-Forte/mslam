@@ -6,6 +6,7 @@
 #include "mslam/slam/DenseCloudExport.hh"
 #include "mslam/slam/LocalizationMapLoader.hh"
 #include "mslam/slam/MapProvenance.hh"
+#include "mslam/slam/PlyIO.hh"
 #include "mslam/slam/Slam.hh"
 #include "mslam/slam/run/RunFolder.hh"
 #include "mslam/slam/run/RunSaver.hh"
@@ -133,8 +134,10 @@ void saveReplay(
   writer.save(run);
 
   std::ofstream map(folder.string() + ".ply", std::ios::binary);
+  const auto start = mslam::startConfiguration(config, pipeline);
   mslam::writeMapFile(map, folder.string() + ".ply", output.chunks,
-                      mslam::mapProvenanceComments(config, k_recording.string(),
+                      start.map_parameters,
+                      mslam::mapProvenanceComments(start, k_recording.string(),
                                                    k_config.string()));
   std::ofstream tum(folder.string() + ".tum");
   mslam::writeTrajectoryFile(
@@ -261,11 +264,11 @@ TEST_F(SlamRunFolder, SavesLeaveTheRunAsItIs) {
 }
 
 TEST_F(SlamRunFolder, ASaveIsTheRunStoppedAtThatScan) {
-  constexpr std::size_t kScan = 1000;
+  constexpr std::size_t kScan = 950;
   // Fewer loops than by default: with those, every keyframe after the first
   // loop closes one, the open one too.
   auto overrides = k_overrides;
-  overrides.push_back({"pose_graph.loop_search_radius", 0.15, "command line"});
+  overrides.push_back({"pose_graph.loop_search_radius", 0.22, "command line"});
   std::size_t loops = 0;
   saveReplay(dir_ / "stopped", overrides,
              {.saves = {{kScan, dir_ / "at"}},
@@ -335,6 +338,16 @@ TEST_F(SlamRunFolder, LocalizingInTheFolderIsLocalizingInItsMap) {
   const auto from_folder = localize(dir_ / "a");
   const auto from_ply = localize(dir_ / "a" / "map.ply");
   EXPECT_TRUE(from_folder == from_ply);
+}
+
+TEST_F(SlamRunFolder, TheMapsNormalsChangeNoPose) {
+  const auto file =
+      mslam::readPlyPointCloudWithComments(dir_ / "a" / "map.ply");
+  ASSERT_EQ(file.normals.size(), file.cloud.size());
+  const fs::path plain = dir_ / "without_normals.ply";
+  mslam::writePlyPointCloud(plain, file.cloud, file.comments);
+  ASSERT_TRUE(mslam::readPlyPointCloudWithComments(plain).normals.empty());
+  EXPECT_TRUE(localize(dir_ / "a" / "map.ply") == localize(plain));
 }
 
 TEST_F(SlamRunFolder, TheDenseCloudOfTheFolderIsThatOfTheLooseFiles) {

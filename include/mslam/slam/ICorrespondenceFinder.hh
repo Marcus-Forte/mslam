@@ -6,8 +6,16 @@
 #include <cstddef>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace mslam {
+
+/// A scan point and the map point closest to it.
+struct Correspondence {
+  Point scan_point;
+  IMap::ClosestNeighbor nearest;
+};
+using Correspondences = std::vector<Correspondence>;
 
 struct CorrespondenceSearchEvent {
   std::size_t scan_size = 0;

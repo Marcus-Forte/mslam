@@ -4,6 +4,7 @@
 // the --tum, -t and --save-map options.
 
 #include "mslam/common/Points.hh"
+#include "mslam/config/Configuration.hh"
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/slam/KeyframeImages.hh"
 #include "mslam/slam/RunGraph.hh"
@@ -32,6 +33,8 @@ struct RunData {
   std::vector<StampedPose> trajectory;
   bool has_map = false; ///< a mapping segment has a scan: map.ply is written
   std::vector<std::string> map_comments;
+  /// Of the registration map, for the normals of map.ply.
+  MapParameters map_parameters;
   std::vector<std::shared_ptr<const PointCloud>> map; ///< only with has_map
   RunGraph graph;
 };
@@ -85,12 +88,16 @@ void writeTrajectoryFile(std::ofstream &file, const std::string &path,
                          const TumExportInfo &info,
                          std::span<const StampedPose> poses);
 
-/// Writes @p chunks as a PLY into @p file (opened binary), closes it and checks
-/// it. Returns the number of bytes.
+/// Writes @p chunks as a PLY into @p file (opened binary), with the surface
+/// normal of every point, closes it and checks it. The normals are those of a
+/// map built as @p map says from the points in file order, as the localization
+/// loader builds it; zero where a point has fewer than
+/// NormalEstimator::kNeighbors neighbours. The header gets their
+/// `normals.hash` after @p comments. Returns the number of bytes.
 /// \throws std::runtime_error naming @p path.
 std::uintmax_t
 writeMapFile(std::ofstream &file, const std::string &path,
              std::span<const std::shared_ptr<const PointCloud>> chunks,
-             std::span<const std::string> comments);
+             const MapParameters &map, std::span<const std::string> comments);
 
 } // namespace mslam

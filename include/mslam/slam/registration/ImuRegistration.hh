@@ -42,8 +42,8 @@ public:
   /// @param prev_state   Previous optimized state (pose constant; velocity and
   ///                     biases are the prior mean for their re-estimation)
   /// @param preintegrator Accumulated IMU measurements since prev_state
-  SlamState Align(const SlamState &state, const IMap &map,
-                  const PointCloud &scan, const SlamState &prev_state,
+  SlamState Align(const SlamState &state, IMap &map, const PointCloud &scan,
+                  const SlamState &prev_state,
                   const ImuPreintegrator &preintegrator);
 
   /// What the last Align() reported; the three accessors below are its parts.
@@ -63,9 +63,6 @@ public:
 
   /// Time spent in the parts of every Align so far.
   const RegistrationTimings &timings() const { return icp_.timings(); }
-  NormalCacheStatistics normalCacheStatistics() const {
-    return icp_.normalCacheStatistics();
-  }
 
   ImuRegistration(const ImuRegistration &) = delete;
   ImuRegistration &operator=(const ImuRegistration &) = delete;

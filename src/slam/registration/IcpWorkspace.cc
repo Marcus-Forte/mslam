@@ -51,29 +51,10 @@ IcpWorkspace::IcpWorkspace(
       context_(context ? std::move(context)
                        : std::make_shared<moptim::ExecutionContext>()) {}
 
-void IcpWorkspace::begin(const IMap &map, const PointCloud &scan,
+void IcpWorkspace::begin(const PointCloud &scan,
                          const Eigen::Affine3d &initial_guess) {
-  ++cache_statistics_.begins;
-  switch (normal_estimator_.begin(map, max_cached_normals_)) {
-  case NormalEstimator::Begin::Kept:
-    ++cache_statistics_.kept;
-    break;
-  case NormalEstimator::Begin::Reset:
-    ++cache_statistics_.resets;
-    break;
-  case NormalEstimator::Begin::ResetOverCap:
-    ++cache_statistics_.over_cap;
-    break;
-  }
   scan_ = &scan;
   resetSource(initial_guess);
-}
-
-NormalCacheStatistics IcpWorkspace::normalCacheStatistics() const {
-  NormalCacheStatistics statistics = cache_statistics_;
-  statistics.entries = normal_estimator_.cachedCount();
-  statistics.bytes = normal_estimator_.memoryBytes();
-  return statistics;
 }
 
 void IcpWorkspace::moveSource(const Eigen::Affine3d &delta) {
@@ -90,7 +71,7 @@ void IcpWorkspace::findCorrespondences(const IMap &map) {
       map, source_, parameters_.max_correspondence_distance, correspondences_);
 }
 
-std::size_t IcpWorkspace::findPlaneConstraints(const IMap &map) {
+std::size_t IcpWorkspace::findPlaneConstraints(IMap &map) {
   using Clock = std::chrono::steady_clock;
   const auto search_start = Clock::now();
   findCorrespondences(map);
@@ -106,8 +87,7 @@ std::size_t IcpWorkspace::findPlaneConstraints(const IMap &map) {
     appendPointConstraints();
     timings_.assembly += Clock::now() - normals_start;
   } else {
-    normal_estimator_.estimateAll(correspondences_, normal_slots_,
-                                  executor_.get());
+    normal_estimator_.fillMissing(map, correspondences_, executor_.get());
     const auto assembly_start = Clock::now();
     timings_.normals += assembly_start - normals_start;
     appendPlaneConstraints();
@@ -124,23 +104,24 @@ std::size_t IcpWorkspace::constraintsPerMatch() const {
 
 void IcpWorkspace::appendPlaneConstraints() {
   // Assembled in correspondence order.
-  for (std::size_t i = 0; i < correspondences_.size(); ++i) {
-    const auto &[scan_point, map_point] = correspondences_[i];
-    const auto &normal = normal_estimator_.normal(normal_slots_[i]);
-    if (!normal.has_value()) {
+  for (const auto &[scan_point, nearest] : correspondences_) {
+    if (nearest.normal.isZero(0.0F)) {
       continue;
     }
+    const Eigen::Vector3d normal = nearest.normal.cast<double>();
+    const Point &map_point = nearest.point;
     plane_inputs_.emplace_back(scan_point.x, scan_point.y, scan_point.z,
-                               normal->x(), normal->y(), normal->z());
-    plane_offsets_.push_back(normal->x() * map_point.x +
-                             normal->y() * map_point.y +
-                             normal->z() * map_point.z);
+                               normal.x(), normal.y(), normal.z());
+    plane_offsets_.push_back(normal.x() * map_point.x +
+                             normal.y() * map_point.y +
+                             normal.z() * map_point.z);
   }
 }
 
 void IcpWorkspace::appendPointConstraints() {
   // |map - point|^2 = sum over the axes e of (e . (map - point))^2.
-  for (const auto &[scan_point, map_point] : correspondences_) {
+  for (const auto &[scan_point, nearest] : correspondences_) {
+    const Point &map_point = nearest.point;
     plane_inputs_.emplace_back(scan_point.x, scan_point.y, scan_point.z, 1.0,
                                0.0, 0.0);
     plane_inputs_.emplace_back(scan_point.x, scan_point.y, scan_point.z, 0.0,
@@ -218,10 +199,10 @@ void IcpWorkspace::attachObserver(
   optimizer.setObserver(&*observer_);
 }
 
-RegistrationFit measureFit(IcpWorkspace &workspace, const IMap &map,
+RegistrationFit measureFit(IcpWorkspace &workspace, IMap &map,
                            const PointCloud &cloud,
                            const Eigen::Affine3d &pose) {
-  workspace.begin(map, cloud, pose);
+  workspace.begin(cloud, pose);
   workspace.findPlaneConstraints(map);
   // The constraints were just built at this pose: no motion left to apply.
   return workspace.fitAfter(Eigen::Affine3d::Identity());

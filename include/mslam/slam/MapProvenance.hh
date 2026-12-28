@@ -1,9 +1,13 @@
 #pragma once
 
+#include "mslam/common/Points.hh"
 #include "mslam/config/Configuration.hh"
+
+#include <Eigen/Core>
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +30,10 @@ namespace mslam {
 ///                                     start: the loaded map's frame) | odom
 ///   map.resolution                    voxel size of the map, m
 ///   map.max_points_per_voxel
+///   map.search_radius                 voxels
+///   normals.version                   NormalEstimator::kVersion
+///   normals.hash                      mapNormalsHash(), added by
+///                                     writeMapFile()
 ///   preprocessor.voxel_size           input scan voxel size, m
 ///   preprocessor.downsample_filter    voxel_grid | voxel_hash
 ///   preprocessor.min_distance_to_center
@@ -67,5 +75,22 @@ std::vector<std::string> mapProvenanceComments(const SlamConfiguration &config,
 std::vector<std::string>
 mapProvenanceWarnings(std::span<const std::string> comments,
                       const SlamConfiguration &config);
+
+/// The `normals.hash` of a map file with these points and normals, both in file
+/// order: `fnv1a64:` and 16 hex digits over the bytes of all points, then of
+/// all normals.
+std::string
+mapNormalsHash(std::span<const std::shared_ptr<const PointCloud>> chunks,
+               std::span<const Eigen::Vector3f> normals);
+
+/// Whether the @p normals a map file holds are the ones this configuration
+/// would compute from its points: its @p comments have the known format
+/// version, map.resolution, map.max_points_per_voxel, map.search_radius and
+/// normals.version as they are here, and the normals.hash of @p chunks and
+/// @p normals (so another program changed neither).
+bool mapNormalsFit(std::span<const std::string> comments,
+                   const SlamConfiguration &config,
+                   std::span<const std::shared_ptr<const PointCloud>> chunks,
+                   std::span<const Eigen::Vector3f> normals);
 
 } // namespace mslam

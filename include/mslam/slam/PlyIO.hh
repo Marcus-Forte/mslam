@@ -4,6 +4,7 @@
 
 #include "mslam/common/Points.hh"
 
+#include <Eigen/Core>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -27,6 +28,8 @@ PointCloud readPlyPointCloud(const std::filesystem::path &path);
 struct PlyPointCloudFile {
   PointCloud cloud;
   std::vector<std::string> comments;
+  /// One per point, empty unless the vertex element has nx, ny and nz.
+  std::vector<Eigen::Vector3f> normals;
 };
 
 /// readPlyPointCloud() that also returns the header comments (the provenance
@@ -53,11 +56,15 @@ std::uintmax_t plyFileSize(std::size_t num_points,
 std::uintmax_t writePlyPointCloud(std::ostream &out,
                                   std::span<const PointCloud> chunks,
                                   std::span<const std::string> comments = {});
-/// The same file for shared clouds; a null one adds nothing.
+/// The same file for shared clouds; a null one adds nothing. With @p normals
+/// (one per point of the chunks, in order) the vertices also have
+/// `property float nx ny nz`. Another count throws std::invalid_argument
+/// (nothing is written then).
 std::uintmax_t
 writePlyPointCloud(std::ostream &out,
                    std::span<const std::shared_ptr<const PointCloud>> chunks,
-                   std::span<const std::string> comments = {});
+                   std::span<const std::string> comments = {},
+                   std::span<const Eigen::Vector3f> normals = {});
 
 /// Writes `cloud` to `path` (overwriting), with the header @p comments as
 /// above. Throws std::runtime_error if the file cannot be opened or written,

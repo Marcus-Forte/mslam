@@ -1,6 +1,6 @@
 """The pose on screen: the latest pose of the stream, redrawn at a steady rate together with the followed view.
 
-Also the browser camera, which only the reset button and the start of following move (see follow.py for why
+Also the browser camera, which only the reset buttons and the start of following move (see follow.py for why
 following moves the scene instead).
 """
 
@@ -45,6 +45,7 @@ class PoseView:
         self._latest: Transform = IDENTITY
         self._version = 0
         self._rendered_version = -1
+        self._drawn_sensor = np.zeros(3)  # where the last redraw put the sensor on screen
         self._mode = FollowMode.OFF
 
     def set_latest(self, pose: Transform) -> None:
@@ -96,11 +97,19 @@ class PoseView:
             self._world_frame.position = root_position
             self._pose_frame.wxyz = pose[0]
             self._pose_frame.position = pose[1]
+        self._drawn_sensor = self._follow_view.on_screen(pose[1])
 
     def reset_camera(self) -> None:
         """Put every client's camera at the default viewpoint, looking at the origin (as drawn, so it also works
         while following)."""
-        target = self._follow_view.on_screen(np.zeros(3))
+        self._view_from_default(self._follow_view.on_screen(np.zeros(3)))
+
+    def reset_camera_to_sensor(self) -> None:
+        """The same around the sensor as drawn: the latest pose may be newer than the followed view."""
+        self._view_from_default(self._drawn_sensor)
+
+    def _view_from_default(self, target: np.ndarray) -> None:
+        """Put every client's camera at the default viewpoint around `target` (a point of the scene, as drawn)."""
         for client in self._viser_server.get_clients().values():
             try:
                 client.camera.up_direction = (0.0, 0.0, 1.0)

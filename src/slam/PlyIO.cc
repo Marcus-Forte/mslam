@@ -301,10 +301,35 @@ void setCoordinate(Point &point, const std::string &name, double value) {
   }
 }
 
-// One row of @p element; the point is filled from a vertex row only.
-Point readRow(std::istream &input, const Element &element, Encoding encoding) {
-  const bool is_vertex = element.name == "vertex";
+void setNormal(Eigen::Vector3f &normal, const std::string &name, double value) {
+  if (name == "nx") {
+    normal.x() = static_cast<float>(value);
+  } else if (name == "ny") {
+    normal.y() = static_cast<float>(value);
+  } else if (name == "nz") {
+    normal.z() = static_cast<float>(value);
+  }
+}
+
+bool hasNormals(const Element &vertex) {
+  const auto has = [&vertex](std::string_view name) {
+    return std::any_of(vertex.properties.begin(), vertex.properties.end(),
+                       [name](const Property &property) {
+                         return !property.is_list && property.name == name;
+                       });
+  };
+  return has("nx") && has("ny") && has("nz");
+}
+
+struct Vertex {
   Point point{};
+  Eigen::Vector3f normal = Eigen::Vector3f::Zero();
+};
+
+// One row of @p element; the vertex is filled from a vertex row only.
+Vertex readRow(std::istream &input, const Element &element, Encoding encoding) {
+  const bool is_vertex = element.name == "vertex";
+  Vertex vertex;
   for (const auto &property : element.properties) {
     if (property.is_list) {
       const auto count = readListCount(input, property.count_type, encoding);
@@ -315,10 +340,11 @@ Point readRow(std::istream &input, const Element &element, Encoding encoding) {
     }
     const double value = readScalar(input, property.type, encoding);
     if (is_vertex) {
-      setCoordinate(point, property.name, value);
+      setCoordinate(vertex.point, property.name, value);
+      setNormal(vertex.normal, property.name, value);
     }
   }
-  return point;
+  return vertex;
 }
 
 } // namespace
@@ -336,16 +362,22 @@ readPlyPointCloudWithComments(const std::filesystem::path &path) {
   Header header = readHeader(input, path);
 
   PointCloud cloud;
-  cloud.reserve(vertexElement(header).count);
+  std::vector<Eigen::Vector3f> normals;
+  const Element &vertices = vertexElement(header);
+  cloud.reserve(vertices.count);
+  const bool with_normals = hasNormals(vertices);
   for (const auto &element : header.elements) {
     for (std::size_t row = 0; row < element.count; ++row) {
-      const Point point = readRow(input, element, header.encoding);
+      const Vertex vertex = readRow(input, element, header.encoding);
       if (element.name == "vertex") {
-        cloud.push_back(point);
+        cloud.push_back(vertex.point);
+        if (with_normals) {
+          normals.push_back(vertex.normal);
+        }
       }
     }
   }
-  return {std::move(cloud), std::move(header.comments)};
+  return {std::move(cloud), std::move(header.comments), std::move(normals)};
 }
 
 namespace {
@@ -358,9 +390,12 @@ static_assert(sizeof(Point) == 4 * sizeof(float) &&
 
 constexpr std::string_view k_ply_format_line =
     "ply\nformat binary_little_endian 1.0\n";
-constexpr std::string_view k_ply_properties =
+constexpr std::string_view k_ply_point_properties =
     "\nproperty float x\nproperty float y\nproperty float z\n"
-    "property float intensity\nend_header\n";
+    "property float intensity\n";
+constexpr std::string_view k_ply_normal_properties =
+    "property float nx\nproperty float ny\nproperty float nz\n";
+constexpr std::string_view k_ply_end_header = "end_header\n";
 
 // The `comment` lines of a header, after the format line. A line end inside a
 // comment would end it early and the rest would be read as a header line.
@@ -377,33 +412,62 @@ std::string plyCommentLines(std::span<const std::string> comments) {
   return lines;
 }
 
-std::string plyHeader(std::size_t num_points,
-                      std::span<const std::string> comments) {
-  return std::string(k_ply_format_line) + plyCommentLines(comments) +
-         "element vertex " + std::to_string(num_points) +
-         std::string(k_ply_properties);
+// The lines after the element line.
+std::string plyProperties(bool with_normals) {
+  std::string properties(k_ply_point_properties);
+  if (with_normals) {
+    properties += k_ply_normal_properties;
+  }
+  properties += k_ply_end_header;
+  return properties;
 }
 
-// The binary PLY of @p chunks, in order.
+std::string plyHeader(std::size_t num_points,
+                      std::span<const std::string> comments,
+                      bool with_normals = false) {
+  return std::string(k_ply_format_line) + plyCommentLines(comments) +
+         "element vertex " + std::to_string(num_points) +
+         plyProperties(with_normals);
+}
+
+// The binary PLY of @p chunks, in order, with @p normals if there are any.
 std::uintmax_t writePly(std::ostream &out,
                         std::span<const std::span<const Point>> chunks,
-                        std::span<const std::string> comments) {
+                        std::span<const std::string> comments,
+                        std::span<const Eigen::Vector3f> normals = {}) {
   std::size_t num_points = 0;
   for (const auto &chunk : chunks) {
     num_points += chunk.size();
   }
-  const std::string header = plyHeader(num_points, comments);
+  if (!normals.empty() && normals.size() != num_points) {
+    throw std::invalid_argument("a PLY takes one normal per point, or none");
+  }
+  const std::string header = plyHeader(num_points, comments, !normals.empty());
   out.write(header.data(), static_cast<std::streamsize>(header.size()));
-  for (const auto &chunk : chunks) {
-    out.write(reinterpret_cast<const char *>(chunk.data()),
-              static_cast<std::streamsize>(chunk.size() * sizeof(Point)));
+  std::size_t row_size = sizeof(Point);
+  if (normals.empty()) {
+    for (const auto &chunk : chunks) {
+      out.write(reinterpret_cast<const char *>(chunk.data()),
+                static_cast<std::streamsize>(chunk.size() * sizeof(Point)));
+    }
+  } else {
+    auto normal = normals.begin();
+    for (const auto &chunk : chunks) {
+      for (const Point &point : chunk) {
+        const std::array<float, 7> row{
+            point.x,     point.y,     point.z,    point.intensity,
+            normal->x(), normal->y(), normal->z()};
+        out.write(reinterpret_cast<const char *>(row.data()), sizeof(row));
+        ++normal;
+      }
+    }
+    row_size = sizeof(std::array<float, 7>);
   }
   out.flush();
   if (!out) {
     throw std::runtime_error("failed to write PLY point cloud");
   }
-  return header.size() +
-         static_cast<std::uintmax_t>(num_points) * sizeof(Point);
+  return header.size() + static_cast<std::uintmax_t>(num_points) * row_size;
 }
 
 } // namespace
@@ -424,7 +488,8 @@ std::uintmax_t writePlyPointCloud(std::ostream &out,
 std::uintmax_t
 writePlyPointCloud(std::ostream &out,
                    std::span<const std::shared_ptr<const PointCloud>> chunks,
-                   std::span<const std::string> comments) {
+                   std::span<const std::string> comments,
+                   std::span<const Eigen::Vector3f> normals) {
   std::vector<std::span<const Point>> views;
   views.reserve(chunks.size());
   for (const auto &chunk : chunks) {
@@ -432,7 +497,7 @@ writePlyPointCloud(std::ostream &out,
       views.emplace_back(*chunk);
     }
   }
-  return writePly(out, views, comments);
+  return writePly(out, views, comments, normals);
 }
 
 std::uintmax_t writePlyPointCloud(const std::filesystem::path &path,
@@ -476,8 +541,9 @@ PlyPointCloudWriter::PlyPointCloudWriter(const std::filesystem::path &path,
   const std::string prefix = std::string(k_ply_format_line) +
                              plyCommentLines(comments) + "element vertex ";
   count_offset_ = prefix.size();
-  header_size_ = prefix.size() + kCountWidth + k_ply_properties.size();
-  out_ << prefix << plyCountField(0) << k_ply_properties;
+  const std::string properties = plyProperties(false);
+  header_size_ = prefix.size() + kCountWidth + properties.size();
+  out_ << prefix << plyCountField(0) << properties;
   if (!out_) {
     throw std::runtime_error("failed to write PLY header to " + path.string());
   }

@@ -240,8 +240,7 @@ InitialAligner::InitialAligner(const InitialAlignerParameters &parameters,
   }
 }
 
-InitialAlignment InitialAligner::align(const IMap &fine,
-                                       const VoxelHashMap &coarse,
+InitialAlignment InitialAligner::align(IMap &fine, VoxelHashMap &coarse,
                                        const PointCloud &window,
                                        const Eigen::Vector3d &specific_force,
                                        const AlignmentHint &hint) {
@@ -257,8 +256,7 @@ InitialAlignment InitialAligner::align(const IMap &fine,
   return out;
 }
 
-AlignmentReason InitialAligner::search(const IMap &fine,
-                                       const VoxelHashMap &coarse,
+AlignmentReason InitialAligner::search(IMap &fine, VoxelHashMap &coarse,
                                        const PointCloud &window,
                                        const Eigen::Vector3d &specific_force,
                                        const AlignmentHint &hint,
@@ -359,7 +357,7 @@ void InitialAligner::scoreCandidates(const VoxelHashMap &coarse,
   out.times.scoring_ms = elapsedMs(stage);
 }
 
-void InitialAligner::refineCoarse(const VoxelHashMap &coarse,
+void InitialAligner::refineCoarse(VoxelHashMap &coarse,
                                   std::span<const Eigen::Affine3d> starts,
                                   InitialAlignment &out) {
   const InitialAlignerParameters &p = parameters_;
@@ -397,7 +395,7 @@ void InitialAligner::refineCoarse(const VoxelHashMap &coarse,
   out.distinct_results = out.results.size();
 }
 
-void InitialAligner::refineFine(const IMap &fine, InitialAlignment &out) {
+void InitialAligner::refineFine(IMap &fine, InitialAlignment &out) {
   const auto stage = Clock::now();
   for (AlignmentResult &result : out.results) {
     result.fine.pose = toAffine(fine_registration_.Align(

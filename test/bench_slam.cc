@@ -279,11 +279,6 @@ void printRun(int run, const Repetition &repetition,
   if (pipeline.localizer() != nullptr) {
     mslam::bench::printLocalization(pipeline, config);
   }
-  // Only for a run that localized (a localization start or any --switch), so
-  // the stdout of a mapping run stays what it was.
-  if (pipeline.localizer() != nullptr || switched) {
-    mslam::bench::printNormalCache(slam.normalCacheStatistics());
-  }
   if (switched) {
     mslam::bench::printModes(pipeline);
   }
@@ -352,11 +347,11 @@ void writeMap(const SlamBenchOptions &options,
   for (const auto &chunk : chunks) {
     points += chunk->size();
   }
+  const auto start = mslam::startConfiguration(config, repetition.pipeline());
   const auto bytes = mslam::writeMapFile(
-      file, path, chunks,
-      mslam::mapProvenanceComments(
-          mslam::startConfiguration(config, repetition.pipeline()),
-          options.recording_path, options.config_path));
+      file, path, chunks, start.map_parameters,
+      mslam::mapProvenanceComments(start, options.recording_path,
+                                   options.config_path));
   std::printf("map: %s points=%zu size=%ju bytes\n", path.c_str(), points,
               static_cast<std::uintmax_t>(bytes));
 }

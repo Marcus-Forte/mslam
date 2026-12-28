@@ -8,6 +8,7 @@
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_recorder.hh"
 
+#include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PlyIO.hh"
 #include "mslam/slam/run/RunFolder.hh"
 #include "mslam/slam/run/RunWriter.hh"
@@ -154,9 +155,19 @@ TEST_F(RunFolderTest, TheFolderHoldsTheRun) {
   std::ostringstream tum;
   mslam::writeTumTrajectory(tum, run.tum, run.trajectory);
   EXPECT_EQ(readFile(folder / "trajectory.tum"), tum.str());
+  // map.ply has a normal per point (zero: these have too few neighbours),
+  // a keyframe cloud has none.
   std::ostringstream map;
-  mslam::writePlyPointCloud(map, run.map, run.map_comments);
+  const std::vector<Eigen::Vector3f> zeros(6, Eigen::Vector3f::Zero());
+  auto comments = run.map_comments;
+  comments.push_back(mslam::provenanceLine(
+      "normals.hash", mslam::mapNormalsHash(run.map, zeros)));
+  mslam::writePlyPointCloud(map, run.map, comments, zeros);
   EXPECT_EQ(readFile(folder / "map.ply"), map.str());
+  EXPECT_NE(map.str().find("property float nx"), std::string::npos);
+  EXPECT_EQ(
+      readFile(folder / "keyframes" / "0000.ply").find("property float n"),
+      std::string::npos);
 
   EXPECT_EQ(readFile(folder / "keyframes.csv"),
             "id,timestamp_ns,x,y,z,qx,qy,qz,qw,image,image_timestamp_ns\n"
@@ -358,11 +369,16 @@ TEST_F(RunFolderTest, ReadersRefuseWhatIsNotACompleteRun) {
   expectRefused("run.json");
 
   std::string other = json;
-  const auto version = other.find("\"format_version\" : 1");
+  const auto version = other.find("\"format_version\" : 2");
   ASSERT_NE(version, std::string::npos) << other;
-  other.replace(version, 20, "\"format_version\" : 2");
+  other.replace(version, 20, "\"format_version\" : 3");
   writeFile(folder / "run.json", other);
-  expectRefused("format version 2");
+  expectRefused("format version 3, this build reads 1 to 2");
+
+  // A run of the earlier format is still read.
+  other.replace(version, 20, "\"format_version\" : 1");
+  writeFile(folder / "run.json", other);
+  EXPECT_NO_THROW(mslam::openRun(folder));
 
   other = json;
   const auto key = other.find("\"strategy\"");

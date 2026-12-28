@@ -7,10 +7,11 @@ from pathlib import Path
 
 import numpy as np
 
-FORMAT_VERSION = 1
+FORMAT_VERSIONS = (1, 2)  # 2: map.ply has normals
 
 _PLY_HEADER_END = b"end_header\n"
 _PLY_PROPERTIES = ["property float x", "property float y", "property float z", "property float intensity"]
+_PLY_NORMALS = ["property float nx", "property float ny", "property float nz"]
 
 
 class RunError(Exception):
@@ -65,8 +66,9 @@ def read_info(run_json: Path) -> dict | None:
         raise RunError(f"{run_json}: {error}") from error
     if not isinstance(info, dict) or "format_version" not in info or "mslam_commit" not in info:
         return None
-    if info["format_version"] != FORMAT_VERSION:
-        raise RunError(f"{run_json}: format version {info['format_version']}, this program reads {FORMAT_VERSION}")
+    if info["format_version"] not in FORMAT_VERSIONS:
+        known = " and ".join(str(version) for version in FORMAT_VERSIONS)
+        raise RunError(f"{run_json}: format version {info['format_version']}, this program reads {known}")
     return info
 
 
@@ -102,7 +104,7 @@ def read_run(folder: Path, info: dict) -> Run:
 
 
 def read_cloud(path: Path) -> Cloud:
-    """A PLY in the one layout mslam writes: binary, float x y z intensity."""
+    """A PLY in a layout mslam writes: binary, float x y z intensity, then nx ny nz (not used here) or nothing."""
     try:
         data = path.read_bytes()
     except OSError as error:
@@ -111,16 +113,17 @@ def read_cloud(path: Path) -> Cloud:
     lines = [line for line in header.decode("latin-1").splitlines() if not line.startswith("comment ")]
     if (
         not end
-        or len(lines) != 3 + len(_PLY_PROPERTIES)
         or lines[:2] != ["ply", "format binary_little_endian 1.0"]
+        or len(lines) < 3
         or not lines[2].startswith("element vertex ")
-        or lines[3:] != _PLY_PROPERTIES
+        or lines[3:] not in (_PLY_PROPERTIES, _PLY_PROPERTIES + _PLY_NORMALS)
     ):
         raise RunError(f"{path}: not a cloud written by mslam")
     count = int(lines[2].split()[-1])
-    if len(body) != count * 16:
-        raise RunError(f"{path}: {len(body)} bytes of points, {count * 16} expected")
-    values = np.frombuffer(body, "<f4").reshape(-1, 4)
+    width = len(lines) - 3  # floats per row
+    if len(body) != count * width * 4:
+        raise RunError(f"{path}: {len(body)} bytes of points, {count * width * 4} expected")
+    values = np.frombuffer(body, "<f4").reshape(-1, width)
     return Cloud(values[:, :3], values[:, 3])
 
 

@@ -256,10 +256,14 @@ From the step results in `docs/localization_history.md`; none was investigated.
 - **Pose-graph mapping worse than odometry in the simulator** (Step 8): 4.26
   against 2.32 mm mean with `mslam_pose_graph.jsonc` and `mslam.jsonc`, but 0.75
   against 0.67 mm with the simulator configs.
-- **A Lost pose usually cannot recover by itself** (Step 4e): outside the map
-  the pose diverges, and back inside the recover gates are never met, so the way
-  back is a `SetPose`. The Lost and recover values are untuned.
-  [Camera landmarks](#self-localization-from-camera-landmarks) would bring it
+- **A Lost pose can be Tracking again at a wrong place** (2026-12-28). Outside the
+  map the pose runs away, and 5 scans in a row that fit (0.24 s; matched 0.7, RMS
+  0.05 m) end Lost, wherever it is by then. `full-house-fast` in the `full-house` map,
+  64 runs that differ only by rounding: 15 were Tracking again 3 to 5 m off, for 1 to
+  17 s; 1 found the true pose; the other 48 waited for a `SetPose` after 10 s. On 12
+  other walks that leave their map it was 21 of 384 runs. The Lost and recover values
+  are untuned, and nothing checks how far the pose ran.
+  [Camera landmarks](#self-localization-from-camera-landmarks) would bring the pose
   back, and so would the start from points alone (under [Features](#features)).
 
 ### msensor and the simulator

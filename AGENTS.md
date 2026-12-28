@@ -100,5 +100,5 @@ Details and shares of the run time: engineering notes, "Known open issues"; more
 - `run_viewer/` opens a saved run in the Rerun viewer (uv, `uv run pytest`), on a machine with a screen: `uv run run_viewer <run>/run.json` from the repo root. A change to the run folder's files or `format_version` needs `run_folder.py` there changed too. The Rerun version is pinned on purpose.
 - The root `pyproject.toml` only defines those two commands. After a dependency change in `client/` or `run_viewer/`, run `uv lock` there and in the root.
 - `viewer/` is the TypeScript browser PLY viewer. Run `npm ci`, `npm run build` and `npm test` in the dev container: `node_modules/` is installed for Linux.
-- Docker: `deployment/Dockerfile` (SLAM; its runtime stage needs `libtbb12`) and `deployment/DockerfileViewer`.
+- Docker: `deployment/Dockerfile` (SLAM; its runtime stage needs `libtbb12`) and `deployment/DockerfileViewer`. `deployment/docker-compose.yml` with `deployment/config/` is the whole stack on the Pi (PTP master, msensor from the submodule, mslam, viewer).
 - Root `*.ply` and `*_out.pbscan` files are generated outputs.

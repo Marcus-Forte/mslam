@@ -1,6 +1,42 @@
-# Based on msensor compose file. 
+# The whole stack for the Raspberry Pi: PTP master, sensor server, SLAM, viewer.
+# The machine needs only this file and config/ next to it; the images are pulled.
+# Without sensors, start only what you need: docker compose up -d mslam
+name: mslam
 
 services:
+
+  # PTP grandmaster clock: time sync for the Mid360, on the wired interface.
+  ptp-master:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM debian:trixie-slim
+        RUN apt-get update && \
+            apt-get install -y --no-install-recommends ptpd && \
+            rm -rf /var/lib/apt/lists/*
+        CMD ["ptpd", "-M", "-i", "eth0", "-C"]
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - SYS_TIME
+    restart: always
+
+  # Sensor server on port 50051, built from the submodule: the version mslam is
+  # compiled against.
+  msensor:
+    image: mdnf1992/msensor
+    build:
+      context: ../third_party/msensor
+      dockerfile: deployment/Dockerfile
+    init: true
+    restart: unless-stopped
+    privileged: true
+    network_mode: host
+    volumes:
+      - "./config/:/config"
+      - "/dev:/dev"
+      - "/run/udev:/run/udev"
+    command: ["sensor_publisher", "/config/publisher_config.json"]
 
   mslam:
     # PRESET picks the CMake preset (default gcc) and MSLAM_TAG names the image,
@@ -15,7 +51,6 @@ services:
         MSLAM_COMMIT: ${MSLAM_COMMIT:-}
     init: true
     restart: unless-stopped
-
     network_mode: host
     volumes:
       - "./config/:/config"

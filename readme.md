@@ -335,6 +335,30 @@ relayed by the SLAM server, so it needs no access to the sensor server.
 (`client/README.md`, "Camera"). With `"remote_scanner": "local"` mslam has no
 camera to relay.
 
+### The whole stack on a Raspberry Pi
+
+`deployment/docker-compose.yml` runs everything the robot needs: the PTP master
+for the Mid360 (on `eth0`), msensor's `sensor_publisher`, mslam and the viewer. The
+Pi needs that file and `deployment/config/` only, and pulls the images from the
+registry. Build and push them from this repository, msensor's included (from the
+submodule):
+
+```bash
+docker compose -f deployment/docker-compose.yml build --push msensor mslam mslam-viewer
+```
+
+Then copy the folder to the Pi and start it:
+
+```bash
+scp -r deployment pi@<address>:
+ssh pi@<address> 'cd deployment && docker compose pull msensor mslam mslam-viewer && docker compose up -d'
+```
+
+`config/publisher_config.json` and `config/mid360_config.json` configure the
+sensors, `config/mslam.jsonc` the SLAM, which reads them at `localhost:50051`.
+Copying again overwrites configs edited on the Pi. For mslam alone on another
+machine, point `remote_scanner` at the Pi and run `docker compose up -d mslam`.
+
 ## Running playback
 
 Replay a recording by running the replay server (from `msensor`) and pointing

@@ -596,24 +596,25 @@ TEST_F(SlamIntegrationRotationOnlyDeskew,
 // to the start, and the optimization pulls the map frame back. Its own suite
 // and CTest entry, since one replay takes about 40 s.
 //
-// The reference is the map pose of this synchronous replay (dev container,
-// aarch64, GCC 16, 2026-12-28, the default config of a file: translation
-// deskew, loop_max_rms 0.05; bench_slam gives the same): odom [-0.723755012
-// 0.691775331 -0.934219403 0.070991031 0.144041223 1.290823955], map
-// [-0.278249207 0.836006420 -0.156348351 0.066274980 0.144619213 1.257174988],
-// 407 keyframes, 21 of 46 loop verifications accepted (25 rejected) with gaps
-// 383 / 395 / 406 keyframes (min / median / max), the first revisit at
-// keyframe 386, a map-odom correction of 0.908 m. Which loops close depends on
-// rounding: in 9 runs that differ only in the 12th digit of
-// imu_acceleration_scale, 8 closed the return (21 to 44 loops) and ended within
-// 11 mm and 7.3 mrad of this pose, one never closed it and ended 0.87 m away.
+// The reference is the map pose this replay gave with keyframe_distance 0.5 and
+// loop_max_rms 0.05 (dev container, aarch64, GCC 16, 2026-12-28), kept when the
+// config moved to 1.5 and 0.06 the same day. The config now gives (bench_slam
+// the same) odom [-0.723755012 0.691775331 -0.934219403 0.070991031 0.144041223
+// 1.290823955], map [-0.292246639 0.831975234 -0.159476000 0.063362762
+// 0.145434278 1.264165732]: 15 mm and 7.0 mrad from the reference, 178
+// keyframes, 24 of 35 loop verifications accepted with gaps 151 / 166 / 177
+// keyframes (min / median / max), the first revisit at keyframe 154, a map-odom
+// correction of 0.898 m. Which loops close depends on rounding: 9 runs that
+// differ only in the 12th digit of imu_acceleration_scale all closed the return
+// (24 to 33 loops, first at keyframe 143 to 154) and ended within 23 mm and
+// 10.6 mrad of the reference.
 // The true final pose is not measured (the owner placed the device about 1 m
 // from the start); the owner's live run through playback_publisher, which may
 // drop scans and so is not reproducible, ended near
 // [-0.835 0.679 -0.656 0.071 0.148 1.259].
 //
 // What is gated: a revisit closes, late in the recording; it moves the map
-// frame far from the odometry (0.908 m measured, so the 0.5 m threshold keeps
+// frame far from the odometry (0.898 m measured, so the 0.5 m threshold keeps
 // its margin); and the map pose stays near the reference (another toolchain
 // rounds differently, so not to the digit).
 constexpr double k_neighborhood_min_correction_m = 0.5;

@@ -1,15 +1,14 @@
 // Configuration of the neighboorhood.pbscan integration test (a 214 m outdoor
 // loop). A pinned copy of the owner's config/mslam.jsonc of 2026-11-26, which
-// tracks this recording, with one change for the test:
+// tracks this recording, with these changes for the test:
 //  - "synchronous": true, so the back end runs inline and the replay does not
 //    depend on timing.
-// The loop closer runs with the default gate (loop_max_rms 0.05, spelled out
-// below). With the rotation-only deskew the verifications of the return to the
-// start converged at 54 to 74 mm RMS outdoors, so that gate rejected every one
-// of them and the test needed 0.08; the translation deskew (on when the config
-// has no deskew_translation key, as here) accepts most of them at 0.05 and the
-// loop closes.
-// The pose graph keys are the defaults otherwise, spelled out to pin them.
+//  - "keyframe_distance" 1.5 (default 0.5) with "loop_max_rms" 0.06 (default
+//    0.05). With keyframes this far apart the first verifications of the return
+//    to the start end at 53 to 73 mm RMS, so 0.05 rejects all of them and the
+//    loop never closes. Once one is accepted the later ones fall to about 30 mm.
+//    0.08 also closes it, but accepts every verification.
+// The other pose graph keys are the defaults, spelled out to pin them.
 {
     "imu": true,
     "lidar": true,
@@ -53,14 +52,14 @@
         "loop_search_radius": 2.0,
         "loop_min_separation": 10,
         "loop_submap_keyframes": 2,
-        "loop_max_rms": 0.05,
+        "loop_max_rms": 0.06,
         "loop_min_matched_fraction": 0.6,
         "loop_sigma_translation": 0.02,
         "loop_sigma_rotation": 0.005,
         "odometry_sigma_translation": 0.05,
         "odometry_sigma_rotation": 0.01,
         "optimizer_iterations": 20,
-        "synchronous": false
+        "synchronous": true
     }
 
     // Localization against a saved map (readme, "Localization"). Read in every

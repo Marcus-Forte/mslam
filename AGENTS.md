@@ -70,9 +70,9 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 | `living_room_garden`, `mslam.jsonc` | `0.043911793 -0.000542393 -0.000557286 -0.003633519 0.002253967 0.487193604` |
 | same, `mslam_pose_graph.jsonc`, map frame (odom = the row above) | `0.044349088 -0.000016140 0.000086828 -0.003332945 0.002803357 0.487098708` |
 | `full-house`, `mslam.jsonc` | `0.009174197 0.010559847 -0.000353747 0.000532364 -0.001980584 0.043008861` |
-| `neighboorhood`, `mslam_neighborhood.jsonc`, map frame | `-0.278249207 0.836006420 -0.156348351 0.066274980 0.144619213 1.257174988` |
+| `neighboorhood`, `mslam_neighborhood.jsonc`, map frame | `-0.292246639 0.831975234 -0.159476000 0.063362762 0.145434278 1.264165732` |
 
-`living_room_garden` with `mslam.jsonc`: first-round correction 4.452 mm / 1.071 mrad, final RMS 12.805 mm, 1119 IMU-path scans, 0 LiDAR-only. Loops accepted: 32 of 32 with `mslam_pose_graph.jsonc`, 21 of 46 on `neighboorhood` (rounding decides between about 21 and 44, and in 1 of 9 runs the return to the start never closes).
+`living_room_garden` with `mslam.jsonc`: first-round correction 4.452 mm / 1.071 mrad, final RMS 12.805 mm, 1119 IMU-path scans, 0 LiDAR-only. Loops accepted: 32 of 32 with `mslam_pose_graph.jsonc`, 24 of 35 on `neighboorhood` (rounding decides between about 24 and 33).
 
 ## Simulator (`simulator/`)
 - `msim` is a MuJoCo Mid360 + IMU simulator (uv, Python 3.13) serving the msensor gRPC protocol; user docs in `simulator/readme.md`. It runs on the macOS host only: `cd simulator && uv sync && uv run pytest`.

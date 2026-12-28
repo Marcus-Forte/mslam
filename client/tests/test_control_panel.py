@@ -1,5 +1,6 @@
-"""The run buttons: the RPC each sends, and what a reset does only once the server accepted it. The save button: the
-reply shown at once, the refusal kept, and what the status monitor shows afterwards."""
+"""The run buttons: the RPC each sends, and what a reset does only once the server accepted it. The camera resets:
+which callback each button calls. The save button: the reply shown at once, the refusal kept, and what the status
+monitor shows afterwards."""
 
 import unittest
 from unittest import mock
@@ -8,7 +9,13 @@ import grpc
 
 from tests import helpers  # noqa: F401  (puts the client directory on sys.path)
 
-from control_panel import SAVE_RPC_TIMEOUT_SEC, RunButtons, SaveButton  # noqa: E402
+from control_panel import (  # noqa: E402
+    RESET_CAMERA_LABEL,
+    SAVE_RPC_TIMEOUT_SEC,
+    RunButtons,
+    SaveButton,
+    add_reset_camera_buttons,
+)
 from led import GREEN, GREY, RED  # noqa: E402
 from proto_gen import slam_pb2  # noqa: E402
 from save_status import SaveState, SaveView  # noqa: E402
@@ -43,6 +50,19 @@ class RunButtonsTest(unittest.TestCase):
             self.handlers["Reset"](None)
         self.assertIn("Reset RPC failed", logs.output[0])
         self.assertEqual(self.resets, [])
+
+
+class ResetCameraButtonsTest(unittest.TestCase):
+    def test_each_button_calls_its_reset(self) -> None:
+        handlers: dict = {}
+        gui = mock.Mock()
+        gui.add_button = lambda label, hint: mock.Mock(on_click=lambda handler: handlers.__setitem__(label, handler))
+        calls: list[str] = []
+        add_reset_camera_buttons(gui, lambda: calls.append("origin"), lambda: calls.append("sensor"))
+        self.assertEqual(list(handlers), [RESET_CAMERA_LABEL, "Reset camera to sensor"])
+        for handler in handlers.values():
+            handler(None)
+        self.assertEqual(calls, ["origin", "sensor"])
 
 
 class FakeSlam:

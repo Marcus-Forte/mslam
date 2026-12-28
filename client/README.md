@@ -285,4 +285,5 @@ uv run python tools/check_map_stream.py --server 127.0.0.1:50052 [--half-offset 
 
 Press `R` in the browser (or click "Reset camera (R)") to put the camera back at the default viewpoint looking at the
 origin. viser has no keyboard API, so the key is a small page-level listener installed through a hidden HTML element
-(`RESET_CAMERA_KEY_HTML`) that clicks that button; it ignores `R` while a text field has focus.
+(`RESET_CAMERA_KEY_HTML`) that clicks that button; it ignores `R` while a text field has focus. The button below it,
+"Reset camera to sensor", does the same around the sensor (no key).

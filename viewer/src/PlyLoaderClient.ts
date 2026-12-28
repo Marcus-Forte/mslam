@@ -6,6 +6,8 @@ export type LoadedCloud = {
   intensityColors: Uint8Array | null;
   /** The file's own sRGB colours (3 bytes per point), null when it has none. */
   rgb: Uint8Array | null;
+  /** Surface normals, 3 per point, null when the file has none. */
+  normals: Float32Array | null;
 };
 
 type Pending = { resolve: (cloud: LoadedCloud) => void; reject: (error: Error) => void };
@@ -36,8 +38,8 @@ export class PlyLoaderClient {
       if (!pending) return;
       this.pending.delete(msg.id);
       if (msg.ok) {
-        const { positions, intensityColors, rgb } = msg;
-        pending.resolve({ positions, intensityColors, rgb });
+        const { positions, intensityColors, rgb, normals } = msg;
+        pending.resolve({ positions, intensityColors, rgb, normals });
       } else {
         pending.reject(new Error(msg.error));
       }

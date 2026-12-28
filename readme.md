@@ -976,6 +976,7 @@ The viewer supports:
 - drag-and-drop or file-picker loading for local `.ply` files
 - Z-up camera orientation
 - colouring by the file's RGB, by intensity, or in a flat colour
+- surface normals as arrows, for files that have them
 - point-size adjustment
 - multiple ruler measurements with clear-all
 - `W`, `A`, `S`, `D` camera movement

@@ -4,6 +4,11 @@ export type ParsedPly = {
   positions: Float32Array;
   /** Per-point intensity, or null when the file has no `intensity` property. */
   intensity: Float32Array | null;
+  /**
+   * Surface normals, 3 per point: unit vectors (their sign means nothing), or
+   * 0 0 0 where there is none; null unless the vertices have nx, ny and nz.
+   */
+  normals: Float32Array | null;
   /** 3 bytes per point, the file's sRGB values; null unless the vertices have all three channels. */
   rgb: Uint8Array | null;
 };
@@ -188,6 +193,47 @@ function readRgbFast(buffer: ArrayBuffer, layout: FastLayout): Uint8Array | null
   );
 }
 
+/** Three scalar properties of every point, interleaved (x y z, or nx ny nz). */
+function readTriples(view: DataView, { count, stride }: FastLayout, [a, b, c]: FastProp[]): Float32Array {
+  const out = new Float32Array(count * 3);
+  if ([a, b, c].every((p) => p.type === rd.f32)) {
+    for (let i = 0, base = 0; i < count; i += 1, base += stride) {
+      out[i * 3] = view.getFloat32(base + a.offset, true);
+      out[i * 3 + 1] = view.getFloat32(base + b.offset, true);
+      out[i * 3 + 2] = view.getFloat32(base + c.offset, true);
+    }
+  } else {
+    const ra = a.type.read, rb = b.type.read, rc = c.type.read;
+    for (let i = 0, base = 0; i < count; i += 1, base += stride) {
+      out[i * 3] = ra(view, base + a.offset);
+      out[i * 3 + 1] = rb(view, base + b.offset);
+      out[i * 3 + 2] = rc(view, base + c.offset);
+    }
+  }
+  return out;
+}
+
+const NORMAL_NAMES = ["nx", "ny", "nz"];
+
+/**
+ * Makes the file's normals what ParsedPly promises, in place. A normal is a
+ * direction, so its length is dropped; one that is zero or not finite becomes
+ * 0 0 0. One that is already unit keeps its exact values.
+ */
+function toUnitNormals(normals: Float32Array): Float32Array {
+  for (let i = 0; i < normals.length; i += 3) {
+    const x = normals[i], y = normals[i + 1], z = normals[i + 2];
+    const squared = x * x + y * y + z * z;
+    if (Math.abs(squared - 1) <= 1e-5) continue;
+    // NaN fails both comparisons, an infinite component the second.
+    const scale = squared > 0 && squared < Number.POSITIVE_INFINITY ? 1 / Math.sqrt(squared) : 0;
+    normals[i] = scale ? x * scale : 0;
+    normals[i + 1] = scale ? y * scale : 0;
+    normals[i + 2] = scale ? z * scale : 0;
+  }
+  return normals;
+}
+
 /** Fast path: fills typed arrays straight from a DataView. Null when not applicable. */
 export function parsePlyFast(buffer: ArrayBuffer): ParsedPly | null {
   const header = parseHeader(new Uint8Array(buffer));
@@ -200,32 +246,21 @@ export function parsePlyFast(buffer: ArrayBuffer): ParsedPly | null {
   }
 
   const find = (name: string): FastProp | undefined => props.find((p) => p.name === name);
-  const px = find("x")!, py = find("y")!, pz = find("z")!, pi = find("intensity");
+  const pi = find("intensity");
+  const normalProps = NORMAL_NAMES.map(find).filter((p) => p !== undefined);
 
   const view = new DataView(buffer, bodyStart);
-  const positions = new Float32Array(count * 3);
-  const intensity = pi ? new Float32Array(count) : null;
+  const positions = readTriples(view, layout, [find("x")!, find("y")!, find("z")!]);
+  const normals =
+    normalProps.length === 3 ? toUnitNormals(readTriples(view, layout, normalProps)) : null;
 
-  const allF32 = [px, py, pz, ...(pi ? [pi] : [])].every((p) => p.type === rd.f32);
-  if (allF32) {
-    for (let i = 0, base = 0; i < count; i += 1, base += stride) {
-      positions[i * 3] = view.getFloat32(base + px.offset, true);
-      positions[i * 3 + 1] = view.getFloat32(base + py.offset, true);
-      positions[i * 3 + 2] = view.getFloat32(base + pz.offset, true);
-    }
-    if (pi && intensity) {
+  const intensity = pi ? new Float32Array(count) : null;
+  if (pi && intensity) {
+    if (pi.type === rd.f32) {
       for (let i = 0, base = pi.offset; i < count; i += 1, base += stride) {
         intensity[i] = view.getFloat32(base, true);
       }
-    }
-  } else {
-    const rx = px.type.read, ry = py.type.read, rz = pz.type.read;
-    for (let i = 0, base = 0; i < count; i += 1, base += stride) {
-      positions[i * 3] = rx(view, base + px.offset);
-      positions[i * 3 + 1] = ry(view, base + py.offset);
-      positions[i * 3 + 2] = rz(view, base + pz.offset);
-    }
-    if (pi && intensity) {
+    } else {
       const ri = pi.type.read;
       for (let i = 0, base = pi.offset; i < count; i += 1, base += stride) {
         intensity[i] = ri(view, base);
@@ -233,7 +268,7 @@ export function parsePlyFast(buffer: ArrayBuffer): ParsedPly | null {
     }
   }
 
-  return { positions, intensity, rgb: readRgbFast(buffer, layout) };
+  return { positions, intensity, normals, rgb: readRgbFast(buffer, layout) };
 }
 
 /** Generic path: PLYLoader handles ASCII, big-endian, faces, lists, ... */
@@ -252,6 +287,10 @@ export function parsePlyFallback(buffer: ArrayBuffer): ParsedPly {
   // values are read as a custom attribute instead.
   const mapping: Record<string, string[]> = { intensity: ["intensity"] };
   if (colors) mapping.rawRgb = colors.map((p) => p.name);
+  // Not PLYLoader's own `normal`, which it expands like `position`. The key must
+  // not be `normals`: PLYLoader collects its own under that name.
+  const hasNormals = NORMAL_NAMES.every((name) => vertex?.props.some((p) => p.name === name && p.type));
+  if (hasNormals) mapping.rawNormals = NORMAL_NAMES;
   if (vertex && expandsPositions) {
     mapping.vertexPosition = ["x", "y", "z"].map(
       (axis) => findAlias(vertex.props, [axis, `p${axis}`, `pos${axis}`])?.name ?? axis,
@@ -273,8 +312,12 @@ export function parsePlyFallback(buffer: ArrayBuffer): ParsedPly {
   // no `intensity` property; treat that as "no intensity".
   const intensity = intensityAttr ? (intensityAttr.array as Float32Array) : null;
   const raw = colors ? (geometry.getAttribute("rawRgb").array as Float32Array) : null;
+  const normals = hasNormals
+    ? toUnitNormals(geometry.getAttribute("rawNormals").array as Float32Array)
+    : null;
   const result: ParsedPly = {
     positions,
+    normals,
     intensity: intensity && intensity.some((v) => !Number.isNaN(v)) ? intensity : null,
     rgb:
       colors && raw

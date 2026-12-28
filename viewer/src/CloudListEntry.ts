@@ -12,6 +12,7 @@ export type CloudListState = {
   colorSources: Record<Exclude<ColorMode, "flat">, unknown>;
   flatColor: string;
   pointSize: number;
+  hasNormals: boolean;
 };
 
 /** What the user does in a list entry; the owner of the cloud applies it. */
@@ -20,6 +21,7 @@ export type CloudListActions = {
   setColorMode(mode: ColorMode): void;
   setFlatColor(color: string): void;
   setPointSize(size: number): void;
+  setNormalsVisible(visible: boolean): void;
   focus(): void;
   remove(): void;
 };
@@ -37,6 +39,13 @@ export function createCloudListEntry(
     const disabled = mode !== "flat" && !state.colorSources[mode] ? " disabled" : "";
     return `<option value="${mode}"${selected}${disabled}>${label}</option>`;
   };
+  // Only for a cloud with normals; the arrows start hidden.
+  const normalsRow = state.hasNormals
+    ? `<label class="cloud-option-row cloud-switch-row">
+          <span class="cloud-option-label">Normals</span>
+          <input type="checkbox" role="switch" class="cloud-normals-switch" />
+        </label>`
+    : "";
   el.innerHTML = `
       <div class="cloud-header">
         <label class="cloud-visibility">
@@ -62,6 +71,7 @@ export function createCloudListEntry(
           <input type="range" class="cloud-size-slider" min="0.005" max="0.2" step="0.005" value="${state.pointSize}" />
           <output class="cloud-size-value">${state.pointSize.toFixed(3)}</output>
         </div>
+        ${normalsRow}
       </div>
     `;
 
@@ -93,6 +103,9 @@ export function createCloudListEntry(
     sizeOutput.textContent = size.toFixed(3);
     actions.setPointSize(size);
   });
+
+  const normalsSwitch = el.querySelector<HTMLInputElement>(".cloud-normals-switch");
+  normalsSwitch?.addEventListener("change", () => actions.setNormalsVisible(normalsSwitch.checked));
 
   el.querySelector(".cloud-focus")!.addEventListener("click", () => actions.focus());
   el.querySelector(".cloud-remove")!.addEventListener("click", () => actions.remove());

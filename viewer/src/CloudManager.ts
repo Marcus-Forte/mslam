@@ -13,6 +13,7 @@ import {
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { createCloudListEntry, type CloudListActions, type ColorMode } from "./CloudListEntry";
 import { NameTooltip } from "./nameTooltip";
+import { createNormalArrows, type NormalArrows } from "./normalArrows";
 import { PlyLoaderClient } from "./PlyLoaderClient";
 import { PointPicker } from "./pick";
 import { discardOutsideDisc } from "./roundPoints";
@@ -30,6 +31,11 @@ export type CloudEntry = {
   geometry: BufferGeometry;
   colorMode: ColorMode;
   colorSources: ColorSources;
+  /** 3 per point, null when the file has none. */
+  normals: Float32Array | null;
+  hasNormals: boolean;
+  /** A child of `mesh`, made when first switched on. */
+  normalArrows: NormalArrows | null;
   flatColor: string;
   pointSize: number;
   visible: boolean;
@@ -132,7 +138,7 @@ export class CloudManager {
   }
 
   add(file: File): void {
-    this.loader.load(file).then(({ positions, intensityColors, rgb }) => {
+    this.loader.load(file).then(({ positions, intensityColors, rgb, normals }) => {
       const geometry = new BufferGeometry();
       geometry.setAttribute("position", new BufferAttribute(positions, 3));
       const initialColors = rgb ?? intensityColors;
@@ -152,6 +158,9 @@ export class CloudManager {
         geometry,
         colorMode: rgb ? "rgb" : intensityColors ? "intensity" : "flat",
         colorSources: { rgb, intensity: intensityColors },
+        normals,
+        hasNormals: normals !== null,
+        normalArrows: null,
         flatColor: PRESET_COLORS[id % PRESET_COLORS.length],
         pointSize: DEFAULT_POINT_SIZE,
         visible: true,
@@ -183,6 +192,8 @@ export class CloudManager {
     this.group.remove(entry.mesh);
     entry.geometry.dispose();
     entry.mesh.material.dispose();
+    entry.normalArrows?.geometry.dispose();
+    entry.normalArrows?.material.dispose();
     this.nameTooltip.release(entry.element);
     entry.element.remove();
     this.clouds.splice(index, 1);
@@ -238,6 +249,17 @@ export class CloudManager {
     this.requestRender();
   }
 
+  private setNormalsVisible(cloud: Cloud, visible: boolean): void {
+    if (!cloud.normalArrows) {
+      if (!visible || !cloud.normals) return;
+      const positions = cloud.geometry.getAttribute("position").array as Float32Array;
+      cloud.normalArrows = createNormalArrows(positions, cloud.normals);
+      cloud.mesh.add(cloud.normalArrows);
+    }
+    cloud.normalArrows.visible = visible;
+    this.requestRender();
+  }
+
   /** What the list entry's controls do to `cloud` and the scene. */
   private listActions(cloud: Cloud): CloudListActions {
     return {
@@ -265,6 +287,7 @@ export class CloudManager {
         this.updateRaycasterThreshold();
         this.requestRender();
       },
+      setNormalsVisible: (visible) => this.setNormalsVisible(cloud, visible),
       focus: () => this.focusOnCloud(cloud),
       remove: () => this.remove(cloud.id),
     };

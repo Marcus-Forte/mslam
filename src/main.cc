@@ -18,7 +18,7 @@
 #include "mslam/slam/run/RunFolder.hh"
 #include "mslam/slam/run/RunSaver.hh"
 #include "mslam/slam/run/RunWriter.hh"
-#include "sensors_remote_client.hh"
+#include "remote_sensors.hh"
 #include <atomic>
 #include <csignal>
 #include <cstdint>
@@ -51,21 +51,26 @@ constexpr std::size_t k_run_camera_queue = 64;
 // Sensor link reported by the GetStatus RPC for a remote sensor server.
 class RemoteSensorStatus final : public mslam::ISensorStatus {
 public:
-  explicit RemoteSensorStatus(std::shared_ptr<msensor::SensorsRemoteClient> c)
-      : client_(std::move(c)) {}
+  RemoteSensorStatus(msensor::ServerConnection server,
+                     std::shared_ptr<const msensor::RemoteLidar> lidar,
+                     std::shared_ptr<const msensor::RemoteImu> imu)
+      : server_(std::move(server)), lidar_(std::move(lidar)),
+        imu_(std::move(imu)) {}
 
   mslam::SensorStatus sensorStatus() const override {
-    const auto scan_age = client_->lastScanAge();
-    const auto imu_age = client_->lastImuAge();
+    const auto scan_age = lidar_->lastSampleAge();
+    const auto imu_age = imu_->lastSampleAge();
     return {.link =
-                mslam::classifySensorLink(client_->linkUp(), scan_age, imu_age),
-            .address = client_->address(),
+                mslam::classifySensorLink(server_.linkUp(), scan_age, imu_age),
+            .address = server_.address(),
             .scan_age = scan_age,
             .imu_age = imu_age};
   }
 
 private:
-  std::shared_ptr<msensor::SensorsRemoteClient> client_;
+  msensor::ServerConnection server_;
+  std::shared_ptr<const msensor::RemoteLidar> lidar_;
+  std::shared_ptr<const msensor::RemoteImu> imu_;
 };
 
 // An on-board sensor has no link to report.
@@ -414,16 +419,16 @@ Sensors startLocalMid360(const std::filesystem::path &slam_config_path,
 
 Sensors connectRemoteSensors(const std::string &address,
                              spdlog::logger &logger) {
-  auto remote = std::make_shared<msensor::SensorsRemoteClient>(
-      address,
-      msensor::RemoteClientOptions{.scan_queue_size = k_remote_scan_queue,
-                                   .imu_queue_size = k_remote_imu_queue});
-  remote->init();
-  remote->start();
-  // start() only launches the reader threads (gRPC connects lazily and keeps
-  // retrying), so whether the link is up is what GetStatus reports.
+  const msensor::ServerConnection server(address);
+  auto lidar =
+      std::make_shared<msensor::RemoteLidar>(server, k_remote_scan_queue);
+  auto imu = std::make_shared<msensor::RemoteImu>(server, k_remote_imu_queue);
+  lidar->startSampling();
+  imu->startSampling();
+  // startSampling() only launches the reader thread (gRPC connects lazily and
+  // keeps retrying), so whether the link is up is what GetStatus reports.
   logger.info("Connecting to remote sensor server at {}", address);
-  return {remote, remote, std::make_shared<RemoteSensorStatus>(remote)};
+  return {lidar, imu, std::make_shared<RemoteSensorStatus>(server, lidar, imu)};
 }
 
 Sensors startSensors(const mslam::SlamConfiguration &config,

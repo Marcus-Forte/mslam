@@ -31,7 +31,7 @@ At a high level:
   streams are classes of their own, each with its data, lock and epoch:
   `MapStream` and `KeyframeStream`.
 - `CameraRelay` (config `camera`, remote sensor server only) is an
-  `msensor::ICamera` over msensor's `RemoteCameraClient`, outside the SLAM
+  `msensor::ICamera` over msensor's `RemoteCamera`, outside the SLAM
   layers: `SlamServer` serves it with msensor's `CameraServiceImpl` on the same
   port and reads its `ICameraStatus` for `GetStatus`. It has its own reader
   thread and connection, one subscription whatever the number of viewers. The

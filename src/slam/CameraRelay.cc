@@ -1,7 +1,7 @@
 #include "mslam/slam/CameraRelay.hh"
 
-#include "mslam/slam/CameraFrames.hh"
-#include "remote_camera_client.hh"
+#include "msensor/conversions/camera_conversions.hh"
+#include "remote_sensors.hh"
 
 #include <algorithm>
 #include <utility>
@@ -19,67 +19,52 @@ CameraRelay::CameraRelay(std::string address,
                          std::shared_ptr<spdlog::logger> logger, Clock clock)
     : address_(std::move(address)), logger_(std::move(logger)),
       clock_(clock ? std::move(clock)
-                   : Clock([] { return std::chrono::steady_clock::now(); })) {}
+                   : Clock([] { return std::chrono::steady_clock::now(); })),
+      // A connection of its own, apart from the LiDAR's and the IMU's.
+      camera_(std::make_unique<msensor::RemoteCamera>(
+          msensor::ServerConnection(address_), k_camera_queue)) {
+  camera_->setFrameCallback(
+      [this](msensor::CameraFrame frame) { onFrame(std::move(frame)); });
+}
 
-CameraRelay::~CameraRelay() { stopSampling(); }
+CameraRelay::~CameraRelay() = default;
 
 void CameraRelay::startSampling() {
-  std::lock_guard lock(client_mutex_);
-  if (client_) {
+  if (camera_->isOpened()) {
     return;
   }
-  // A RemoteCameraClient starts once, so each run has its own.
-  client_ =
-      std::make_unique<msensor::RemoteCameraClient>(address_, k_camera_queue);
-  client_->setFrameCallback(
-      [this](const sensors::CameraStreamReply &reply) { onFrame(reply); });
-  client_->start();
+  camera_->startSampling();
   if (logger_) {
     logger_->info("Relaying the camera of the sensor server at {}", address_);
   }
 }
 
-void CameraRelay::stopSampling() {
-  std::lock_guard lock(client_mutex_);
-  if (!client_) {
-    return;
-  }
-  // Joins the reader, which never takes this mutex.
-  client_->stop();
-  lost_before_ += client_->lostFrames();
-  client_.reset();
-}
+void CameraRelay::stopSampling() { camera_->stopSampling(); }
 
 void CameraRelay::setFrameCallback(FrameCallback callback) {
   callback_.setCallback(std::move(callback));
 }
 
-bool CameraRelay::isOpened() const {
-  std::lock_guard lock(client_mutex_);
-  return client_ != nullptr;
-}
+bool CameraRelay::isOpened() const { return camera_->isOpened(); }
 
 void CameraRelay::release() { stopSampling(); }
 
-void CameraRelay::onFrame(const sensors::CameraStreamReply &reply) {
-  if (!isUsableFrame(reply)) {
+void CameraRelay::onFrame(msensor::CameraFrame frame) {
+  if (frame.jpeg.empty()) {
     if (!unusable_reported_ && logger_) {
-      logger_->warn("Camera {}: ignoring frames that are not MJPEG or are "
-                    "empty (encoding {}, {} bytes)",
-                    address_, static_cast<int>(reply.encoding()),
-                    reply.image_data().size());
+      logger_->warn("Camera {}: ignoring frames without a JPEG image (not "
+                    "MJPEG, or empty)",
+                    address_);
     }
     unusable_reported_ = true;
     return;
   }
-  record(reply);
-  if (!callback_.hasCallback()) {
-    return; // nobody watches: don't copy the image
-  }
-  callback_.emit(toCameraFrame(reply));
+  record(frame);
+  callback_.emit(std::move(frame));
 }
 
-void CameraRelay::record(const sensors::CameraStreamReply &reply) {
+void CameraRelay::record(const msensor::CameraFrame &frame) {
+  const auto size = msensor::jpegSize(frame.jpeg);
   const auto now = clock_();
   bool first = false;
   std::optional<std::chrono::milliseconds> gap;
@@ -96,26 +81,22 @@ void CameraRelay::record(const sensors::CameraStreamReply &reply) {
     }
     arrivals_.push_back(now);
     ++frames_received_;
-    width_ = reply.width();
-    height_ = reply.height();
+    width_ = size.width;
+    height_ = size.height;
   }
   if (logger_ && first) {
     logger_->info("Camera {}: first frame, {}x{}, {} bytes", address_,
-                  reply.width(), reply.height(), reply.image_data().size());
+                  size.width, size.height, frame.jpeg.size());
   } else if (logger_ && gap) {
     logger_->info("Camera {}: frames are back after {} ms, {}x{}, {} bytes",
-                  address_, gap->count(), reply.width(), reply.height(),
-                  reply.image_data().size());
+                  address_, gap->count(), size.width, size.height,
+                  frame.jpeg.size());
   }
 }
 
 CameraStatus CameraRelay::cameraStatus() const {
   CameraStatus status;
-  {
-    std::lock_guard lock(client_mutex_);
-    status.frames_lost =
-        lost_before_ + (client_ ? client_->lostFrames() : std::uint64_t{0});
-  }
+  status.frames_lost = camera_->lost();
 
   std::lock_guard lock(stats_mutex_);
   // Read under the lock, so no arrival is later than `now`.

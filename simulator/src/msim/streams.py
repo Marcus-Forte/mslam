@@ -1,7 +1,7 @@
 """The msensor gRPC services: LidarService, ImuService and CameraService on one port.
 
 Mirrors the real server (`third_party/msensor/grpc/{sensor_stream.hh,
-lidar_service.cc,imu_service.cc,msensor_server.cc}`):
+sensor_services.cc,msensor_server.cc}`):
 
 * every client stream has its own bounded FIFO. `max_queued_samples` 0 selects
   the stream default, a larger value is lowered to the cap (IMU default 200 /

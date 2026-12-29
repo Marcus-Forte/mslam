@@ -17,6 +17,7 @@
 #include <mutex>
 #include <spdlog/spdlog.h>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -45,19 +46,22 @@ bool waitFor(const std::function<bool()> &condition) {
   return true;
 }
 
-// The bytes, stamp and size depend on the sequence number, so a mixed-up or
-// altered frame shows.
+// The bytes and stamp depend on the sequence number, so a mixed-up or altered
+// frame shows. The image starts with a JPEG header that says 640x480.
 Frame frameOf(std::uint32_t sequence, std::size_t bytes = 1000) {
   std::string image(bytes, '\0');
   for (std::size_t i = 0; i < bytes; ++i) {
     image[i] = static_cast<char>(i + sequence);
   }
+  // SOI, then a SOF0 segment: length, precision, height, width, one component.
+  constexpr std::string_view header("\xFF\xD8\xFF\xC0\x00\x0B\x08\x01\xE0"
+                                    "\x02\x80\x01\x01\x11\x00",
+                                    15);
+  image.replace(0, header.size(), header);
   Frame frame;
   frame.mutable_header()->set_sequence_number(sequence);
   frame.mutable_header()->set_timestamp(1'700'000'000'000'000'000ULL +
                                         sequence);
-  frame.set_width(640);
-  frame.set_height(480);
   frame.set_encoding(sensors::MJPEG);
   frame.set_image_data(std::move(image));
   return frame;
@@ -414,14 +418,16 @@ TEST_F(CameraRelayTest, ASensorServerThatStartsLaterIsPickedUp) {
 TEST_F(CameraRelayTest, SamplingCanBeStoppedAndStartedAgain) {
   start();
   deliver(frameOf(1));
+  deliver(frameOf(3)); // the number 2 is lost
   relay_->stopSampling();
   EXPECT_FALSE(relay_->isOpened());
   ASSERT_TRUE(waitFor([this] { return sensor_->active() == 0; }));
   relay_->startSampling();
   EXPECT_TRUE(relay_->isOpened());
   ASSERT_TRUE(waitFor([this] { return sensor_->active() == 1; }));
-  deliver(frameOf(2));
-  EXPECT_EQ(relay_->cameraStatus().frames_received, 2U);
+  deliver(frameOf(5)); // a new stream: the jump from 3 is not a loss
+  EXPECT_EQ(relay_->cameraStatus().frames_received, 3U);
+  EXPECT_EQ(relay_->cameraStatus().frames_lost, 1U);
 }
 
 TEST(SlamServerWithoutCamera, TheStreamIsUnavailableAndTheStatusSaysOff) {

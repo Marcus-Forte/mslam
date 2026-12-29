@@ -9,7 +9,7 @@ import numpy as np
 import pyarrow as pa
 import pytest
 import rerun as rr
-from conftest import JPEG, KEYFRAME_SCANS, SCANS, edit_info, stamp_ns
+from conftest import JPEG, KEYFRAME_SCANS, SCANS, edit_info, point_of_keyframe, stamp_ns, write_ply
 from rerun.chunk import RrdReader
 
 from run_viewer.log_run import intensity_colors
@@ -25,7 +25,8 @@ def run_program(name: str, *args: object) -> subprocess.CompletedProcess:
 def open_in_rerun(run_json: Path) -> dict[str, list[dict]]:
     """The rows of each entity in time order, each a dict of its columns."""
     saved = run_json.parent.parent / "saved.rrd"
-    result = run_program("rerun", run_json, "--save", saved)
+    # `--port auto`: without it, saving fails while a viewer is open on this machine.
+    result = run_program("rerun", run_json, "--save", saved, "--port", "auto")
     assert result.returncode == 0, result.stderr.decode()
     rows: dict[str, list[dict]] = {}
     for chunk in RrdReader(saved).stream().to_chunks():
@@ -40,6 +41,17 @@ def open_in_rerun(run_json: Path) -> dict[str, list[dict]]:
     for entity in rows.values():
         entity.sort(key=lambda row: row.get("stamp") or 0)
     return rows
+
+
+def hidden_by_the_layout(run_json: Path) -> list[str]:
+    """The entities that the layout saved by open_in_rerun() does not show."""
+    saved = RrdReader(run_json.parent.parent / "saved.rrd")
+    return [
+        str(chunk.entity_path).partition("/overrides")[2].removesuffix("/visualizers")
+        for blueprint in saved.blueprints()
+        for chunk in saved.stream(store=blueprint).to_chunks()
+        if [False] in chunk.to_record_batch().to_pydict().get("EntityBehavior:visible", [])
+    ]
 
 
 def values(rows: list[dict], component: str) -> list:
@@ -62,7 +74,9 @@ def test_rerun_shows_the_run(run_folder: Path) -> None:
     } <= rows.keys()
     assert not [entity for entity in rows if "garden" in entity]  # nothing from Rerun's own importers
 
-    assert len(rows["/world/map"][0]["Points3D:positions"]) == 5
+    [whole] = rows["/world/map"]
+    assert len(whole["Points3D:positions"]) == 5
+    assert whole.get("stamp") is None  # static
     sensor = [row for row in rows["/world/sensor"] if row.get("stamp") is not None]
     assert values(sensor, "stamp") == [stamp_ns(scan) for scan in range(SCANS)]
     assert values(sensor, "run_time") == [stamp_ns(scan) - stamp_ns(0) for scan in range(SCANS)]
@@ -76,6 +90,42 @@ def test_rerun_shows_the_run(run_folder: Path) -> None:
     images = values(rows["/image"], "EncodedImage:blob")
     assert [image and bytes(image[0]) for image in images] == [JPEG + b"0", None, JPEG + b"2", None]
     assert values(rows["/image"], "Clear:is_recursive") == [None, [False], None, [False]]
+
+
+def test_the_growing_map_has_one_piece_for_each_keyframe(run_folder: Path) -> None:
+    seen = [point_of_keyframe(id) for id in range(3)]
+    write_ply(run_folder / "map.ply", np.array([[*point, 0.0] for point in (seen[0], seen[1], seen[1], seen[2])]))
+    edit_info(run_folder, counts={"map_points": 4})
+
+    rows = open_in_rerun(run_folder / "run.json")
+
+    pieces = rows["/world/map_growing"]
+    stamps = [stamp_ns(scan) for scan in KEYFRAME_SCANS]
+    assert values(pieces, "stamp") == stamps
+    assert values(pieces, "run_time") == [stamp - stamp_ns(0) for stamp in stamps]
+    assert values(pieces, "keyframe") == [0, 1, 2]
+    assert [len(piece["Points3D:positions"]) for piece in pieces] == [1, 2, 1]
+    [whole] = rows["/world/map"]
+    for component in ("Points3D:positions", "Points3D:colors"):
+        assert [value for piece in pieces for value in piece[component]] == whole[component]
+    assert hidden_by_the_layout(run_folder / "run.json") == ["/world/map"]
+
+
+@pytest.mark.parametrize("case", ["without keyframes", "started in localization"])
+def test_a_map_that_cannot_grow_is_only_shown_whole(run_folder: Path, case: str) -> None:
+    if case == "without keyframes":
+        edit_info(run_folder, counts={"keyframes": 0, "images": 0, "odometry_edges": 0, "loop_closures": 0})
+    else:
+        modes = [
+            {"mode": mode, "first_scan_ns": stamp_ns(scan)} for scan, mode in enumerate(("localization", "mapping"))
+        ]
+        edit_info(run_folder, modes=modes)
+
+    rows = open_in_rerun(run_folder / "run.json")
+
+    assert "/world/map_growing" not in rows
+    assert len(rows["/world/map"][0]["Points3D:positions"]) == 5
+    assert hidden_by_the_layout(run_folder / "run.json") == []
 
 
 def test_a_run_without_images_has_no_image_stream(run_folder: Path) -> None:

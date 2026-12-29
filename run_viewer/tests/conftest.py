@@ -31,6 +31,13 @@ def write_ply(path: Path, points: np.ndarray, normals: bool = False) -> None:
     path.write_bytes(header.encode() + points.astype("<f4").tobytes())
 
 
+def point_of_keyframe(id: int) -> list[float]:
+    """Where the cloud of keyframe `id`, (c, c, c) in its own frame, is in the map: its pose is a quarter turn about z
+    at (scan + 0.5, 0, 1)."""
+    c = id + 0.03
+    return [KEYFRAME_SCANS[id] + 0.5 - c, c, 1 + c]
+
+
 def edit_info(folder: Path, **changes) -> None:
     info = json.loads((folder / "run.json").read_text())
     counts = changes.pop("counts", {})
@@ -53,7 +60,7 @@ def run_folder(tmp_path: Path) -> Path:
     write_ply(folder / "map.ply", np.arange(20).reshape(5, 4), normals=True)
     keyframes = "id,timestamp_ns,x,y,z,qx,qy,qz,qw,image,image_timestamp_ns\n"
     for id, scan in enumerate(KEYFRAME_SCANS):
-        write_ply(folder / "keyframes" / f"{id:04}.ply", np.full((id + 1, 4), float(id)))
+        write_ply(folder / "keyframes" / f"{id:04}.ply", np.full((id + 1, 4), id + 0.03))  # off the voxel faces
         image = ","
         if id != 1:
             (folder / "images" / f"{id:04}.jpg").write_bytes(JPEG + str(id).encode())

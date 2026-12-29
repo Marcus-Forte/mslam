@@ -9,6 +9,8 @@ import numpy as np
 
 FORMAT_VERSIONS = (1, 2)  # 2: map.ply has normals
 
+_OWNER_VOXEL_M = 0.1  # of map_keyframes()
+
 _PLY_HEADER_END = b"end_header\n"
 _PLY_PROPERTIES = ["property float x", "property float y", "property float z", "property float intensity"]
 _PLY_NORMALS = ["property float nx", "property float ny", "property float nz"]
@@ -52,6 +54,13 @@ class Run:
 
     def has_images(self) -> bool:
         return any(keyframe.image for keyframe in self.keyframes)
+
+    def map_grows(self) -> bool:
+        """Whether there is a map.ply that the keyframes added, one after the other. Not without keyframes, and not
+        with mapping anywhere but in one stretch at the start: the file then begins with a loaded map, or a second
+        back end owns voxels again."""
+        mapping = [m["mode"] == "mapping" for m in self.info["modes"]]
+        return self.map is not None and bool(self.keyframes) and mapping[:1] == [True] and not any(mapping[1:])
 
     def localization_starts_ns(self) -> list[int]:
         """The first scan of each stretch of localization, where no keyframe is open."""
@@ -125,6 +134,38 @@ def read_cloud(path: Path) -> Cloud:
         raise RunError(f"{path}: {len(body)} bytes of points, {count * width * 4} expected")
     values = np.frombuffer(body, "<f4").reshape(-1, width)
     return Cloud(values[:, :3], values[:, 3])
+
+
+def map_keyframes(run: Run, points: np.ndarray) -> np.ndarray:
+    """For each point of map.ply the index in `run.keyframes` of the keyframe that added it, never decreasing.
+
+    An estimate, because a run does not store it: the first keyframe with a point in the same voxel. map.ply is in
+    keyframe order, so the found indices are sorted, and the points without one take theirs from their neighbours in
+    the file."""
+    clouds = [_in_map(keyframe.pose, read_cloud(keyframe.cloud).points) for keyframe in run.keyframes]
+    owners = np.repeat(np.arange(len(clouds)), [len(cloud) for cloud in clouds])
+    voxels, first = np.unique(_voxel_keys(np.concatenate(clouds)), return_index=True)
+    keys = _voxel_keys(points)
+    at = np.searchsorted(voxels, keys)
+    seen = at < len(voxels)
+    seen[seen] = voxels[at[seen]] == keys[seen]
+    if not seen.any():
+        return np.zeros(len(points), dtype=np.int64)
+    found = np.sort(owners[first[at[seen]]])
+    return np.interp(np.arange(len(points)), np.flatnonzero(seen), found).astype(np.int64)
+
+
+def _in_map(pose: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """`points` of the frame at `pose` (x y z qx qy qz qw) in the map frame."""
+    axis, w = pose[3:6], pose[6]
+    twice = 2.0 * np.cross(axis, points)
+    return points + w * twice + np.cross(axis, twice) + pose[:3]
+
+
+def _voxel_keys(points: np.ndarray) -> np.ndarray:
+    """One integer for each voxel: 21 bits for each axis."""
+    cell = np.floor(points / _OWNER_VOXEL_M).astype(np.int64) + (1 << 20)
+    return cell[:, 0] << 42 | cell[:, 1] << 21 | cell[:, 2]
 
 
 def _read_trajectory(path: Path) -> tuple[np.ndarray, np.ndarray]:

@@ -3,9 +3,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import KEYFRAME_SCANS, SCANS, edit_info, stamp_ns, write_ply
+from conftest import KEYFRAME_SCANS, SCANS, edit_info, point_of_keyframe, stamp_ns, write_ply
 
-from run_viewer.run_folder import Edge, Run, RunError, read_cloud, read_info, read_run
+from run_viewer.run_folder import Edge, Run, RunError, map_keyframes, read_cloud, read_info, read_run
 
 
 def read(folder: Path) -> Run:
@@ -90,3 +90,39 @@ def test_refuses_a_cut_or_foreign_cloud(run_folder: Path) -> None:
         path.write_bytes(changed)
         with pytest.raises(RunError, match="not a cloud written by mslam"):
             read_cloud(path)
+
+
+@pytest.mark.parametrize(
+    ("modes", "grows"),
+    [
+        (["mapping"], True),
+        (["mapping", "localization"], True),
+        (["localization"], False),
+        (["localization", "mapping"], False),
+        (["mapping", "localization", "mapping"], False),
+    ],
+)
+def test_the_map_grows_only_with_mapping_at_the_start(run_folder: Path, modes: list[str], grows: bool) -> None:
+    edit_info(run_folder, modes=[{"mode": mode} for mode in modes])
+    assert read(run_folder).map_grows() == grows
+
+
+def test_without_a_map_there_is_nothing_to_grow(run_folder: Path) -> None:
+    edit_info(run_folder, modes=[{"mode": "mapping"}], counts={"map_points": 0})
+    assert not read(run_folder).map_grows()
+
+
+def test_finds_the_keyframe_that_added_each_map_point(run_folder: Path) -> None:
+    first, second, third = (point_of_keyframe(id) for id in range(3))
+    nowhere = [50.0, 50.0, 50.0]
+    points = np.array([first, second, nowhere, second, third, nowhere])
+    assert map_keyframes(read(run_folder), points).tolist() == [0, 1, 1, 1, 2, 2]
+    # A point taken for an older keyframe's does not break the order of the file.
+    assert map_keyframes(read(run_folder), np.array([first, third, second, third])).tolist() == [0, 1, 2, 2]
+
+
+def test_map_points_that_no_keyframe_saw_go_to_the_first(run_folder: Path) -> None:
+    assert map_keyframes(read(run_folder), np.full((3, 3), 50.0)).tolist() == [0, 0, 0]
+    for id in range(3):
+        write_ply(run_folder / "keyframes" / f"{id:04}.ply", np.empty((0, 4)))
+    assert map_keyframes(read(run_folder), np.full((3, 3), 50.0)).tolist() == [0, 0, 0]

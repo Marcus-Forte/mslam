@@ -19,11 +19,26 @@ not know. Another run can be dropped on the open window, again as its
 
 | On screen | What it is |
 | --- | --- |
-| Coloured points | `map.ply`, by intensity with the colours of the live viewer |
+| Coloured points | `map.ply`, by intensity with the colours of the live viewer. Twice: growing with the time cursor (`world/map_growing`), and whole (`world/map`, opens hidden) |
 | Orange line, axes | The trajectory, and the sensor at the time cursor |
 | Light dots, grey and red lines | Keyframes, odometry edges and loop closures |
 | White points, image | The cloud and the image of the keyframe that is open at the time cursor |
 | Plot, text | The position over time, and `run.json` |
+
+**The map grows with the time cursor:** play or drag it. For the whole map, click
+the eye of `world/map` in the view's tree; the run opens with it hidden. The
+other parts of the run are there from the start.
+
+- It grows by one piece for each keyframe.
+- Which keyframe added a point is estimated, because a run does not store it. On
+  a run with 137 keyframes, 97 % of the points appear within two keyframes of
+  the right one.
+- The pieces appear at their final, loop-corrected place: a run has only the
+  final poses.
+- There is no `world/map_growing` for a run without keyframes (`odometry`), one
+  that started in a loaded map, or one that went back to mapping. `world/map` is
+  then shown, unless a growing run was opened in the same window afterwards: the
+  runs share the layout, so click its eye.
 
 Timelines (the menu next to the play button): `run_time` counts from the first
 scan, `stamp` is the time in the run's files, and `keyframe` steps from one

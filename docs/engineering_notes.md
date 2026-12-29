@@ -608,6 +608,18 @@ Built on 2026-12-25. User docs: `run_viewer/README.md`.
   with 0.47.0), and an external importer cannot stop it.
 - **One entity for all keyframes,** with a value for each on the timeline. Rerun
   slows down with many entities, and this way the cursor selects the keyframe.
+- **The growing map is a second entity** (`world/map_growing`, 2026-12-29), not
+  an option: Rerun hands an importer no options of the user, and a second entity
+  is switched in the viewer with the eye of `world/map`. The layout opens with
+  `world/map` hidden (owner), only for a run that has the growing one. Both hold
+  the same points, so at the end of the run the growing map is the whole one.
+  `map.ply` does not say which keyframe
+  added a point, so it is estimated (`map_keyframes()`): the first keyframe
+  cloud with a point in the same 0.1 m voxel; the file is in keyframe order, so
+  the indices are sorted and the gaps interpolated. On a run with 137 keyframes
+  and 139375 points: 75 % on the same keyframe, 97 % within 2, at most 7 off
+  (against the best split of the file that the clouds allow, not a stored
+  truth). The new entity adds 2 MB to a 28 MB `.rrd`.
 - **Checked** with Rerun 0.47.0 on Linux, x86, without a GPU: runs of
   `living_room_garden` (pose graph, odometry, localization, two switches) and an
   msim run with camera (`fab_loop`, 96 keyframes, each with an image), saved by a

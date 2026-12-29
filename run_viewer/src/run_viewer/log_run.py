@@ -4,7 +4,7 @@ import numpy as np
 import rerun as rr
 import rerun.blueprint as rrb
 
-from run_viewer.run_folder import Run, read_cloud
+from run_viewer.run_folder import Cloud, Keyframe, Run, map_keyframes, read_cloud
 
 # Time since the first scan (it lines up runs of different recordings), the stamp as the files have it, and the
 # keyframe's id, which steps from one keyframe to the next.
@@ -37,9 +37,22 @@ def blueprint(run: Run) -> rrb.Blueprint:
     ]
     if run.has_images():
         side.insert(0, rrb.Spatial2DView(origin="/image", name="Keyframe image"))
+    # The growing map shows all its pieces up to the time cursor; everything else shows its latest value. It opens with
+    # the whole map hidden, which would cover it.
+    up_to_cursor = rrb.VisibleTimeRanges(
+        [
+            rrb.VisibleTimeRange(
+                timeline, start=rrb.TimeRangeBoundary.infinite(), end=rrb.TimeRangeBoundary.cursor_relative()
+            )
+            for timeline in (RUN_TIME, STAMP, KEYFRAME)
+        ]
+    )
+    overrides = {}
+    if run.map_grows():
+        overrides = {"world/map_growing": up_to_cursor, "world/map": rrb.EntityBehavior(visible=False)}
     return rrb.Blueprint(
         rrb.Horizontal(
-            rrb.Spatial3DView(origin="/world", name="Run"),
+            rrb.Spatial3DView(origin="/world", name="Run", overrides=overrides),
             rrb.Vertical(*side),
             column_shares=[3, 1],
         ),
@@ -55,13 +68,28 @@ def log_run(run: Run) -> None:
     rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
     if run.map is not None:
         cloud = read_cloud(run.map)
-        rr.log(
-            "world/map", rr.Points3D(cloud.points, colors=intensity_colors(cloud.intensity), radii=0.01), static=True
-        )
+        rr.log("world/map", _map_points(cloud.points, cloud.intensity), static=True)
+        if run.map_grows():
+            _log_growing_map(run, cloud)
     _log_trajectory(run)
     if run.keyframes:
         _log_graph(run)
         _log_keyframes(run)
+
+
+def _map_points(points: np.ndarray, intensity: np.ndarray) -> rr.Points3D:
+    return rr.Points3D(points, colors=intensity_colors(intensity), radii=0.01)
+
+
+def _log_growing_map(run: Run, cloud: Cloud) -> None:
+    """The map once more, in one piece for each keyframe at its time. A second entity, so that the viewer can show the
+    growing map or, with the eye of `world/map`, the whole one."""
+    owners = map_keyframes(run, cloud.points)  # never decreasing: each keyframe's points are one slice
+    bounds = np.searchsorted(owners, np.arange(len(run.keyframes) + 1))
+    for keyframe, start, end in zip(run.keyframes, bounds[:-1], bounds[1:], strict=True):
+        _set_keyframe_time(run, keyframe)
+        rr.log("world/map_growing", _map_points(cloud.points[start:end], cloud.intensity[start:end]))
+    rr.reset_time()
 
 
 def _log_trajectory(run: Run) -> None:
@@ -104,11 +132,15 @@ def _set_time(run: Run, stamp_ns: int) -> None:
     rr.set_time(STAMP, timestamp=np.datetime64(stamp_ns, "ns"))
 
 
+def _set_keyframe_time(run: Run, keyframe: Keyframe) -> None:
+    _set_time(run, keyframe.stamp_ns)
+    rr.set_time(KEYFRAME, sequence=keyframe.id)
+
+
 def _log_keyframes(run: Run) -> None:
     """One entity whose value changes with time, not one per keyframe: the time cursor then selects the keyframe."""
     for keyframe in run.keyframes:
-        _set_time(run, keyframe.stamp_ns)
-        rr.set_time(KEYFRAME, sequence=keyframe.id)
+        _set_keyframe_time(run, keyframe)
         rr.log("world/keyframe", rr.Transform3D(translation=keyframe.pose[:3], quaternion=keyframe.pose[3:]))
         rr.log(
             "world/keyframe/cloud",

@@ -40,6 +40,9 @@ other parts of the run are there from the start.
   then shown, unless a growing run was opened in the same window afterwards: the
   runs share the layout, so click its eye.
 
+**The camera follows the sensor** at the time cursor, from behind and above. Drag
+to turn it and scroll to zoom.
+
 Timelines (the menu next to the play button): `run_time` counts from the first
 scan, `stamp` is the time in the run's files, and `keyframe` steps from one
 keyframe to the next.

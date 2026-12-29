@@ -20,6 +20,9 @@ ODOMETRY_COLOR = (130, 130, 130)
 LOOP_COLOR = (255, 40, 40)
 # The colours of the axes drawn at the sensor.
 AXIS_COLORS = {"x": (255, 60, 60), "y": (60, 220, 60), "z": (80, 120, 255)}
+# The camera follows the sensor from here, relative to it (m, map frame).
+CAMERA_OFFSET = np.array([-6.0, -6.0, 6.0])
+CAMERA_TARGET = "world/sensor/camera_target"
 
 
 def intensity_colors(intensity: np.ndarray) -> np.ndarray:
@@ -50,9 +53,11 @@ def blueprint(run: Run) -> rrb.Blueprint:
     overrides = {}
     if run.map_grows():
         overrides = {"world/map_growing": up_to_cursor, "world/map": rrb.EntityBehavior(visible=False)}
+    start = run.poses[0, :3]
+    follow_sensor = rrb.EyeControls3D(tracking_entity=CAMERA_TARGET, position=start + CAMERA_OFFSET, look_target=start)
     return rrb.Blueprint(
         rrb.Horizontal(
-            rrb.Spatial3DView(origin="/world", name="Run", overrides=overrides),
+            rrb.Spatial3DView(origin="/world", name="Run", overrides=overrides, eye_controls=follow_sensor),
             rrb.Vertical(*side),
             column_shares=[3, 1],
         ),
@@ -105,6 +110,10 @@ def _log_trajectory(run: Run) -> None:
     ]
     rr.log("world/sensor", rr.TransformAxes3D(0.5), static=True)
     rr.send_columns("world/sensor", times, rr.Transform3D.columns(translation=positions, quaternion=run.poses[:, 3:]))
+    # Two invisible points. If the run is there before the view opens (--web-viewer), Rerun ignores the camera position
+    # of the layout and takes 1.5 times the size of what it follows as the distance: this size gives the same one.
+    size = np.linalg.norm(CAMERA_OFFSET) / 1.5
+    rr.log(CAMERA_TARGET, rr.Points3D([[0, 0, -size / 2], [0, 0, size / 2]], radii=0), static=True)
     for axis, (name, color) in enumerate(AXIS_COLORS.items()):
         rr.log(f"position/{name}", rr.SeriesLines(colors=color, names=name), static=True)
         rr.send_columns(f"position/{name}", times, rr.Scalars.columns(scalars=positions[:, axis]))

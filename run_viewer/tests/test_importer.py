@@ -59,6 +59,19 @@ def hidden_by_the_layout(run_json: Path) -> list[str]:
     return hidden
 
 
+def tracked_by_the_camera(run_json: Path) -> list[str]:
+    """The entity that the 3D view of the layout saved by open_in_rerun() follows."""
+    saved = RrdReader(run_json.parent.parent / "saved.rrd")
+    column = "EyeControls3D:tracking_entity"
+    tracked = []
+    for blueprint in saved.blueprints():
+        for chunk in saved.stream(store=blueprint).to_chunks():
+            batch = chunk.to_record_batch()
+            if column in batch.schema.names:
+                tracked += [entity for row in batch[column].to_pylist() for entity in row or []]
+    return tracked
+
+
 def values(rows: list[dict], component: str) -> list:
     return [row.get(component) for row in rows]
 
@@ -78,6 +91,10 @@ def test_rerun_shows_the_run(run_folder: Path) -> None:
         "/position/x",
     } <= rows.keys()
     assert not [entity for entity in rows if "garden" in entity]  # nothing from Rerun's own importers
+
+    [tracked] = tracked_by_the_camera(run_folder / "run.json")
+    assert tracked.startswith("world/sensor/")
+    assert f"/{tracked}" in rows
 
     [whole] = rows["/world/map"]
     assert len(whole["Points3D:positions"]) == 5

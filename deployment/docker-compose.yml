@@ -54,6 +54,7 @@ services:
     network_mode: host
     volumes:
       - "./config/:/config"
+      - "./:/app"
     command: ["mslam", "-c", "/config/mslam.jsonc"]
 
   mslam-viewer:

@@ -181,6 +181,11 @@ alignment refines it, and may refuse it.
 
 ## Features
 
+Order of the items of 2026-12-28, once work on them starts [judgment]: the execution
+times, and steps 1 and 2 of the blocked LiDAR, are small and depend on nothing else.
+The offline test of place recognition (its step 1) comes before the blocked LiDAR's
+steps 3 to 5, because a map on hold needs a way back.
+
 - [ ] Self-localization from camera landmarks, which are keyframes with images
   from a run folder: in localization mode an image of a known place gives the
   pose, at the start and at any time after
@@ -308,6 +313,8 @@ what is left is small:
 - [ ] **msim:** a non-identity extrinsic, for a known truth. The only checks so far
   are unit tests and recordings without ground truth.
 
+**To decide (owner):** whether the last two stay. Proposed: keep only the first.
+
 ### msensor and the simulator
 
 - msensor's clients (LiDAR, IMU, camera) leave gRPC's reconnect backoff at its
@@ -420,7 +427,7 @@ Replays of two recordings with the LiDAR covered for a while, from 18 start time
 - `AGENTS.md` says "Trust is read-only". Proposed: it stays so for the solve, but the
   fit of a scan may decide whether the scan enters the map.
 - Whether step 5 is wanted, or a run without a way back stays Holding until a Reset
-  or a `SetPose`, which mapping refuses today [code].
+  or a `SetPose`, which mapping refuses today [code]. Proposed: step 5.
 
 ## Place recognition from the points
 

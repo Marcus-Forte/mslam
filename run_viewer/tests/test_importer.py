@@ -46,12 +46,17 @@ def open_in_rerun(run_json: Path) -> dict[str, list[dict]]:
 def hidden_by_the_layout(run_json: Path) -> list[str]:
     """The entities that the layout saved by open_in_rerun() does not show."""
     saved = RrdReader(run_json.parent.parent / "saved.rrd")
-    return [
-        str(chunk.entity_path).partition("/overrides")[2].removesuffix("/visualizers")
-        for blueprint in saved.blueprints()
-        for chunk in saved.stream(store=blueprint).to_chunks()
-        if [False] in chunk.to_record_batch().to_pydict().get("EntityBehavior:visible", [])
-    ]
+    hidden = []
+    for blueprint in saved.blueprints():
+        for chunk in saved.stream(store=blueprint).to_chunks():
+            batch = chunk.to_record_batch()
+            # This column alone: Python's own times have no nanoseconds, which the clock of Linux has.
+            if (
+                "EntityBehavior:visible" in batch.schema.names
+                and [False] in batch["EntityBehavior:visible"].to_pylist()
+            ):
+                hidden.append(str(chunk.entity_path).partition("/overrides")[2].removesuffix("/visualizers"))
+    return hidden
 
 
 def values(rows: list[dict], component: str) -> list:

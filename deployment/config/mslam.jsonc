@@ -14,6 +14,7 @@
     "log_level": "info", // trace || debug || info || warning || error
     "map_type": "voxel",
     "remote_scanner": "localhost:50051", // "local" for on-board Mid360, or host:port of a sensor/replay server
+    "runs_folder": "runs",
 
     "preprocessor": {
         "voxel_size": 0.01,

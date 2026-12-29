@@ -15,6 +15,8 @@ RUN cmake --preset ${PRESET} -DBUILD_TESTING=OFF -DMSLAM_COMMIT="${MSLAM_COMMIT}
 # Keep the runtime glibc compatible with the sid-based build image.
 FROM debian:sid-slim AS runtime
 
+WORKDIR /app
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libstdc++6 \
         libfmt12 libjsoncpp26 libspdlog1.17 \

@@ -62,6 +62,7 @@ def blueprint(run: Run) -> rrb.Blueprint:
             column_shares=[3, 1],
         ),
         rrb.TimePanel(timeline=RUN_TIME),
+        rrb.SelectionPanel(state="collapsed"),
     )
 
 

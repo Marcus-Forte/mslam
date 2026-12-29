@@ -1,8 +1,8 @@
 # Backlog
 
-Open work only, checked against the code on 2026-12-26. Finished work and its
-measurements are in `docs/engineering_notes.md` (confidence, IMU extrinsic,
-camera, deskew, trajectory export, saved runs) and
+Open work only, checked against the code on 2026-12-26; newer items carry their
+own date. Finished work and its measurements are in `docs/engineering_notes.md`
+(confidence, IMU extrinsic, camera, deskew, trajectory export, saved runs) and
 `docs/localization_history.md`; more known limits are in `AGENTS.md`, "Known open
 issues".
 
@@ -22,11 +22,17 @@ What is there: readme, "Saving a run", and `docs/arch.md`, "Saved runs". Open:
   end, and whether scans are dropped while 120 MB are written. On the Mac the wait
   was below 0.2 s at real speed, and the copy about 1 ms (engineering notes, "Saved
   runs").
+- [ ] **Images in the 3D view of `run_viewer`** (2026-12-28). Today the image of a
+  keyframe is shown beside the 3D view and follows the time cursor. The pinned
+  Rerun (0.47.0) can also draw it in the 3D view, on a camera frustum at the
+  keyframe's pose: tried with made-up images and a made-up mounting. What is missing
+  is in the run folder: the intrinsics and the mounting pose ([Camera](#camera)).
+  To look at, a nominal value marked as such would do [judgment].
 - Later perhaps: the viewer's Reset offers to save first.
 - Settings that will come from somewhere else than the file and the command line,
   the viewer ([Parameters](#parameters-view-edit-and-save-from-the-viewer)) or a
-  calibration in the recording ([extrinsics](#lidarimu-extrinsics-mid360)), have
-  to be listed in `run.json` like the command line's, or the run is refused.
+  calibration in the recording ([IMU extrinsic](#imu-extrinsic)), have to be listed
+  in `run.json` like the command line's, or the run is refused.
 
 **To decide (owner):**
 
@@ -175,6 +181,11 @@ alignment refines it, and may refuse it.
 
 ## Features
 
+Order of the items of 2026-12-28, once work on them starts [judgment]: the execution
+times, and steps 1 and 2 of the blocked LiDAR, are small and depend on nothing else.
+The offline test of place recognition (its step 1) comes before the blocked LiDAR's
+steps 3 to 5, because a map on hold needs a way back.
+
 - [ ] Self-localization from camera landmarks, which are keyframes with images
   from a run folder: in localization mode an image of a known place gives the
   pose, at the start and at any time after
@@ -189,9 +200,26 @@ alignment refines it, and may refuse it.
   graph. Not started.
 - [ ] Sensor weights (set by the user, adaptive) and a calibrated covariance
   ([below](#sensor-weights-and-a-calibrated-covariance)).
-- [ ] IMU extrinsic: carry it with the recordings, simulate it, time offset
-  ([below](#lidarimu-extrinsics-mid360)).
 - [ ] Camera: intrinsics and mounting pose, on-board camera ([below](#camera)).
+- [ ] Blocked LiDAR: bridge the gap, keep misplaced scans out of the map, find the
+  way back ([below](#blocked-sensors-and-a-map-that-grows-only-when-trusted)). Not
+  started.
+- [ ] Place recognition: a descriptor per keyframe finds a place again without a
+  pose, for the way back after a blocked LiDAR, for localization and for loops
+  ([below](#place-recognition-from-the-points)). Not started.
+- [ ] Execution times in `GetStatus` and the viewer (2026-12-28): the whole scan and
+  each stage, against the 48 ms a scan has. Not started.
+  - The pipeline already times its stages (IMU prediction, deskew, filter, neighbour
+    search, normals, assembly, solve, map insertion, back end), but as sums over the
+    run, which only `bench_slam` reads. Live there are log lines for some of them,
+    and a warning for dropped scans [code].
+  - Publish the last, mean and maximum of the recent scans, because a sum hides the
+    slow scan, with the count of dropped scans and of scans that waited for the IMU
+    in vain.
+  - Log the time of a whole scan against the deadline too: a known gap of
+    MSLAM-REQ-005 (`requirements.md`).
+  - The times may change no result, and stay out of the run folder, which two
+    replays have to write byte for byte alike.
 - [ ] Localization start anywhere in the map from points alone, without a hint
   or a camera. In a house-sized map a config change already does it: 55 of 56
   starts found, none wrong, in 1.2 to 1.6 s at 2 threads on the dev machine
@@ -206,6 +234,7 @@ alignment refines it, and may refuse it.
   - Compare the accepted poses of all hints before taking one: `Localizer` stops
     at the first [code].
   - If the scoring does not scale:
+    [place recognition](#place-recognition-from-the-points),
     [MapClosures](https://github.com/PRBonn/MapClosures) (MIT, C++ with OpenCV;
     matches bird's-eye images of the points, by default in 0.5 m cells) or
     [3D-BBS](https://github.com/KOKIAOKI/3d_bbs) (MIT; branch and bound over the
@@ -239,7 +268,8 @@ alignment refines it, and may refuse it.
   2.5 to 6 mm at 10 m for a 0.2 to 0.5 rad/s change of rate across a scan
   [computed].
   - [ ] Sweep an IMU time offset (-5 to +5 ms) on the walking recordings to
-    decide it. The simulator cannot: its gyro is the instantaneous rate.
+    decide it. The simulator cannot: its gyro is the instantaneous rate. The offset
+    also shifts which samples a scan gets (`ImuScanSynchronizer`).
   - [ ] Then use one convention everywhere. All references move.
 
 ### Localization
@@ -264,7 +294,26 @@ From the step results in `docs/localization_history.md`; none was investigated.
   other walks that leave their map it was 21 of 384 runs. The Lost and recover values
   are untuned, and nothing checks how far the pose ran.
   [Camera landmarks](#self-localization-from-camera-landmarks) would bring the pose
-  back, and so would the start from points alone (under [Features](#features)).
+  back, and so would [place recognition](#place-recognition-from-the-points) or the
+  start from points alone (under [Features](#features)).
+
+### IMU extrinsic
+
+Done: the config key `imu_extrinsic` is applied and set in the shipped configs
+(readme, "IMU extrinsic"). It changed the first-round correction by about 1 %, so
+what is left is small:
+
+- [ ] **Carry it with the data**, so a `.pbscan` replays with the values it was
+  recorded with: a sensor description in msensor, served live and written at the
+  head of a recording, for this and for the camera's intrinsics and mounting pose
+  ([Camera](#camera)). It needs a rule for which wins, the config or the recording,
+  and a warning when they differ. Old recordings have none, which means identity.
+- [ ] **`dense_cloud`:** warn when its extrinsic differs from the one in the
+  trajectory's TUM header, as it does for the deskew mode.
+- [ ] **msim:** a non-identity extrinsic, for a known truth. The only checks so far
+  are unit tests and recordings without ground truth.
+
+**To decide (owner):** whether the last two stay. Proposed: keep only the first.
 
 ### msensor and the simulator
 
@@ -284,6 +333,166 @@ From the step results in `docs/localization_history.md`; none was investigated.
 - Moving vehicles in msim, like the walking people (`people:` in a scene,
   `src/msim/people.py`; the ray caster is time-aware).
 - Not checked: the simulator's camera on Linux (`MUJOCO_GL` egl / osmesa).
+
+## Blocked sensors and a map that grows only when trusted
+
+Two ideas of 2026-12-28 that are one piece of work: what the pose does while the
+LiDAR gives nothing, and what may enter the map afterwards. Nothing is built.
+
+### Where it stands
+
+| Failure | Noticed by | What happens [code] |
+| --- | --- | --- |
+| LiDAR weak in a direction (corridor) | `poorly_constrained` | the IMU decides that direction in the same solve, at a fixed weight |
+| LiDAR covered: scans come, nothing matches | `poorly_constrained`, at the third scan | the pose follows the IMU, but after each scan the velocity goes back to that of the last good one |
+| No scans at all | `scan_age_ms` in `GetStatus`, remote sensor only | no new pose: the scan is the clock of the pipeline |
+| No IMU | `imu_age_ms`, remote sensor only, and a log line | LiDAR alone, without deskew; live, each scan first waits 50 ms for the IMU, longer than the 48 ms to the next scan, so scans are dropped [computed] |
+
+- **Weak is handled, blind is not.** While the LiDAR sees something, the shift to
+  the IMU is part of the solve and needs no switch; better weights are an item of
+  their own ([Sensor weights](#sensor-weights-and-a-calibrated-covariance)). A blind
+  LiDAR and the way back from it need changes to the algorithm.
+- **There is no other sensor to switch to.** The estimator does not use the camera;
+  wheel odometry and GNSS are not started ([Features](#features)).
+- **The map takes everything.** Every registered scan enters the map and a keyframe,
+  whatever its fit [code]. The first scans after a cover enter where the pose has
+  drifted to, the next ones match those, and the flag clears: a second layer of the
+  map, without a warning.
+
+Replays of two recordings with the LiDAR covered for a while, from 18 start times
+(engineering notes, "Covered LiDAR, an experiment"). How many of the 18 end within
+2 cm of the uncovered run:
+
+| Covered for | `odometry` today | `pose_graph` today | `odometry`, trial of steps 2 and 3 |
+| --- | --- | --- | --- |
+| 1 s | 16 | 18 | 18 |
+| 2 s | 4 | 16 | 16 |
+| 3 s | 2 | 12 | 10 |
+| 5 s | 1 | 5 | 3 |
+
+- Today's other runs ended 0.1 to 5 m off. In every one of them the flag had cleared
+  5 to 21 scans after the cover.
+- The pose graph repairs a drift below `loop_search_radius` (2 m) when the path comes
+  back: 28 of 33 such runs, and 0 of 16 with more drift.
+- Partly covered for 5 s (`odometry`, 4 starts): 4 runs recover with half of the view
+  open, 3 with a quarter, 1 with a tenth or less.
+- It happens without a cover too: in `full-house` three scans in a narrow place have
+  no point left after the filters.
+
+### Steps
+
+- [ ] **1. The test:** an option of `bench_slam` that blanks the points of given
+  scans, whole or in part. The program used for the table is not in the repository.
+- [ ] **2. Keep the predicted velocity when nothing matches**, a few lines in
+  `Slam::updateWithPreintegration()`. After 2 s it left 0.36 m of drift instead of
+  1.19 m in `full-house`, 0.25 instead of 0.31 m in `living_room_garden`. For a sensor
+  at rest it was worse from 3 s on (one start), so that case needs its own rule.
+- [ ] **3. States for mapping**, like those of the `Localizer`: *Mapping*, *Holding*
+  (the pose goes on, nothing enters the map or a keyframe) and *Returning* (scans fit
+  the map from before the gap, and enter once enough in a row do).
+  - **Open: what starts Holding.** "Nothing matched" comes too late for a partial
+    cover: with 5 to 10 % of the view left, scans match something wrong.
+    `poorly_constrained` would also stop the map in a corridor (set for all 1375
+    scans in the middle of the simulated one, in a run that ended 1.5 mm from its
+    start), and a low matched fraction would stop it in every new room.
+  - The odometry edge across the gap needs wider sigmas, or the pose graph trusts
+    the blind stretch like any other.
+- [ ] **4. The way back. Step 3 must not ship without it:** a pose that has drifted
+  out of reach never matches again, and 22 of the 25 failed runs with steps 2 and 3
+  ended 20 m to 4 km away. Search around the last trusted pose, in a window that
+  grows with the time, then by
+  [place recognition](#place-recognition-from-the-points). Compare with the map from
+  before the gap only, and check the place, not just the fit ("A Lost pose can be
+  Tracking again at a wrong place", [above](#localization)).
+- [ ] **5. No way back in time:** start a new piece of map and join the two when a
+  place is recognised, instead of holding forever.
+  [MM-LINS](https://github.com/lian-yue0515/MM-LINS) does this for blinded LiDARs,
+  with Scan Context (code without a licence, so to read only).
+- [ ] **6. No scans at all:** say so in the status, publish the IMU's pose
+  meanwhile, and stop waiting 50 ms per scan for an IMU known to be gone.
+- More than a few seconds need another sensor. Wheel odometry is the cheapest
+  [judgment].
+
+**Acceptance [judgment]:**
+
+- A run that never holds equals the references to the last digit. `full-house` will
+  move (0.03 mm in the experiment).
+- Covered for up to 2 s, every run recovers. After that each one recovers or says
+  that it has not, and none maps at a wrong place.
+- The simulated corridor and new rooms are mapped as today.
+- Live equals replay: the states follow from the scans, not from the clock.
+
+**To decide (owner):**
+
+- `AGENTS.md` says "Trust is read-only". Proposed: it stays so for the solve, but the
+  fit of a scan may decide whether the scan enters the map.
+- Whether step 5 is wanted, or a run without a way back stays Holding until a Reset
+  or a `SetPose`, which mapping refuses today [code]. Proposed: step 5.
+
+## Place recognition from the points
+
+Idea of 2026-12-28, after [Scan Context](https://github.com/gisbi-kim/scancontext)
+(Kim and Kim, IROS 2018): each keyframe gets a small descriptor of the shape around
+it, and comparing descriptors finds the place again without a pose. Nothing is
+built.
+
+| Use | Today | With descriptors |
+| --- | --- | --- |
+| After a [blocked LiDAR](#blocked-sensors-and-a-map-that-grows-only-when-trusted) | nothing | candidates for the way back |
+| Localization, start and Lost | one hint and a search window around it, at most the whole map (under [Features](#features)) | ranked hints |
+| Loops | the nearest keyframe within 2 m of the drifted pose, so a loop with more drift is never tried [code] | candidates from the whole run |
+
+### Where it stands
+
+- **The input is there.** `Keyframe::view` is the cloud of everything a keyframe saw,
+  and a run folder has it too, so descriptors can be computed when a run is loaded.
+  Its format does not change.
+- **The descriptor of the paper is a poor fit indoors.** It keeps the highest point
+  of each bin of a polar grid, which is the ceiling. The README of its code says it
+  was made for outdoor clouds. Counting the occupied height slices of a bin works
+  better.
+  Revisits in `full-house` whose first match, or one of the first three, is within
+  1 m (engineering notes, "Finding a keyframe again from its points"):
+
+  | A bin holds | one keyframe | five merged |
+  | --- | --- | --- |
+  | the highest point (the paper) | 30 / 54 % | 53 / 68 % |
+  | the occupied height slices | 47 / 68 % | 74 / 84 % |
+
+- **It proposes, ICP decides.** In `full-house` no threshold kept the wrong places out
+  without losing most of the right ones. The heading of a right match is mostly within
+  a few degrees; the position is only "near this keyframe".
+- **Loops need it least.** The three recordings known to come back to their start have
+  drifted less than 1 m by then (0.9 m on `neighboorhood`), so today's 2 m suffice.
+
+| Code to compare with | Licence | Note |
+| --- | --- | --- |
+| Scan Context | CC BY-NC-SA 4.0, not commercial | the idea is about 200 lines to write ourselves [judgment] |
+| [SOLiD](https://github.com/sparolab/SOLiD) | BSD-3 | made for a narrow field of view, comes with a Mid-360 configuration |
+| [MapClosures](https://github.com/PRBonn/MapClosures) | MIT | bird's-eye images of the points; needs OpenCV |
+| [STD](https://github.com/hku-mars/STD) | GPLv2, commercial use on request | triangles of key points; tried on a Livox Avia |
+
+### Steps
+
+- [ ] **1. A retrieval test on run folders**, offline: a second walk
+  (`full-house-fast` and `living-room-v2` in `full-house`), outdoors
+  (`neighboorhood`), similar rooms (msim's `office`). Compare our own height slices
+  with SOLiD and MapClosures.
+- [ ] **2. The descriptor in the back end**, computed when a keyframe is sealed, from
+  its view and its neighbours'.
+- [ ] **3. Hints for the `Localizer`** and for the way back: the best places in turn,
+  each verified as today. Compare the accepted poses before taking one.
+- [ ] **4. Loop candidates**, beside the radius, only when a recording needs them.
+  From 1 m away the verification needs a coarse stage first: its gate is 0.2 m.
+
+**Acceptance [judgment]:** no wrong place accepted in any run; the same poses to the
+last digit with it off, and at any thread count with it on.
+
+**To decide (owner):**
+
+- What comes first. Proposed: the way back and localization, then loops, whose policy
+  stays as it is by the owner's choice.
+- Our own descriptor or a library. Proposed: decide after step 1.
 
 ## Parameters: view, edit and save from the viewer
 
@@ -475,29 +684,6 @@ tests in `test/test_registration_confidence.cc`, its formulas in `docs/arch.md`,
 - To decide (owner): publish the covariance also for the Euler parametrisation
   of `Pose3D`? It needs the Jacobian of the Euler map, singular at ±90° pitch.
 
-## LiDAR–IMU extrinsics (Mid360)
-
-What is left around the config key `imu_extrinsic` (readme, "IMU extrinsic"). Its
-gain is small on hand-held Mid360 data, about 1 % of the first-round correction
-(`docs/engineering_notes.md`, "IMU extrinsic").
-
-- [ ] **Recordings and protocol:** carry the extrinsic with the data, so a
-  `.pbscan` replays with the values it was recorded with. For example, a
-  sensor-description message in msensor that the sensor server serves,
-  `remote_recorder` writes at the head of the recording, and
-  `playback_publisher` and msim serve back. Old recordings have none, which
-  means identity.
-- [ ] **Precedence:** decide whether the config or the recording wins, and warn
-  on a mismatch.
-- [ ] **`dense_cloud`:** warn when its extrinsic differs from the one in the
-  trajectory's TUM header, as it does for the deskew mode.
-- [ ] **Simulator:** a non-identity extrinsic in msim, for a known truth. The
-  only checks so far are unit tests and recordings without ground truth.
-- [ ] **LiDAR–IMU time offset**, which also shifts the scan/IMU pairing
-  (`ImuScanSynchronizer`). The sweep under "Gyro hold convention" needs it too.
-- [ ] Optional: estimate or check the lever arm from a recording, offline or
-  online. Validate it in the simulator first.
-
 ## Camera
 
 The estimator uses no images; a saved run keeps one per keyframe. What is there:
@@ -506,9 +692,9 @@ The estimator uses no images; a saved run keeps one per keyframe. What is there:
 - [ ] An on-board camera with `"remote_scanner": "local"`: mslam drives only the
   Mid360 there and links no camera driver, so there is nothing to relay.
 - [ ] Intrinsics and the camera's mounting pose: where they live (protocol,
-  recording or config; the same question as for the IMU extrinsic). Needed
-  before any algorithm uses the images, and to draw the image in the 3D view at
-  the sensor's pose.
+  recording or config). Proposed: one sensor description in msensor, with the
+  [IMU extrinsic](#imu-extrinsic). Needed before any algorithm uses the images, and
+  to draw the image in the 3D view at the sensor's pose.
 - [ ] Check on real hardware: a real camera end to end, and that image and scan
   stamps are comparable. `OpenCvCamera` stamps on the host's wall clock (msensor
   `24dbd8b`), which a Mid360 follows only when the host is its PTP master.

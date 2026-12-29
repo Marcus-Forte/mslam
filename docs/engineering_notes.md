@@ -295,6 +295,91 @@ below 5.
   (green LED, LiDAR 96 to 99 % of the pose, the ellipsoid at 3σ x100, a plot
   point per poll). The browser rendering was left to the owner.
 
+### Covered LiDAR, an experiment (2026-12-28)
+
+For backlog.md, "Blocked sensors and a map that grows only when trusted". Nothing
+of it is in the repository.
+
+- **Method.** A scratch program replayed a recording through `SlamPipeline`
+  (`replayThroughPipeline()`, the `test/integration/` configs) with the points of N
+  scans in a row set to zero, as the Mid360 reports a miss, and compared it with
+  the untouched replay. No recording of a really covered sensor exists. Built
+  outside the dev container (x86_64, GCC 14.2): the untouched replays ended within
+  0.25 mm of the references.
+- **Runs.** 10 start scans in `living_room_garden` (20, then 100 to 900) and 8 in
+  `full-house` (100 to 2000). Recovered: the final position is within 2 cm of the
+  untouched replay.
+- **Prototype.** The velocity the IMU predicted is kept when nothing matched
+  (today it goes back to that of the last good scan), and no scan enters the map or
+  the back end from the first one that matched nothing until 5 in a row fit (0.7
+  matched, 0.05 m RMS, the `Localizer`'s values).
+
+Recovered runs, today / prototype:
+
+| Covered for | `living_room_garden`, `mslam.jsonc` | same, `mslam_pose_graph.jsonc` | `full-house`, `mslam.jsonc` | same, `mslam_pose_graph.jsonc` |
+|---|---|---|---|---|
+| 21 scans (1 s) | 8 / 10 of 10 | 10 / 10 of 10 | 8 / 8 of 8 | 8 / 8 of 8 |
+| 42 scans (2 s) | 4 / 9 | 9 / 9 | 0 / 7 | 7 / 8 |
+| 63 scans (3 s) | 2 / 8 | 9 / 8 | 0 / 2 | 3 / 2 |
+| 104 scans (5 s) | 1 / 3 | 4 / 4 | 0 / 0 | 1 / 0 |
+
+Covered for 5 or 10 scans, `living_room_garden` with `mslam.jsonc` recovered in 20 of
+20 runs today.
+
+- **Drift at the end of the cover**, median, today / prototype, after 1, 2, 3 and
+  5 s: 0.16 / 0.08, 0.31 / 0.25, 0.68 / 0.52, 1.67 / 1.41 m in `living_room_garden`;
+  0.36 / 0.11, 1.19 / 0.36, 2.16 / 0.72, 3.58 / 1.69 m in `full-house`. With the
+  sensor nearly still (scan 20, one start) the prototype is better up to 2 s and
+  worse after: 1.38 against 0.32 m at 5 s.
+- **The flag** (`poorly_constrained`) was set at the third covered scan in every run,
+  and cleared 5 to 21 scans after the cover, also in the 49 odometry runs that ended
+  0.09 to 5.2 m off and the 21 pose-graph runs that ended 0.45 to 5.2 m off.
+- **The pose graph** repaired 28 of the 33 runs that odometry left less than 2 m
+  off and none of the 16 it left further off (`loop_search_radius` is 2 m).
+- **Lost for good:** 22 of the prototype's 25 failed odometry runs ended 20 m to
+  4.1 km away. Nothing near the pose is left to match, so the IMU alone moves it.
+- **Partly covered** (`living_room_garden`, `mslam.jsonc`, 5 s, 4 starts): with 5, 10,
+  25 and 50 % of the azimuth left open, 1, 1, 3 and 4 of 4 runs recovered, with the
+  prototype 2, 1, 3 and 4. The scans still match something, so its trigger
+  comes too late.
+- **Untouched replays with the prototype:** `living_room_garden` ended at the same
+  digits. `full-house` moved by 0.03 mm, because scans 1935, 1937 and 1939 have no
+  point left after the filters (`min_distance_to_center` 1 m, `min_intensity` 50).
+  The 30 scans around them (1921 to 1950) keep 0 to 236 points, and whatever is
+  left matches at 100 %: the matched fraction does not show the weakness, the trust
+  flag does.
+
+### Finding a keyframe again from its points, an experiment (2026-12-28)
+
+For backlog.md, "Place recognition from the points". A scratch script (numpy, not in
+the repository) on the keyframes of the two pose-graph replays above.
+
+- **Descriptor.** As in Scan Context: a polar grid of 20 rings and 60 sectors, here
+  up to 10 m, on the keyframe's `view`, levelled with its pose and with its own
+  heading as zero; the distance is the mean cosine distance of the columns, the best
+  over all turns of the grid. Compared: what a bin holds.
+- **Queries.** Each keyframe from the 11th on, against all that are at least 10
+  older. It is a revisit when one of those is within 1 m (loop-corrected poses): 93
+  of the 229 keyframes of `full-house`, 30 of the 75 of `living_room_garden`.
+
+Revisits whose best match, or one of the best three, is within 1 m:
+
+| A bin holds | `full-house`, one keyframe | five merged | `living_room_garden`, one keyframe | five merged |
+|---|---|---|---|---|
+| the highest point (Scan Context) | 30 / 54 % | 53 / 68 % | 63 / 77 % | 73 / 83 % |
+| the number of occupied 0.2 m height slices | 47 / 68 % | 74 / 84 % | 87 / 97 % | 83 / 93 % |
+| the logarithm of the point count | 47 / 67 % | 71 / 84 % | 90 / 97 % | 83 / 90 % |
+
+- "Five merged" is the keyframe with the four before it.
+- The ceiling explains the first row [judgment]: in `full-house` half of the points
+  are 0.9 m or more above the sensor. Leaving out what is more than 0.7 m above it
+  helped in `living_room_garden` (93 % first) and not in `full-house` (23 %).
+- The heading of the right matches is off by 2 to 3 deg (median; a sector is 6 deg).
+- **No threshold on the distance replaces a check.** With one that lets no wrong
+  place through, 24 % of the revisits in `full-house` are left with the height
+  slices of five merged keyframes, 3 % with the highest point.
+- Not tried: a second walk, outdoors, similar rooms, SOLiD, MapClosures.
+
 ### Camera (simulator, recordings, viewer, relay)
 
 Done 2026-12-22 / 2026-12-23 (PRs #8, #11 and #12, msensor PR #1), moved from
@@ -601,7 +686,7 @@ Built on 2026-12-25. User docs: `run_viewer/README.md`.
 
 ### IMU extrinsic
 
-- IMU extrinsic (2026-12-20; readme "IMU extrinsic", `docs/arch.md` "Frames", open points in backlog.md "LiDAR–IMU extrinsics (Mid360)"): optional top-level `imu_extrinsic` (`translation` m, `rotation` roll/pitch/yaw rad, `R = Rx*Ry*Rz`, the IMU's pose in the LiDAR frame; Mid-360 nominal `[0.011, 0.02329, -0.04412]`, no rotation; set in `config/mslam.jsonc` and `deployment/config/mslam.jsonc` since 2026-12-20, not in any `test/integration/` config: the simulator has no lever arm and the integration configs keep the references). `ImuToLidar` (`ImuExtrinsic.hh/.cc`) converts each sample where it enters (`SlamPipeline::pushImu`, `DenseCloudBuilder::pushImu`; `SlamPipeline::reset()` resets it): `omega_L = R omega_I`, `f_L = R f_I - (omega_dot x r + omega_L x (omega_L x r)) / imu_acceleration_scale` (MINUS: r is the IMU's position in the LiDAR frame), `omega_dot` the backward difference, none across a gap over 50 ms. The state stays in the LiDAR frame, so nothing downstream knows about it. Absent key = samples untouched: keep that path bit-identical (checked 2026-12-20: `bench_slam` poses and `--tum` files of `mslam.jsonc` and `mslam_pose_graph.jsonc` equal the binary before the change). Measured gain is about 1 % of the first-round correction (x86-64 GCC 15: `living_room_garden` 4.442 -> 4.414 mm, `full-house` 5.622 -> 5.529, `full-house-fast` 9.383 -> 9.343; final poses move under 1 mm) and it does not let `kImuWeight` rise. Tests `test_imu_extrinsic`, `SlamPipelineImuExtrinsic.*`, and cases in `test_json_config`, `test_trajectory_export`, `test_dense_cloud`.
+- IMU extrinsic (2026-12-20; readme "IMU extrinsic", `docs/arch.md` "Frames", open points in backlog.md "IMU extrinsic"): optional top-level `imu_extrinsic` (`translation` m, `rotation` roll/pitch/yaw rad, `R = Rx*Ry*Rz`, the IMU's pose in the LiDAR frame; Mid-360 nominal `[0.011, 0.02329, -0.04412]`, no rotation; set in `config/mslam.jsonc` and `deployment/config/mslam.jsonc` since 2026-12-20, not in any `test/integration/` config: the simulator has no lever arm and the integration configs keep the references). `ImuToLidar` (`ImuExtrinsic.hh/.cc`) converts each sample where it enters (`SlamPipeline::pushImu`, `DenseCloudBuilder::pushImu`; `SlamPipeline::reset()` resets it): `omega_L = R omega_I`, `f_L = R f_I - (omega_dot x r + omega_L x (omega_L x r)) / imu_acceleration_scale` (MINUS: r is the IMU's position in the LiDAR frame), `omega_dot` the backward difference, none across a gap over 50 ms. The state stays in the LiDAR frame, so nothing downstream knows about it. Absent key = samples untouched: keep that path bit-identical (checked 2026-12-20: `bench_slam` poses and `--tum` files of `mslam.jsonc` and `mslam_pose_graph.jsonc` equal the binary before the change). Measured gain is about 1 % of the first-round correction (x86-64 GCC 15: `living_room_garden` 4.442 -> 4.414 mm, `full-house` 5.622 -> 5.529, `full-house-fast` 9.383 -> 9.343; final poses move under 1 mm) and it does not let `kImuWeight` rise. Tests `test_imu_extrinsic`, `SlamPipelineImuExtrinsic.*`, and cases in `test_json_config`, `test_trajectory_export`, `test_dense_cloud`.
 
 #### Lever arm: size, effect and the `kImuWeight` sweep (2026-12-19 / 2026-12-20)
 

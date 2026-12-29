@@ -83,7 +83,7 @@
     //     "odometry_sigma_translation": 0.05,  // m
     //     "odometry_sigma_rotation": 0.01,     // rad
     //     "optimizer_iterations": 20,
-        "synchronous": true                 // true: back end inline (deterministic replays)
+        "synchronous": false                 // true: back end inline (deterministic replays)
     }
 
     // Localization against a saved map (readme, "Localization"). Read in every

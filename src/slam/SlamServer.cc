@@ -1,9 +1,9 @@
 #include "mslam/slam/SlamServer.hh"
 
-#include "camera_service.hh"
 #include "mslam/slam/CameraRelay.hh"
 #include "mslam/slam/Conversion.hh"
 #include "mslam/slam/server/StatusConversion.hh"
+#include "sensor_services.hh"
 
 #include <chrono>
 #include <cmath>

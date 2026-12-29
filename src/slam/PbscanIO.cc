@@ -1,8 +1,10 @@
 #include "mslam/slam/PbscanIO.hh"
 
+#include "msensor/conversions/camera_conversions.hh"
 #include "msensor/conversions/lidar_imu_conversions.hh"
 #include "msensor/recorder/scan_player.hh"
-#include "mslam/slam/CameraFrames.hh"
+
+#include <utility>
 
 namespace mslam {
 
@@ -63,9 +65,11 @@ void replayRecording(
     } else if (entry.entry_case() == sensors::RecordingEntry::kScan) {
       on_scan(msensor::fromProtobuf(entry.scan()));
     } else if (on_frame &&
-               entry.entry_case() == sensors::RecordingEntry::kCamera &&
-               isUsableFrame(entry.camera())) {
-      on_frame(toCameraFrame(entry.camera()));
+               entry.entry_case() == sensors::RecordingEntry::kCamera) {
+      auto frame = msensor::fromProtobuf(entry.camera());
+      if (!frame.jpeg.empty()) {
+        on_frame(std::move(frame));
+      }
     }
   }
 }

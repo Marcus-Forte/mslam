@@ -60,7 +60,7 @@
         // otherwise a value other than 1 logs a warning and runs sequentially.
         // 8 was the fastest on the 28-thread dev machine (2026-11-25); 0 (all
         // threads) was slower, so prefer an explicit count.
-        "num_threads": 1,
+        "num_threads": 4,
         // Estimator (optional, default "odometry" = LiDAR-inertial odometry only):
         //   "odometry": the odometry alone
         //   "pose_graph": the same odometry plus keyframes, loop closure and a

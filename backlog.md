@@ -100,7 +100,8 @@ alignment refines it, and may refuse it.
   become the images of keyframes. They carry no intrinsics or mounting pose [code].
 - **A camera knows a place only when it faces about the same way**, while the
   Mid360 sees all around. An aisle has to be mapped in both directions to be
-  known in both.
+  known in both. Images of later visits could add the other one
+  ([below](#a-map-that-captures-the-space)).
 
 ### Steps
 
@@ -207,6 +208,9 @@ steps 3 to 5, because a map on hold needs a way back.
 - [ ] Place recognition: a descriptor per keyframe finds a place again without a
   pose, for the way back after a blocked LiDAR, for localization and for loops
   ([below](#place-recognition-from-the-points)). Not started.
+- [ ] A map that captures the space (2026-12-29): beside the points, what is empty,
+  what moves, what it looks like, and the images of later visits, all from saved runs
+  ([below](#a-map-that-captures-the-space)). Not started.
 - [ ] Execution times in `GetStatus` and the viewer (2026-12-28): the whole scan and
   each stage, against the 48 ms a scan has. Not started.
   - The pipeline already times its stages (IMU prediction, deskew, filter, neighbour
@@ -493,6 +497,116 @@ last digit with it off, and at any thread count with it on.
 - What comes first. Proposed: the way back and localization, then loops, whose policy
   stays as it is by the owner's choice.
 - Our own descriptor or a library. Proposed: decide after step 1.
+
+## A map that captures the space
+
+Idea of 2026-12-29; nothing is built. `map.ply` answers one question: where exactly
+the sensor is, once the place is roughly known. What else can a map hold, for later
+runs that localize in it and for people who look at it? The file format is not open:
+it stays the [run folder](#saved-runs) (others were compared at commit `6c0a277`).
+
+**Principle [judgment]: keep what was seen and from where, compute the rest.** The run
+folder keeps it: keyframes with a pose, a cloud and an image, and the edges between
+them. So the folder is the map, and `map.ply` is one form of it. Other forms answer
+other questions, and each can be deleted and computed again, with a better method or
+after another visit.
+
+| A question to the map | What answers it | Today |
+| --- | --- | --- |
+| Where exactly am I? | points with normals | `map.ply` |
+| Which place is this? | images with a pose, descriptors of the points | the images are in the folder, unused; planned: [camera landmarks](#self-localization-from-camera-landmarks), [place recognition](#place-recognition-from-the-points) |
+| Is it empty there, or was it never seen? | a grid of occupied, empty and unknown cells | nothing |
+| Does this stay, or does it move? | the same grid, over time and over several visits | nothing |
+| What does it look like from there? | a coloured dense cloud, a mesh, a Gaussian splat | one image per keyframe, without calibration |
+| What is it? | names: room, door, shelf | nothing |
+
+### Where it stands
+
+- **Localization uses one file of the folder.** `--map <folder>` takes its `map.ply`;
+  the keyframes, their clouds and their images are not read [code].
+- **The map knows only what was hit.** A point has a position, an intensity and a
+  normal, but not when or from where it was seen [code]. Empty space and space never
+  looked at are the same, and a person who walked by is as solid as a wall.
+- **Localization cannot tell them apart either:** a scan point that matches nothing
+  counts the same where the map is empty and where it ends [code].
+- **A run that localizes adds nothing.** It makes no keyframes [code], so what it saw
+  from another side, or in another light, is lost to the next run.
+- **Real images to try this on** exist since 2026-12-29: `living-room-with-camera`,
+  63 s with 629 frames, stamped within the time of the scans. A run of it has an image
+  for each of its 137 keyframes: 14 MB of images, 16 MB of keyframe clouds and 4 MB of
+  `map.ply`, from a recording of 223 MB.
+
+### What images from known positions can do for localization
+
+From the simplest to the hardest [judgment]:
+
+1. **Find the place:** the image of a keyframe as a
+   [landmark](#self-localization-from-camera-landmarks). It works near the mapped path,
+   facing about the same way.
+2. **Find it from other directions too.** Either later visits add their images (step 2),
+   or views are rendered from the map where no photo was taken. In
+   [a comparison of map forms](https://arxiv.org/abs/2408.11966), this many images of
+   the way back were localized:
+
+   | Mapped with | Found in the photos | Found in rendered views |
+   | --- | --- | --- |
+   | a front camera | 4 % | 33 % (mesh) |
+   | a front and a side camera | 39 % | 75 % (NeRF) |
+
+   So rendering helps, but a second walk or a second camera comes first [judgment].
+3. **Hold the pose where the points cannot**, as along a corridor. The map keeps an
+   image patch with each point and the live image is aligned to the patches, as in
+   [FAST-LIVO2](https://github.com/hku-mars/FAST-LIVO2) (GPLv2). That is a camera term
+   in the estimator, which the landmarks leave out on purpose: not before 1 works.
+
+### Steps
+
+- [ ] **1. Occupied, empty, never seen.** A tool beside `dense_cloud` follows the rays
+  of a run through a grid, from the sensor to each point. It needs the recording, but
+  no camera.
+  - First a test, offline: can the grid tell a wrong place? There, scan points should
+    fall into cells known to be empty [judgment]. `full-house-fast` in the `full-house`
+    map gives wrong places ([Localization](#localization)); `living-room-v2` is
+    tracked in the same map to its end.
+  - Then what moves: a cell seen filled and later empty. The points to align to can
+    leave it out, for scenes that change (readme, "Limits"). msim's `office`, with and
+    without its people, has the truth; moved furniture needs a new recording. To
+    compare with: [DUFOMap](https://github.com/KTH-RPL/dufomap) (BSD-3), which shows an
+    example with a Mid360.
+  - A slice of the grid is a floor plan for path planning.
+- [ ] **2. Later visits add to the map.** A run that localizes saves keyframes too,
+  while it is Tracking: pose in the map frame, cloud, image. Each visit stays a folder
+  of its own, because a saved run never changes, and its `run.json` already names the
+  map it used, with the hash. `--map` then takes a map and its visits. The points to
+  align to stay those of the first run, and no graphs are merged. It pays off once
+  landmarks are read from the folder.
+- [ ] **3. What it looks like.** Needs the intrinsics and the mounting pose
+  ([Camera](#camera)).
+  [direct_visual_lidar_calibration](https://github.com/koide3/direct_visual_lidar_calibration)
+  finds the mounting pose without a target, also for LiDARs like the Mid360.
+  - Colour for `dense_cloud` from the images, and an export of images, poses and points
+    in [COLMAP's format](https://colmap.github.io/format.html). Existing tools make a
+    Gaussian splat of that, for example
+    [Brush](https://github.com/ArthurBrussee/brush) (Apache-2.0, also on a Mac).
+  - First to look at, then as rendered views for the landmarks.
+- Later, when something needs them: names of rooms and things, in layers above the
+  geometry, as [Hydra](https://github.com/MIT-SPARK/Hydra) (BSD-2) builds them.
+
+**Acceptance [judgment]:**
+
+- The grid flags the wrong places of `full-house-fast`, and none of the 1465 scans of
+  `living-room-v2`.
+- Every new form is optional: without it a run opens and localizes as today, with the
+  same poses to the last digit.
+
+**To decide (owner):**
+
+- What the map is for besides localization: path planning (the grid), looking at it (a
+  splat) or finding things in it (names). That sets the order. Proposed: the grid
+  first, because it needs no camera and may help localization as well.
+- Whether the recording belongs to the map. The folder has averaged clouds and one
+  image per keyframe; the grid, the colours and a splat need every point and frame.
+  Proposed: yes, for a map worth keeping (3.5 MB per second with a camera).
 
 ## Parameters: view, edit and save from the viewer
 

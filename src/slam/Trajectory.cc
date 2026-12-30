@@ -262,6 +262,36 @@ Trajectory::findNearest(std::uint64_t timestamp_ns, std::uint64_t max_diff_ns,
   return below ? below : above;
 }
 
+std::optional<Eigen::Affine3d>
+Trajectory::poseAt(std::uint64_t timestamp_ns, std::uint64_t max_gap_ns) const {
+  const auto above = index_.lower_bound(timestamp_ns);
+  if (above == index_.end()) {
+    return std::nullopt;
+  }
+  const Eigen::Affine3d last = rows_[above->second].pose();
+  if (above->first == timestamp_ns) {
+    return last;
+  }
+  if (above == index_.begin()) {
+    return std::nullopt;
+  }
+  const auto below = std::prev(above);
+  const std::uint64_t gap_ns = above->first - below->first;
+  if (gap_ns > max_gap_ns) {
+    return std::nullopt;
+  }
+  const Eigen::Affine3d first = rows_[below->second].pose();
+  const double share = static_cast<double>(timestamp_ns - below->first) /
+                       static_cast<double>(gap_ns);
+  const Eigen::Quaterniond from(Eigen::Matrix3d(first.linear()));
+  const Eigen::Quaterniond to(Eigen::Matrix3d(last.linear()));
+  Eigen::Affine3d pose = Eigen::Affine3d::Identity();
+  pose.linear() = from.slerp(share, to).toRotationMatrix();
+  pose.translation() =
+      (1.0 - share) * first.translation() + share * last.translation();
+  return pose;
+}
+
 Trajectory parseTrajectoryCsv(std::istream &input, const std::string &source) {
   std::string text;
   if (!std::getline(input, text)) {

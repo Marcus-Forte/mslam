@@ -1258,6 +1258,8 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
   farther than that from the sensor (default 0: off), `--every <n>` uses every
   n-th scan that has a pose, `--no-deskew` keeps the points as recorded. A
   threshold at or below 0 disables its test.
+- `--color <camera.jsonc>` colours the points, see
+  ["Colours from the camera"](#colours-from-the-camera).
 - With the CSV the seed scans (the first `SlamPipeline::kInitScans`, 10) have no
   row: the pipeline puts them into the map at the identity pose without
   registering them, so they are not in the cloud. The TUM file has them as
@@ -1290,6 +1292,38 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
     ground-truth poses on noise-free data the planes are 0.04 mm thick.
   - Mixing the modes is the largest error, hence the warning: 11.75 mm against
     5.37 mm (median) on `full-house-fast`.
+
+### Colours from the camera
+
+With `--color` the points get the colour of the camera image that shows them, if
+the recording has camera frames (`remote_recorder` records them). The PLY then has
+`red green blue` beside the intensity, and the browser viewer opens it in colour:
+
+```bash
+build/gcc/dense_cloud runs/living --color config/camera_placeholder.jsonc -o color.ply
+```
+
+**The calibration in the repository is a placeholder.** The camera has not been
+calibrated: `config/camera_placeholder.jsonc` has rough values, with the camera in
+the LiDAR's centre. Good enough to look at, but colours bleed over edges. The file
+holds the image size, `fx fy cx cy` (pinhole, no lens distortion), the camera's
+position and attitude in the LiDAR frame and the time offset of its stamps; what
+each one means is in its comments. Every key is required. The values count for one
+camera pipeline only (size, crop, focus, flip), and images of another size than the
+file says are refused. The values used are written into the PLY header.
+
+- Each scan takes the one frame nearest in time, at most 100 ms away, and the
+  camera's pose at that time from the trajectory.
+- **Points that this frame does not show are left out.** The camera sees far less
+  than the LiDAR, so the cloud is much smaller: about a tenth of the points on
+  `living-room-with-camera`.
+- It is not tested whether something hides a point from the camera. That is right
+  for a camera close to the LiDAR, and wrong at edges for one further away.
+- `--voxel` thins the coloured points.
+- It needs a TUM trajectory, as a run folder has. The CSV is refused.
+- The summary line `color:` counts the frames used, the unreadable ones, those
+  outside the trajectory, the scans without a frame and the points in view. If no
+  point gets a colour, no file is written.
 
 ## Trajectory export (TUM)
 

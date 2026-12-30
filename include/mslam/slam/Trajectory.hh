@@ -60,6 +60,12 @@ public:
   std::optional<std::size_t> findNearest(std::uint64_t timestamp_ns,
                                          std::uint64_t max_diff_ns,
                                          std::span<const char> used) const;
+  /// The pose at any time from the two rows around it: the translation linear,
+  /// the rotation slerped. nullopt before the first row, after the last one,
+  /// and between two rows more than @p max_gap_ns apart. The time is that of
+  /// the poses only with TrajectoryStamp::ScanEnd.
+  std::optional<Eigen::Affine3d> poseAt(std::uint64_t timestamp_ns,
+                                        std::uint64_t max_gap_ns) const;
 
   TrajectoryStamp stamp() const { return stamp_; }
   void setStamp(TrajectoryStamp stamp) { stamp_ = stamp; }

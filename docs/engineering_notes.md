@@ -407,6 +407,13 @@ estimator, and the poses of every recording stay equal to the last digit.
   the camera off, on, on with one viewer, and on with clients that connect and
   disconnect 2599 times plus two that never read; 701 of 701 frames relayed,
   byte-identical.
+- A real camera (2026-12-30, `living-room-with-camera`, Pi camera, 1536x864): 629
+  frames 100 ms apart, no gap in the sequence numbers. The stamps are on the clock
+  of the scans, about 7 ms early against the gyro. A run of it (`--save-run`) has an
+  image for each of its 137 keyframes. 451 of the frames were taken while turning
+  faster than 0.3 rad/s, and many are blurred.
+- msim's camera renders on Linux without a screen with `MUJOCO_GL=osmesa`
+  (`libosmesa6`, 2026-12-30); `egl` not tried.
 - The viewer's Docker image needs `opencv-python-headless`: `opencv-python`
   needs `libxcb`, which the slim image lacks. Checked against a live `mslam`.
 
@@ -443,6 +450,43 @@ estimator, and the poses of every recording stay equal to the last digit.
 ### `dense_cloud`
 
 - `dense_cloud` (`src/dense_cloud.cc`, built by default, not installed) writes a dense point cloud from a recording and a trajectory, no SLAM: `build/gcc/dense_cloud -c <config.jsonc> -t <trajectory> -o <out.ply> [--voxel m] [--min-distance m] [--max-distance m] [--min-intensity v] [--every n] [--no-deskew] [--deskew-translation on|off] [--max-time-diff ms] <recording.pbscan>`. `-t` is either the `bench_slam --trajectory` CSV or the TUM file of `--tum` / `mslam -t`, told apart by content (`parseTrajectory()`: first line with commas and `timestamp_ns` = CSV); one internal `Trajectory` (rows with a pose, a `TrajectoryStamp` ScanStart/ScanEnd, the TUM header's `# deskew = <token>`). CSV: keyed by the header stamp, exact match, odom frame, no seed rows. TUM: keyed by the scan END (`ImuScanSynchronizer::scanEndTimestamp`), exact else the nearest unused row within `--max-time-diff` (default 1 ms), a row serves one scan only, refused when `points_per_second` is 0, seed rows are deskewed and emitted. Each scan is deskewed as `Preprocessor::process` does, range/intensity filtered per point (no per-scan voxel), moved by its pose and streamed into a PLY (`PlyPointCloudWriter`, header count patched at the end), so the cloud is never in memory. Use the same config as the trajectory's run (IMU pairing, deskew, filters). Exact (0,0,0) misses are never emitted, in any mode (the rotation-only path drops them in its filter loop; since 2026-12-07 `--min-distance 0` no longer keeps them). `--deskew-translation` (default `preprocessor.deskew_translation`, which is on for a config file without the key since 2026-12-08, so for the integration configs; needs deskew, imu, `points_per_second`) runs the online translation path (`selectRawPoints()` + `deskewSelected()`, `Deskew.hh`) with the velocity from the trajectory: `chordMotion()` = `R_k^T (p_k - p_{k-1}) / (t_k - t_{k-1})` from the previous ROW, only when `t_k - t_{k-1}` is in (0, 1.5 x `N / points_per_second`], else rotation only for that scan (counted); gyro bias zero (a trajectory has none), speed limited by `kMaxDeskewSpeed`; the chord is exact for constant velocity, off by at most `a T^2 / 8`. The three modes are compared: `DenseCloudParameters::deskewMode()` gives the dense cloud's own token with the rule of the TUM header plus `points_per_second > 0` (`deskewed = deskew && with_imu && points_per_second > 0`; `translation` if deskewed and `deskew_translation`, else `rotation-only` if deskewed, else `off`), computed in `dense_cloud.cc` from the final parameters after the command-line overrides, and `trajectoryModeWarning(trajectory, dense_mode)` warns (one line on stderr naming both modes, what goes wrong and the option of the trajectory's mode: `--deskew-translation on` for translation, `--deskew-translation off` for rotation-only, `--no-deskew` for off; when the dense cloud is off it says to leave `--no-deskew` out) when the header token is one of the three and differs. Translation poses are at the scan end, rotation-only poses carry the translation about mid-scan, `off` poses are a scan average. CSV, foreign TUM files and an unknown token say nothing. Summary lines: `scans:`, `match:` (exact / near / unmatched rows), `deskew:` (translated / rotation_only / velocity_clamps), `imu sync:`, `points:`, `out:`. Logic: `DenseCloud.cc` (`slam`: `parseTrajectory`, `Trajectory`, `chordMotion`, `DenseScanProcessor`, `GlobalVoxelFilter`, `DenseCloudBuilder` with the real `ImuScanSynchronizer`), `DenseCloudExport.cc` (`slam_dense`: replay glue), `PlyPointCloudWriter` and `replayRecording` in `PointCloudIO.cc` (`slam_io`); tests `test_dense_cloud` (TUM matching, the constant-velocity flight through landmarks to 1e-4 m with translation on and about v x tau off, gap fallback, misses). Verified 2026-12-05 (rotation-only deskew, before the 2026-12-08 default flip; the counts are the same with the translation default, see "References (2026-12-08, ...)": 3623947 and 3674892 points kept) (dev container, aarch64, GCC 16) on `living_room_garden` with `test/integration/mslam.jsonc`: 1119 scans, 10742400 points read, 3623947 kept, 58 MB, 0.3 s; every point of that run's `--save-map` map (163439) is in the dense cloud within 2 µm once the 10 seed scans are added at the identity pose (`--no-deskew --min-intensity 0` with a trajectory of identity rows for their timestamps), so the tool reproduces the pipeline's deskew, pairing and transform exactly (with the rotation-only deskew: with the translation deskew the offline velocity is the trajectory's chord, not the online IMU prediction, so this match is not expected to the micrometre and was not measured); re-run 2026-12-07 after the TUM/translation work: same counts (the config's `min_distance_to_center` already dropped the misses). `mslam_pose_graph.jsonc` with `--deskew-translation on --tum` then `dense_cloud` with translation on: 1129 of 1129 scans exact, 1128 translated, 1 rotation-only (the first row), 0 clamps, 10838400 read, 3674892 kept (the same count as the rotation-only pair, since the minimum distance is tested on the raw points in both). Sharpness (2026-12-07, dev container aarch64 GCC 16, `test/integration/mslam.jsonc` unless noted, each dense cloud in the mode of its trajectory unless noted; "on" = `bench_slam --deskew-translation on --tum` then `dense_cloud --deskew-translation on`): `test/plane_thickness.py` (run on the macOS host with `uv run`, the container has no numpy) takes as thickness the standard deviation along the PCA normal of the neighbours within 0.1 m of 20000 fixed query points, over the patches planar in every compared cloud; median / p90. Simulator `two_rooms` (measured pattern, 829 scans, noise-free; 4821 patches planar in all four clouds): ground-truth poses (msim `--gt-log` converted to TUM) with translation deskew 0.04 / 0.07 mm, the same poses rotation only 6.26 / 11.00 mm, the SLAM's translation-run trajectory with translation deskew 0.20 / 0.73 mm, its rotation-only run rotation only 0.87 / 3.80 mm. `full-house-fast` (odometry; 7305 patches with three clouds): on 5.37 / 7.12 mm, off 6.51 / 9.26 mm (1.215 times thicker at the median), the translation trajectory built WITHOUT the offline translation deskew (the mismatch the warning is for) 11.75 / 14.32 mm; at 0.05 m radius (on and off only) 5.05 against 5.94 mm. `living_room_garden` with `mslam_pose_graph.jsonc` (15644 patches): on 4.67 / 7.22 mm, off 4.38 / 8.90 mm, median ratio 0.983 (the median patch is at the sensor's noise floor, the worst decile gains). With the right mode the deskew model is not the limit (ground truth + translation is 0.04 mm on noise-free data); the pose estimate is, and mixing modes is the largest error, hence the warning. The patch set depends on which clouds are compared (on and off alone: 14832 patches, medians 5.91 mm on and 8.22 mm off on `full-house-fast`), so compare numbers from the same command. Not measured: accuracy against ground truth on real recordings (the simulator numbers above are the only check against truth). `neighboorhood.pbscan` (CSV, 2026-12-05): 57062400 read, 26971170 kept, 432 MB, 1.6 s, memory flat.
+
+- Files (since 2026-12-30; the paragraph above still names `DenseCloud.cc` and the
+  old, long `dense_cloud.cc`, which were split up). Everything is in
+  `slam/dense/`; `src/dense_cloud.cc` is only the entry point.
+  - Library `slam_dense`: `DenseCloudParameters`, `DenseCloudBuilder` (recording
+    against trajectory, with `chordMotion()`), `DenseScanProcessor` (one scan),
+    `GlobalVoxelFilter`, `DenseCloudExport` (recording to PLY), `CloudColorizer`,
+    `JpegImage`. `slam` no longer holds any of it.
+  - Built with the tool only: `DenseCloudArguments` (command line),
+    `DenseCloudInputs` (run folder, config, trajectory, calibration),
+    `DenseCloudReport` (PLY header lines, errors about an empty cloud, summary).
+- Colours (`--color`, 2026-12-30; user docs: readme, "Colours from the camera").
+  `CloudColorizer` (library `slam_dense`) colours each scan from the frame nearest
+  to its middle, with the camera's pose from `Trajectory::poseAt()`. A cloud waits
+  for the first newer frame, at most 1 s of recording. The images are decoded with
+  libjpeg, already in the dev image (`libjpeg-dev`). Tests: `test_cloud_colorizer`,
+  `test_camera_config`, `DenseCloudColor.*`.
+  - The calibration is a file of its own, not a key of the SLAM config: a saved run
+    has its own copy of that config, which never changes, so a better calibration
+    would not reach the runs that exist.
+  - The voxel thinning runs after the colours. Before them, a point the camera does
+    not see could take the voxel of one that it sees.
+  - Without `--color` the file is byte-identical to the one of the build before
+    (`living-room-with-camera`, 9.2 M points).
+  - *The projection is right.* msim's `fab_loop` with a camera mounted at (0.05,
+    0.03, -0.04) m, yaw 5, pitch -3, roll 2 degrees, coloured with that calibration
+    and the ground truth: the floor's points correlate 0.816 with the floor's
+    image. It is 0.23 with the mounting left at 0. Moving `cx` or `cy` by 1.5
+    pixels, or the time by 7.5 ms, to either side lowers it.
+  - *Real camera*, `living-room-with-camera`: 628 of 629 frames used, 967 k of
+    9.19 M points in view (10.5 %), 2.6 s against 0.6 s without colours (x86-64,
+    4 cores).
+  - *The placeholder* comes from that recording: the rotation between frames seen in
+    the images (essential matrix) against the integrated gyro. Tried from 700 to
+    1400 pixels, the focal length fits best at 1100 to 1200, the camera's axes are
+    within about 2 degrees of the LiDAR's and the stamps are about 7 ms early. The
+    position cannot be found this way and is 0. At 2 m, 5 cm are 28 pixels.
 
 ### Trajectory export (TUM)
 

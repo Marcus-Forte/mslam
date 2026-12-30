@@ -73,6 +73,9 @@ std::uintmax_t writePlyPointCloud(const std::filesystem::path &path,
                                   const PointCloud &cloud,
                                   std::span<const std::string> comments = {});
 
+/// Whether the points of a PlyPointCloudWriter have a colour.
+enum class PlyColors { None, PerPoint };
+
 /**
  * @brief Writes a binary PLY of unknown length without holding it in memory.
  *
@@ -84,6 +87,9 @@ std::uintmax_t writePlyPointCloud(const std::filesystem::path &path,
  * ignored by every PLY reader that splits header lines on whitespace
  * (PLYLoader, `viewer/`, readPlyPointCloud()), where leading zeros could be
  * taken for an octal number by a C reader.
+ *
+ * With PlyColors::PerPoint each row also has `property uchar red green blue`
+ * after the floats.
  *
  * The file is complete only after finish(); until then its count is 0. Not
  * copyable. Not thread-safe.
@@ -102,11 +108,14 @@ public:
   /// \throws std::invalid_argument for a comment with a newline (no file is
   ///         created).
   explicit PlyPointCloudWriter(const std::filesystem::path &path,
-                               std::span<const std::string> comments = {});
+                               std::span<const std::string> comments = {},
+                               PlyColors colors = PlyColors::None);
 
   /// Appends @p points. \throws std::runtime_error if the stream fails, if
   /// the count would exceed kMaxPoints, or after finish().
-  void write(std::span<const Point> points);
+  /// \throws std::invalid_argument unless there is one of @p colors for each
+  /// point with PlyColors::PerPoint, and none without.
+  void write(std::span<const Point> points, std::span<const Rgb> colors = {});
 
   /// Writes the final count and closes the file; returns its size in bytes.
   /// \throws std::runtime_error if the stream fails, or if called twice.
@@ -117,7 +126,9 @@ public:
 
 private:
   std::filesystem::path path_;
+  PlyColors colors_;
   std::ofstream out_;
+  std::vector<char> rows_; ///< the rows of one write() with colours
   std::uint64_t count_ = 0;
   std::uintmax_t count_offset_ = 0; ///< where the count field starts
   std::uintmax_t header_size_ = 0;

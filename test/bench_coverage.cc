@@ -7,9 +7,10 @@
 // much of each scan lies on a map".
 #include "PipelineReplay.hh"
 #include "mslam/map/VoxelHashMap.hh"
-#include "mslam/slam/DenseCloud.hh"
 #include "mslam/slam/PbscanIO.hh"
 #include "mslam/slam/PlyIO.hh"
+#include "mslam/slam/dense/DenseCloudBuilder.hh"
+#include "mslam/slam/dense/DenseCloudParameters.hh"
 #include "mslam/utils/CommandLine.hh"
 
 #include <spdlog/sinks/stdout_color_sinks.h>

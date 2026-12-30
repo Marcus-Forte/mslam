@@ -1,4 +1,5 @@
 add_library(mslam_config
+CameraConfig.cc
 ConfigChecks.cc
 Configuration.cc
 JsonConfig.cc

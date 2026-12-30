@@ -1,11 +1,15 @@
 #include "DeskewScan.hh"
+#include "JpegEncode.hh"
 #include "mslam/slam/PlyIO.hh"
 
-#include "mslam/slam/DenseCloud.hh"
-#include "mslam/slam/DenseCloudExport.hh"
 #include "mslam/slam/Deskew.hh"
 #include "mslam/slam/ImuExtrinsic.hh"
 #include "mslam/slam/Transform.hh"
+#include "mslam/slam/dense/DenseCloudBuilder.hh"
+#include "mslam/slam/dense/DenseCloudExport.hh"
+#include "mslam/slam/dense/DenseCloudParameters.hh"
+#include "mslam/slam/dense/DenseScanProcessor.hh"
+#include "mslam/slam/dense/GlobalVoxelFilter.hh"
 
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_recorder.hh"
@@ -15,11 +19,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -403,6 +409,22 @@ TEST(GlobalVoxelFilter, KeepsTheFirstPointOfEachVoxelAcrossClouds) {
   EXPECT_EQ(filter.occupiedVoxels(), 4U);
 }
 
+TEST(GlobalVoxelFilter, KeepsTheColorOfEachPointItKeeps) {
+  mslam::GlobalVoxelFilter filter(1.0F);
+  PointCloud cloud = {makePoint(0.1F, 0, 0, 1), makePoint(0.2F, 0, 0, 2),
+                      makePoint(1.1F, 0, 0, 3)};
+  std::vector<mslam::Rgb> colors = {{1, 1, 1}, {2, 2, 2}, {3, 3, 3}};
+  filter.apply(cloud, colors);
+  ASSERT_EQ(cloud.size(), 2U);
+  EXPECT_EQ(cloud[1].intensity, 3.0F);
+  EXPECT_EQ(colors, (std::vector<mslam::Rgb>{{1, 1, 1}, {3, 3, 3}}));
+  // The voxels stay taken for the plain overload.
+  PointCloud next = {makePoint(0.3F, 0, 0, 4), makePoint(2.1F, 0, 0, 5)};
+  filter.apply(next);
+  ASSERT_EQ(next.size(), 1U);
+  EXPECT_EQ(next[0].intensity, 5.0F);
+}
+
 TEST(GlobalVoxelFilter, DropsPointsWhoseVoxelDoesNotFitAnInt) {
   mslam::GlobalVoxelFilter filter(0.1F);
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -563,6 +585,52 @@ TEST(PlyPointCloudWriter, WritePlyPointCloudKeepsItsHeaderBytes) {
             "ply\nformat binary_little_endian 1.0\nelement vertex 2\n"
             "property float x\nproperty float y\nproperty float z\n"
             "property float intensity\nend_header\n");
+}
+
+TEST(PlyPointCloudWriter, WritesTheColorsAfterTheFloats) {
+  TemporaryFiles files;
+  const auto path = files.make(".ply");
+  const auto cloud = makeCloud(3, 1.0F);
+  const std::vector<mslam::Rgb> colors = {{1, 2, 3}, {4, 5, 6}, {250, 0, 255}};
+  mslam::PlyPointCloudWriter writer(path, {}, mslam::PlyColors::PerPoint);
+  writer.write(std::span(cloud).first(1), std::span(colors).first(1));
+  writer.write(std::span(cloud).subspan(1), std::span(colors).subspan(1));
+  const auto bytes = writer.finish();
+  EXPECT_EQ(std::filesystem::file_size(path), bytes);
+  expectSameCloud(mslam::readPlyPointCloud(path), cloud);
+
+  const auto header = loaderHeader(path);
+  EXPECT_EQ(header.count, 3);
+  EXPECT_EQ(header.properties, 7U);
+  constexpr std::size_t k_row = sizeof(Point) + 3;
+  ASSERT_EQ(bytes, header.body_start + 3 * k_row);
+  std::ifstream in(path, std::ios::binary);
+  std::string file((std::istreambuf_iterator<char>(in)), {});
+  EXPECT_NE(file.find("property float intensity\nproperty uchar red\n"
+                      "property uchar green\nproperty uchar blue\n"
+                      "end_header\n"),
+            std::string::npos);
+  for (std::size_t i = 0; i < colors.size(); ++i) {
+    mslam::Rgb color;
+    std::memcpy(&color,
+                file.data() + header.body_start + i * k_row + sizeof(Point), 3);
+    EXPECT_EQ(color, colors[i]) << "point " << i;
+  }
+}
+
+TEST(PlyPointCloudWriter, TakesOneColorPerPointOrNone) {
+  TemporaryFiles files;
+  const auto cloud = makeCloud(2, 1.0F);
+  const std::vector<mslam::Rgb> one(1);
+  const std::vector<mslam::Rgb> two(2);
+  mslam::PlyPointCloudWriter colored(files.make(".ply"), {},
+                                     mslam::PlyColors::PerPoint);
+  EXPECT_THROW(colored.write(cloud), std::invalid_argument);
+  EXPECT_THROW(colored.write(cloud, one), std::invalid_argument);
+  EXPECT_NO_THROW(colored.write(cloud, two));
+  mslam::PlyPointCloudWriter plain(files.make(".ply"));
+  EXPECT_THROW(plain.write(cloud, two), std::invalid_argument);
+  EXPECT_EQ(plain.pointCount(), 0U);
 }
 
 TEST(PlyPointCloudWriter, UseAfterFinishAndUnwritablePathsThrow) {
@@ -1130,6 +1198,29 @@ mslam::Scan threePointScan(std::uint64_t header_ns, float x) {
                               makePoint(x, 2, 0, 3)});
 }
 
+TEST(Trajectory, PoseAtInterpolatesBetweenTheTwoRowsAround) {
+  mslam::Trajectory trajectory;
+  mslam::TrajectoryRow last{.timestamp_ns = 1'100, .x = 2.0, .yaw = 0.4};
+  trajectory.add(last); // the rows need not be in order
+  trajectory.add({.timestamp_ns = 1'000, .y = 4.0});
+  trajectory.add({.timestamp_ns = 1'500});
+
+  const auto quarter = trajectory.poseAt(1'025, 100);
+  ASSERT_TRUE(quarter.has_value());
+  EXPECT_TRUE(
+      quarter->isApprox(mslam::toAffine(0.5, 3.0, 0.0, 0.0, 0.0, 0.1), 1e-12));
+  // On a row: that pose, to the last bit, whatever the gap.
+  ASSERT_TRUE(trajectory.poseAt(1'100, 0).has_value());
+  EXPECT_TRUE(trajectory.poseAt(1'100, 0)->isApprox(last.pose(), 0.0));
+  EXPECT_TRUE(trajectory.poseAt(1'000, 0).has_value());
+
+  EXPECT_FALSE(trajectory.poseAt(1'025, 99).has_value()); // the gap is 100
+  EXPECT_FALSE(trajectory.poseAt(1'200, 399).has_value());
+  EXPECT_FALSE(trajectory.poseAt(999, 1'000).has_value());
+  EXPECT_FALSE(trajectory.poseAt(1'501, 1'000).has_value());
+  EXPECT_FALSE(mslam::Trajectory().poseAt(1, 1).has_value());
+}
+
 TEST(DenseCloudBuilderTum,
      MatchesTheScanEndExactlyThenTheNearestRowWithinTheDiff) {
   const auto trajectory = parseAny(
@@ -1499,6 +1590,129 @@ TEST(DenseCloudMisses, AreNeverEmittedInAnyModeEvenWithMinDistanceZero) {
       }
     }
   }
+}
+
+// --- colours ----------------------------------------------------------------
+
+constexpr std::uint64_t k_color_scan_ns = 40; // 5 points, 10 ns apart
+
+mslam::CameraCalibration smallCamera() {
+  mslam::CameraCalibration camera;
+  camera.width = 32;
+  camera.height = 16;
+  camera.fx = 16.0;
+  camera.fy = 16.0;
+  camera.cx = 15.5;
+  camera.cy = 7.5;
+  return camera;
+}
+
+/// One colour all over.
+msensor::CameraFrame makeFrame(std::uint64_t stamp_ns, const mslam::Rgb &rgb) {
+  msensor::CameraFrame frame;
+  frame.header.timestamp = stamp_ns;
+  frame.jpeg = mslam::test::encodeJpeg(
+      {32, 16, std::vector<mslam::Rgb>(std::size_t{32} * 16, rgb)});
+  return frame;
+}
+
+/// Two scans of five points, a red frame near the first scan and a blue one
+/// near the second. Behind the camera, the first scan sees the voxel that the
+/// second one sees in front of it.
+struct ColorRecording {
+  TemporaryFiles files;
+  std::filesystem::path recording = files.make(".pbscan");
+  std::filesystem::path output = files.make(".ply");
+  mslam::Trajectory trajectory;
+  mslam::DenseCloudParameters parameters;
+
+  ColorRecording() {
+    trajectory.setStamp(mslam::TrajectoryStamp::ScanEnd);
+    trajectory.add({.timestamp_ns = 1'000 + k_color_scan_ns});
+    trajectory.add({.timestamp_ns = 2'000 + k_color_scan_ns, .x = -5.0});
+    trajectory.add({.timestamp_ns = 3'000, .x = -5.0});
+    parameters.points_per_second = 100'000'000;
+    msensor::ScanRecorder recorder(std::make_shared<msensor::File>());
+    recorder.start(recording.string());
+    recorder.record(makeScan(
+        1'000, {makePoint(2, 0, 0, 1), makePoint(-2, 0, 0, 2),
+                makePoint(3, 0.1F, 0, 3), makePoint(0, 4, 0, 4), Point{}}));
+    recorder.record(makeFrame(1'050, {200, 0, 0}));
+    recorder.record(
+        makeScan(2'000, {makePoint(3, 0, 0, 5), // at x = -2
+                         makePoint(-3, 0, 0, 6), Point{}, Point{}, Point{}}));
+    recorder.record(makeFrame(2'050, {0, 0, 200}));
+    recorder.stop();
+  }
+
+  mslam::DenseCloudExportResult write() {
+    mslam::PlyPointCloudWriter writer(output, {}, mslam::PlyColors::PerPoint);
+    auto result = mslam::exportDenseCloud(recording, trajectory, parameters,
+                                          writer, nullptr, smallCamera());
+    writer.finish();
+    return result;
+  }
+
+  /// Intensity (the id of the point) and colour of each row of the output.
+  std::vector<std::pair<float, mslam::Rgb>> rows() const {
+    const auto header = loaderHeader(output);
+    std::ifstream in(output, std::ios::binary);
+    in.seekg(static_cast<std::streamoff>(header.body_start));
+    std::vector<std::pair<float, mslam::Rgb>> rows;
+    char row[sizeof(Point) + 3];
+    while (in.read(row, sizeof(row))) {
+      auto &[id, color] = rows.emplace_back();
+      std::memcpy(&id, row + offsetof(Point, intensity), sizeof(float));
+      std::memcpy(&color, row + sizeof(Point), 3);
+    }
+    return rows;
+  }
+};
+
+TEST(DenseCloudColor, WritesOnlyThePointsThatAFrameShowsWithItsColor) {
+  ColorRecording data;
+  const auto result = data.write();
+  const auto rows = data.rows();
+  ASSERT_EQ(rows.size(), 3U);
+  EXPECT_EQ(rows[0].first, 1.0F);
+  EXPECT_NEAR(rows[0].second.r, 200, 2);
+  EXPECT_NEAR(rows[0].second.b, 0, 2);
+  EXPECT_EQ(rows[1].first, 3.0F);
+  EXPECT_EQ(rows[2].first, 5.0F);
+  EXPECT_NEAR(rows[2].second.r, 0, 2);
+  EXPECT_NEAR(rows[2].second.b, 200, 2);
+
+  ASSERT_TRUE(result.color.has_value());
+  EXPECT_EQ(result.color->frames, 2U);
+  EXPECT_EQ(result.color->frames_used, 2U);
+  EXPECT_EQ(result.color->clouds, 2U);
+  EXPECT_EQ(result.color->points, 6U); // without the misses
+  EXPECT_EQ(result.color->points_colored, 3U);
+  EXPECT_EQ(result.stats.points_kept, 3U);
+}
+
+TEST(DenseCloudColor, AnUncoloredPointDoesNotTakeTheVoxelOfAColoredOne) {
+  ColorRecording data;
+  data.parameters.voxel_size = 1.0F;
+  const auto result = data.write();
+  // Point 2 (behind the camera) and point 5 are both at x = -2.
+  const auto rows = data.rows();
+  ASSERT_EQ(rows.size(), 3U);
+  EXPECT_EQ(rows[2].first, 5.0F);
+  EXPECT_EQ(result.stats.points_kept, 3U);
+
+  data.parameters.voxel_size = 10.0F; // points 1 and 3 share a voxel
+  EXPECT_EQ(data.write().stats.points_kept, 2U);
+}
+
+TEST(DenseCloudColor, WithoutACameraTheFramesAreIgnored) {
+  ColorRecording data;
+  mslam::PlyPointCloudWriter writer(data.output);
+  const auto result = mslam::exportDenseCloud(data.recording, data.trajectory,
+                                              data.parameters, writer, nullptr);
+  writer.finish();
+  EXPECT_FALSE(result.color.has_value());
+  EXPECT_EQ(mslam::readPlyPointCloud(data.output).size(), 6U);
 }
 
 } // namespace

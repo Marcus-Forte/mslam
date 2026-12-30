@@ -25,7 +25,6 @@ SlamPipeline.cc
 SlamPipelineModes.cc
 StatusReport.cc
 TrustMonitor.cc
-DenseCloud.cc
 Trajectory.cc
 ScanTrajectory.cc
 TumTrajectory.cc
@@ -68,11 +67,21 @@ target_link_libraries(slam_io
   msensor::client msensor::server)
 target_include_directories(slam_io PUBLIC ${CMAKE_SOURCE_DIR}/include)
 
-# The dense-cloud export: the replay (slam_io) driving the builder (slam).
+# The dense cloud: a recording replayed (slam_io) against a trajectory, with the
+# colours from the camera frames. The command line of the tool `dense_cloud`, also
+# in dense/, is built with the tool.
+find_package(JPEG REQUIRED)
 add_library(slam_dense
-DenseCloudExport.cc)
+dense/CloudColorizer.cc
+dense/DenseCloudBuilder.cc
+dense/DenseCloudExport.cc
+dense/DenseCloudParameters.cc
+dense/DenseScanProcessor.cc
+dense/GlobalVoxelFilter.cc
+dense/JpegImage.cc)
 target_link_libraries(slam_dense
-  PUBLIC slam slam_io)
+  PUBLIC slam slam_io
+  PRIVATE JPEG::JPEG msensor::sensors_proto)
 target_include_directories(slam_dense PUBLIC ${CMAKE_SOURCE_DIR}/include)
 
 # A run saved as one folder: the writer and the readers. It needs both `slam`

@@ -25,6 +25,8 @@ mslam_add_test(test_parallel slam)
 mslam_add_test(test_command_line slam)
 mslam_add_test(test_json_config SOURCE_DIR mslam::config)
 mslam_add_test(test_json_section mslam::config)
+# SOURCE_DIR: one test parses the shipped placeholder.
+mslam_add_test(test_camera_config SOURCE_DIR mslam::config)
 # SOURCE_DIR: one test parses the shipped example config.
 mslam_add_test(test_registration_config SOURCE_DIR mslam::config)
 
@@ -78,7 +80,10 @@ mslam_add_test(test_map_provenance slam slam_io)
 # Files: point clouds, trajectories and the dense cloud.
 mslam_add_test(test_point_cloud_io slam slam_io msensor::scan_recorder msensor::sensors_proto)
 mslam_add_test(test_trajectory_export slam)
-mslam_add_test(test_dense_cloud slam slam_io slam_dense msensor::scan_recorder)
+# These encode JPEGs too (JpegEncode.hh).
+find_package(JPEG REQUIRED)
+mslam_add_test(test_cloud_colorizer slam slam_dense JPEG::JPEG)
+mslam_add_test(test_dense_cloud slam slam_io slam_dense msensor::scan_recorder JPEG::JPEG)
 mslam_add_test(test_run_folder slam slam_io slam_run maps mslam::config msensor::scan_recorder msensor::sensors_proto)
 mslam_add_test(test_run_saver slam slam_io slam_run maps mslam::config msensor::scan_recorder)
 

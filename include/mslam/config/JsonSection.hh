@@ -5,6 +5,7 @@
 
 #include "jsoncpp/json/value.h"
 
+#include <filesystem>
 #include <initializer_list>
 #include <span>
 #include <string>
@@ -48,5 +49,12 @@ bool isIntegerToken(const Json::Value &value);
 /// else.
 bool readFiniteNumbers(const Json::Value &value, std::span<double> out,
                        double max_magnitude);
+
+/// Parses a JSON file with comments whose top level must be an object. A
+/// repeated key is an error: the last one would silently win otherwise.
+/// @p what names the kind of file in the messages.
+/// \throws std::runtime_error if the file cannot be read or parsed.
+Json::Value parseObjectFile(const std::filesystem::path &path,
+                            std::string_view what);
 
 } // namespace mslam

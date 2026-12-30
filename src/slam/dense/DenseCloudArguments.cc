@@ -36,8 +36,8 @@ std::optional<T> parseValue(std::string_view option, std::string_view text) {
   return value;
 }
 
-/// The options that take a value (--no-deskew is the only one that does not).
-constexpr std::array<std::string_view, 11> k_value_options{
+/// The options that take a value (--no-deskew and --color do not).
+constexpr std::array<std::string_view, 10> k_value_options{
     "-c",
     "-t",
     "-o",
@@ -47,8 +47,7 @@ constexpr std::array<std::string_view, 11> k_value_options{
     "--min-intensity",
     "--every",
     "--deskew-translation",
-    "--max-time-diff",
-    "--color"};
+    "--max-time-diff"};
 
 /// Stores @p text, the value of @p option (one of k_value_options). Reports a
 /// bad value and returns false.
@@ -67,8 +66,6 @@ bool applyOption(std::string_view option, std::string_view text,
     arguments.trajectory_path = text;
   } else if (option == "-o") {
     arguments.output_path = text;
-  } else if (option == "--color") {
-    arguments.camera_path = text;
   } else if (option == "--voxel") {
     return set_float(arguments.voxel);
   } else if (option == "--min-distance") {
@@ -200,12 +197,12 @@ void printDenseCloudUsage(const char *program) {
       "1)\n"
       "  --max-time-diff <ms>  TUM only: how far a row may be from the scan "
       "end (default 1)\n"
-      "  --color <camera.jsonc>\n"
-      "                        colour the points from the camera frames of the "
+      "  --color               colour the points from the camera frames of the "
       "recording,\n"
-      "                        with this calibration; points that no frame "
-      "shows are\n"
-      "                        left out (needs a TUM trajectory)\n"
+      "                        with the config's camera_calibration; points "
+      "that no\n"
+      "                        frame shows are left out (needs a TUM "
+      "trajectory)\n"
       "\n"
       "Only without a folder (a run has its own):\n"
       "  -c <config.jsonc>     config of the run that made the trajectory\n"
@@ -228,6 +225,8 @@ std::optional<DenseCloudArguments> parseDenseCloudArguments(int argc,
     const std::string_view argument = command_line.current();
     if (argument == "--no-deskew") {
       arguments.no_deskew = true;
+    } else if (argument == "--color") {
+      arguments.color = true;
     } else if (command_line.isOption()) {
       if (std::ranges::find(k_value_options, argument) ==
           k_value_options.end()) {

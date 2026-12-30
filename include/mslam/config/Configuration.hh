@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mslam/config/CameraConfig.hh"
 #include "mslam/config/Options.hh"
 
 #include <array>
@@ -300,6 +301,8 @@ struct SlamConfiguration {
   // Relay the remote sensor server's camera to viewers (CameraRelay). The SLAM
   // does not use the images.
   bool with_camera = false;
+  // For the readers of a saved run; the SLAM does not use it either.
+  std::optional<CameraCalibration> camera_calibration;
   double imu_acceleration_scale = 1.0;
   // Absent: the IMU frame is the LiDAR frame. Set: every IMU sample is
   // converted to the LiDAR frame on arrival (ImuToLidar,

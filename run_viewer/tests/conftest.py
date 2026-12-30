@@ -12,6 +12,19 @@ SCANS = 6
 KEYFRAME_SCANS = (0, 2, 4)
 QUARTER_TURN = "0.000000000,0.000000000,0.707106781,0.707106781"
 JPEG = b"\xff\xd8\xff\xe0 not decoded here "
+IMAGE_DELAY_NS = 60_000_000  # from the keyframe to its image: one scan and a quarter
+# With what mslam's reader takes and Python's does not: comments, and a comma after the last element.
+CONFIG = """{
+  // a comment
+  "remote_scanner": "http://not-a-comment", /* "camera_calibration": 1, */
+  "camera_calibration": {
+    "width": 640, "height": 480,
+    "fx": 415.5, "fy": 416.5, "cx": 319.5, "cy": 239.5, // pixels
+    "translation": [0.05, -0.03, 0.1], "rotation": [0.1, 0.2, 0.3,],
+    "time_offset_ms": -7.5,
+  },
+}
+"""
 
 
 def stamp_ns(scan: int) -> int:
@@ -48,9 +61,10 @@ def edit_info(folder: Path, **changes) -> None:
 
 @pytest.fixture
 def run_folder(tmp_path: Path) -> Path:
-    """Three keyframes, the second without an image; scan 5 is a stretch of localization."""
+    """Three keyframes, the second without an image; scan 5 is a stretch of localization. No camera calibration."""
     folder = tmp_path / "garden"
     (folder / "keyframes").mkdir(parents=True)
+    (folder / "config.jsonc").write_text('{ "camera": true }')
     (folder / "images").mkdir()
     rows = [
         f"{stamp_ns(scan) // 10**9}.{stamp_ns(scan) % 10**9:09} {scan}.5 0 1 0 0 0.707106781 0.707106781"
@@ -64,7 +78,7 @@ def run_folder(tmp_path: Path) -> Path:
         image = ","
         if id != 1:
             (folder / "images" / f"{id:04}.jpg").write_bytes(JPEG + str(id).encode())
-            image = f"images/{id:04}.jpg,{stamp_ns(scan) + 1}"
+            image = f"images/{id:04}.jpg,{stamp_ns(scan) + IMAGE_DELAY_NS}"
         keyframes += f"{id},{stamp_ns(scan)},{scan}.5,0,1,{QUARTER_TURN},{image}\n"
     (folder / "keyframes.csv").write_text(keyframes)
     (folder / "edges.csv").write_text(

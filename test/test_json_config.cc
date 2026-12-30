@@ -261,6 +261,10 @@ TEST(ShippedConfigs, LoadThroughJsonConfig) {
             (std::array<double, 3>{0.011, 0.02329, -0.04412}));
   EXPECT_EQ(deployment.imu_extrinsic->rotation,
             (std::array<double, 3>{0.0, 0.0, 0.0}));
+  // Its images are those of deployment/config/msensor_config.json.
+  ASSERT_TRUE(deployment.camera_calibration.has_value());
+  EXPECT_EQ(deployment.camera_calibration->width, 1536U);
+  EXPECT_EQ(deployment.camera_calibration->height, 864U);
   // The integration configs keep the IMU frame = LiDAR frame, so the
   // references in AGENTS.md and the absent-key path stay covered.
   EXPECT_FALSE(load_file(root / "test/integration/mslam.jsonc").imu_extrinsic);
@@ -420,6 +424,99 @@ TEST(SlamConfigurationPrint, ShowsTheImuExtrinsic) {
                       "rotation [0 0 0] rad"),
       std::string::npos)
       << with.str();
+}
+
+// --- camera_calibration ---
+
+class CameraCalibrationConfigTest : public JsonConfigTest {
+protected:
+  static constexpr const char *k_valid = R"({
+    "width": 640, "height": 480,
+    "fx": 415.5, "fy": 416.5, "cx": 319.5, "cy": 239.5,
+    "translation": [0.05, -0.03, 0.1], "rotation": [0.1, 0.2, 0.3],
+    "time_offset_ms": -7.5
+  })";
+
+  mslam::SlamConfiguration loadBlock(const std::string &block) {
+    return load("", "", ", \"camera_calibration\": " + block);
+  }
+
+  /// k_valid with @p from replaced must be refused, naming @p key.
+  void expectRefused(const std::string &from, const std::string &to,
+                     const std::string &key) {
+    std::string text = k_valid;
+    const auto at = text.find(from);
+    ASSERT_NE(at, std::string::npos) << from;
+    text.replace(at, from.size(), to);
+    try {
+      loadBlock(text);
+      ADD_FAILURE() << "accepted " << to;
+    } catch (const std::runtime_error &error) {
+      EXPECT_NE(std::string(error.what()).find("camera_calibration." + key),
+                std::string::npos)
+          << error.what();
+    }
+  }
+};
+
+TEST_F(CameraCalibrationConfigTest, IsAbsentByDefault) {
+  EXPECT_FALSE(load("").camera_calibration.has_value());
+  EXPECT_FALSE(loadBlock("null").camera_calibration.has_value());
+}
+
+TEST_F(CameraCalibrationConfigTest, ReadsEveryValue) {
+  const auto config = loadBlock(k_valid);
+  ASSERT_TRUE(config.camera_calibration.has_value());
+  const auto &camera = *config.camera_calibration;
+  EXPECT_EQ(camera.width, 640U);
+  EXPECT_EQ(camera.height, 480U);
+  EXPECT_EQ(camera.fx, 415.5);
+  EXPECT_EQ(camera.fy, 416.5);
+  EXPECT_EQ(camera.cx, 319.5);
+  EXPECT_EQ(camera.cy, 239.5);
+  EXPECT_EQ(camera.translation, (std::array<double, 3>{0.05, -0.03, 0.1}));
+  EXPECT_EQ(camera.rotation, (std::array<double, 3>{0.1, 0.2, 0.3}));
+  EXPECT_EQ(camera.time_offset_ms, -7.5);
+  // It does not switch the relay on.
+  EXPECT_FALSE(config.with_camera);
+
+  std::ostringstream printed;
+  printed << config;
+  EXPECT_NE(printed.str().find(
+                "Camera Calibration: 640x480 fx 415.5 fy 416.5 cx 319.5 cy "
+                "239.5 translation [0.05 -0.03 0.1] rotation [0.1 0.2 0.3] "
+                "time_offset_ms -7.5\n"),
+            std::string::npos)
+      << printed.str();
+}
+
+TEST_F(CameraCalibrationConfigTest, EveryKeyIsRequired) {
+  expectRefused(R"("width": 640, )", "", "width");
+  expectRefused(R"("height": 480,)", "", "height");
+  expectRefused(R"("fx": 415.5, )", "", "fx");
+  expectRefused(R"("fy": 416.5, )", "", "fy");
+  expectRefused(R"("cx": 319.5, )", "", "cx");
+  expectRefused(R"("cy": 239.5,)", "", "cy");
+  expectRefused(R"("translation": [0.05, -0.03, 0.1], )", "", "translation");
+  expectRefused(R"("rotation": [0.1, 0.2, 0.3],)", "", "rotation");
+  expectRefused(R"(,
+    "time_offset_ms": -7.5)",
+                "", "time_offset_ms");
+}
+
+TEST_F(CameraCalibrationConfigTest, RefusesBadValues) {
+  expectRefused("640", "0", "width");
+  expectRefused("640", "640.5", "width");
+  expectRefused("480", "-480", "height");
+  expectRefused("415.5", "0", "fx");
+  expectRefused("416.5", "\"416.5\"", "fy");
+  expectRefused("319.5", "[319.5]", "cx");
+  expectRefused("[0.05, -0.03, 0.1]", "[50, -30, 100]", "translation"); // mm
+  expectRefused("[0.1, 0.2, 0.3]", "[0.1, 0.2]", "rotation");
+  expectRefused("-7.5", "-7500", "time_offset_ms"); // us
+  expectRefused("\"fx\"", "\"distortion\": [0.1], \"fx\"", "distortion");
+  EXPECT_THROW(loadBlock("[640, 480]"), std::runtime_error);
+  EXPECT_THROW(loadBlock("true"), std::runtime_error);
 }
 
 // --- preprocessor.deskew_translation ---

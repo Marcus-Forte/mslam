@@ -9,7 +9,19 @@ import numpy as np
 import pyarrow as pa
 import pytest
 import rerun as rr
-from conftest import JPEG, KEYFRAME_SCANS, SCANS, edit_info, point_of_keyframe, stamp_ns, write_ply
+from conftest import (
+    CONFIG,
+    IMAGE_DELAY_NS,
+    JPEG,
+    KEYFRAME_SCANS,
+    SCAN_NS,
+    SCANS,
+    edit_info,
+    point_of_keyframe,
+    stamp_ns,
+    write_ply,
+)
+from PIL import Image
 from rerun.chunk import RrdReader
 
 from run_viewer.log_run import intensity_colors
@@ -90,6 +102,7 @@ def test_rerun_shows_the_run(run_folder: Path) -> None:
         "/image",
         "/position/x",
     } <= rows.keys()
+    assert "/camera_problem" not in rows  # a run without a calibration is nothing special
     assert not [entity for entity in rows if "garden" in entity]  # nothing from Rerun's own importers
 
     [tracked] = tracked_by_the_camera(run_folder / "run.json")
@@ -106,12 +119,40 @@ def test_rerun_shows_the_run(run_folder: Path) -> None:
     keyframes = rows["/world/keyframe"]
     np.testing.assert_allclose(keyframes[1]["Transform3D:translation"], [[KEYFRAME_SCANS[1] + 0.5, 0, 1]])
     np.testing.assert_allclose(keyframes[1]["Transform3D:quaternion"], [[0, 0, 0.707106781, 0.707106781]], atol=1e-6)
-    # The keyframes' clouds and images, then the Clear at the stretch of localization.
+    # The keyframes' clouds and images, then none at the stretch of localization.
     clouds = values(rows["/world/keyframe/cloud"], "Points3D:positions")
     assert [cloud and len(cloud) for cloud in clouds] == [1, 2, 3, None]
     images = values(rows["/image"], "EncodedImage:blob")
-    assert [image and bytes(image[0]) for image in images] == [JPEG + b"0", None, JPEG + b"2", None]
-    assert values(rows["/image"], "Clear:is_recursive") == [None, [False], None, [False]]
+    # Empty and not absent: that is what takes the image before it away.
+    assert [image and bytes(image[0]) for image in images] == [JPEG + b"0", [], JPEG + b"2", []]
+
+
+def test_with_a_calibration_the_images_are_in_the_3d_view(run_folder: Path) -> None:
+    (run_folder / "config.jsonc").write_text(CONFIG)
+
+    rows = open_in_rerun(run_folder / "run.json")
+
+    assert "/camera_problem" not in rows
+    assert "/image" not in rows  # the image is there once
+    [pinhole, *images] = rows["/world/image_sensor/camera/image"]
+    assert values(images, "stamp") == [stamp_ns(scan) for scan in (*KEYFRAME_SCANS, 5)]
+    blobs = values(images, "EncodedImage:blob")
+    assert [blob and bytes(blob[0]) for blob in blobs] == [JPEG + b"0", [], JPEG + b"2", []]
+    assert pinhole.get("stamp") is None  # static
+    # Column by column. The centre of the first pixel is 0 in the configuration and 0.5 in Rerun.
+    np.testing.assert_allclose(pinhole["Pinhole:image_from_camera"], [[415.5, 0, 0, 0, 416.5, 0, 320, 240, 1]])
+    np.testing.assert_allclose(pinhole["Pinhole:resolution"], [[640, 480]])
+
+    [mounting] = rows["/world/image_sensor/camera"]
+    assert mounting.get("stamp") is None  # static
+    np.testing.assert_allclose(mounting["Transform3D:translation"], [[0.05, -0.03, 0.1]], atol=1e-6)
+    # Where the sensor was when the image was taken: the scan at stamp_ns(n) is at x = n + 0.5.
+    sensor = rows["/world/image_sensor"]
+    assert values(sensor, "stamp") == [stamp_ns(0), stamp_ns(4)]
+    after = (IMAGE_DELAY_NS - 7_500_000) / SCAN_NS
+    assert after > 1
+    np.testing.assert_allclose(sensor[0]["Transform3D:translation"], [[0.5 + after, 0, 1]], atol=1e-6)
+    np.testing.assert_allclose(sensor[1]["Transform3D:translation"], [[5.5, 0, 1]], atol=1e-6)  # after the last scan
 
 
 def test_the_growing_map_has_one_piece_for_each_keyframe(run_folder: Path) -> None:
@@ -171,6 +212,18 @@ def test_says_why_it_refuses_a_run(run_folder: Path) -> None:
     result = run_program("rerun-importer-mslam", run_folder / "run.json")
     assert (result.returncode, result.stdout) == (1, b"")
     assert b"format version 3, this program reads 1 and 2" in result.stderr
+
+
+def test_a_calibration_that_does_not_fit_is_no_reason_to_refuse_the_run(run_folder: Path) -> None:
+    (run_folder / "config.jsonc").write_text(CONFIG)
+    Image.new("RGB", (64, 48)).save(run_folder / "images" / "0002.jpg")
+
+    rows = open_in_rerun(run_folder / "run.json")
+
+    assert len(rows["/image"]) == len(KEYFRAME_SCANS) + 1
+    assert not [entity for entity in rows if entity.startswith("/world/image")]
+    [[text]] = values(rows["/camera_problem"], "TextDocument:text")
+    assert text.startswith("The images are not in the 3D view: the calibration is for images of 640x480")
 
 
 def test_intensity_has_the_colours_of_the_live_viewer() -> None:

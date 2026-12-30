@@ -460,8 +460,12 @@ protected:
 };
 
 TEST_F(CameraCalibrationConfigTest, IsAbsentByDefault) {
-  EXPECT_FALSE(load("").camera_calibration.has_value());
+  const auto config = load("");
+  EXPECT_FALSE(config.camera_calibration.has_value());
   EXPECT_FALSE(loadBlock("null").camera_calibration.has_value());
+  std::ostringstream text;
+  text << config;
+  EXPECT_NE(text.str().find("Camera Calibration: none\n"), std::string::npos);
 }
 
 TEST_F(CameraCalibrationConfigTest, ReadsEveryValue) {

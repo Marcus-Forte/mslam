@@ -605,6 +605,10 @@ static int runMslam(int argc, char **argv) {
   if (run_writer || saves) {
     camera = slam_server.subscribeCamera(k_run_camera_queue);
   }
+  if (camera && !config.camera_calibration) {
+    logger->warn("the configuration has no \"camera_calibration\": a saved run "
+                 "keeps its images, but nothing can place them in the map");
+  }
   mslam::SlamRunnerOptions runner_options;
   runner_options.camera = camera;
   if (saves) {

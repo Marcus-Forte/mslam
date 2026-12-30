@@ -150,7 +150,8 @@ from there. `"camera"` is something else: it switches the relay of the images on
 | `time_offset_ms` | added to the stamp of a frame, gives the time its image shows; at most 1000 |
 
 Every key of the block is required. A missing, unknown or invalid one is refused at
-startup.
+startup. Without the block, `mslam` prints `Camera Calibration: none` at startup, and
+warns if it is going to save images.
 
 - **The values in the repository are a placeholder.** The camera has not been
   calibrated: they are rough, with the camera in the LiDAR's centre. Good enough to

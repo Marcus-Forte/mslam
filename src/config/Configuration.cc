@@ -10,6 +10,8 @@ void writeSensors(std::ostream &os, const SlamConfiguration &config) {
      << "Camera: " << config.with_camera << "\n";
   if (config.camera_calibration) {
     os << "Camera Calibration: " << *config.camera_calibration << "\n";
+  } else {
+    os << "Camera Calibration: none\n";
   }
   os << "IMU Acceleration Scale: " << config.imu_acceleration_scale << "\n";
   if (config.imu_extrinsic) {

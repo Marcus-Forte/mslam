@@ -1295,8 +1295,8 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
 
 ### Colours from the camera
 
-With `--color` the points get the colour of the camera image that shows them, if
-the recording has camera frames (`remote_recorder` records them). The PLY then has
+With `--color` the points get their colour from the camera images, if the
+recording has camera frames (`remote_recorder` records them). The PLY then has
 `red green blue` beside the intensity, and the browser viewer opens it in colour:
 
 ```bash
@@ -1312,18 +1312,23 @@ each one means is in its comments. Every key is required. The values count for o
 camera pipeline only (size, crop, focus, flip), and images of another size than the
 file says are refused. The values used are written into the PLY header.
 
-- Each scan takes the one frame nearest in time, at most 100 ms away, and the
-  camera's pose at that time from the trajectory.
-- **Points that this frame does not show are left out.** The camera sees far less
-  than the LiDAR, so the cloud is much smaller: about a tenth of the points on
-  `living-room-with-camera`.
-- It is not tested whether something hides a point from the camera. That is right
-  for a camera close to the LiDAR, and wrong at edges for one further away.
-- `--voxel` thins the coloured points.
+- Every image of the recording counts, not only those taken during the scan of a
+  point. Of the images that show a piece of surface (3 cm), it takes the one that
+  should be sharpest: taken from near, while the sensor turned slowly.
+- **Points that no image shows are grey** (128, 128, 128). On
+  `living-room-with-camera` 79 % of the points have a colour.
+- A point behind another surface is not coloured from that image. The test is rough:
+  a surface seen at a flat angle from far away also counts as hidden (a floor 1 m
+  below the camera from about 3 m on), unless another image shows it from nearer.
+- What moved during the recording can have wrong colours, and so can the surface
+  behind it: the image may be from another time than the point.
+- It holds the whole cloud in memory and reads the recording twice: 6 s and 0.5 GB
+  for `living-room-with-camera` (63 s, 9.2 M points) on 4 cores. `--voxel` thins the
+  cloud first, which needs less memory.
 - It needs a TUM trajectory, as a run folder has. The CSV is refused.
-- The summary line `color:` counts the frames used, the unreadable ones, those
-  outside the trajectory, the scans without a frame and the points in view. If no
-  point gets a colour, no file is written.
+- The summary line `color:` counts the frames that some point has its colour from,
+  the unreadable ones, those outside the trajectory, and the points with a colour. If
+  no point gets a colour, no file is written.
 
 ## Trajectory export (TUM)
 

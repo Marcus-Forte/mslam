@@ -72,11 +72,13 @@ target_include_directories(slam_io PUBLIC ${CMAKE_SOURCE_DIR}/include)
 # in dense/, is built with the tool.
 find_package(JPEG REQUIRED)
 add_library(slam_dense
+dense/CameraView.cc
 dense/CloudColorizer.cc
 dense/DenseCloudBuilder.cc
 dense/DenseCloudExport.cc
 dense/DenseCloudParameters.cc
 dense/DenseScanProcessor.cc
+dense/DepthImage.cc
 dense/GlobalVoxelFilter.cc
 dense/JpegImage.cc)
 target_link_libraries(slam_dense

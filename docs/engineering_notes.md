@@ -457,31 +457,56 @@ estimator, and the poses of every recording stay equal to the last digit.
   - Library `slam_dense`: `DenseCloudParameters`, `DenseCloudBuilder` (recording
     against trajectory, with `chordMotion()`), `DenseScanProcessor` (one scan),
     `GlobalVoxelFilter`, `DenseCloudExport` (recording to PLY), `CloudColorizer`,
-    `JpegImage`. `slam` no longer holds any of it.
+    `CameraView` (one image's pose and projection), `DepthImage`, `JpegImage`. `slam`
+    no longer holds any of it.
   - Built with the tool only: `DenseCloudArguments` (command line),
     `DenseCloudInputs` (run folder, config, trajectory, calibration),
     `DenseCloudReport` (PLY header lines, errors about an empty cloud, summary).
 - Colours (`--color`, 2026-12-30; user docs: readme, "Colours from the camera").
-  `CloudColorizer` (library `slam_dense`) colours each scan from the frame nearest
-  to its middle, with the camera's pose from `Trajectory::poseAt()`. A cloud waits
-  for the first newer frame, at most 1 s of recording. The images are decoded with
-  libjpeg, already in the dev image (`libjpeg-dev`). Tests: `test_cloud_colorizer`,
-  `test_camera_config`, `DenseCloudColor.*`.
+  `CloudColorizer` (library `slam_dense`) colours the finished cloud. First it
+  chooses a frame for every patch of 3 cm, from the frames' times alone: it draws
+  the patches into a coarse `DepthImage` per frame, and of the frames in which a
+  patch is not hidden takes the one with the least `CameraView::expectedError()`
+  (turn and travel during an exposure, and distance). Then a second pass over the
+  recording decodes the frames chosen, one at a time. libjpeg is already in the dev
+  image (`libjpeg-dev`). Tests: `test_cloud_colorizer`, `test_camera_config`,
+  `DenseCloudColor.*`.
   - The calibration is a file of its own, not a key of the SLAM config: a saved run
     has its own copy of that config, which never changes, so a better calibration
     would not reach the runs that exist.
-  - The voxel thinning runs after the colours. Before them, a point the camera does
-    not see could take the voxel of one that it sees.
   - Without `--color` the file is byte-identical to the one of the build before
     (`living-room-with-camera`, 9.2 M points).
+  - *History:* for a few hours each scan took only the frame nearest in time, without
+    a test for hidden points. That coloured 10.5 % of the points of
+    `living-room-with-camera` (57 % of the surface, in 5 cm cells); now it is 78.7 %
+    (79 %).
   - *The projection is right.* msim's `fab_loop` with a camera mounted at (0.05,
     0.03, -0.04) m, yaw 5, pitch -3, roll 2 degrees, coloured with that calibration
-    and the ground truth: the floor's points correlate 0.816 with the floor's
-    image. It is 0.23 with the mounting left at 0. Moving `cx` or `cy` by 1.5
-    pixels, or the time by 7.5 ms, to either side lowers it.
-  - *Real camera*, `living-room-with-camera`: 628 of 629 frames used, 967 k of
-    9.19 M points in view (10.5 %), 2.6 s against 0.6 s without colours (x86-64,
-    4 cores).
+    and the ground truth: the floor's points correlate 0.918 with the floor's
+    image (0.816 with the nearest frame only). It is 0.717 with the mounting left at
+    0 and 0.890 with the time 50 ms off.
+  - *The tolerances* of the hidden test, on the same data (floor correlation) and on
+    `living-room-with-camera` (points with a colour):
+
+    | Setting | Floor | Points |
+    |---|---|---|
+    | no test | 0.670 | 100 % |
+    | as it is: 5 cm + 3 % of the distance, 8 px cells, 4 px margin | 0.918 | 78.7 % |
+    | twice the footprint of a patch | 0.926 | 66.6 % |
+    | 4 px cells | 0.906 | 80.9 % |
+    | 4 px cells, 2 px margin | 0.867 | 84.9 % |
+    | 4 px cells, 5 % of the distance | 0.878 | 86.8 % |
+
+    Check them again with a real calibration: the 4 px margin is for its errors.
+  - *One frame per patch, not a mean of all.* The mean weighted by the expected error
+    is as good in the simulator (0.906 against 0.902, with 6 % and twice the
+    footprint), whose images have no motion blur. On the real recording it smears
+    edges, because the images do not fit on each other to the pixel. The price is a
+    visible seam where two neighbouring patches come from images of different
+    brightness.
+  - *Cost*, `living-room-with-camera` (629 frames, 597 used; x86-64, 4 cores): 6.1 s
+    and 490 MB, against 0.6 s and 220 MB without colours. With `--voxel 0.02` 5.6 s and
+    340 MB. The colours are the same at any thread count.
   - *The placeholder* comes from that recording: the rotation between frames seen in
     the images (essential matrix) against the integrated gyro. Tried from 700 to
     1400 pixels, the focal length fits best at 1100 to 1200, the camera's axes are

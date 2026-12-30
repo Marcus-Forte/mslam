@@ -205,7 +205,7 @@ void printDenseCloudUsage(const char *program) {
       "recording,\n"
       "                        with this calibration; points that no frame "
       "shows are\n"
-      "                        left out (needs a TUM trajectory)\n"
+      "                        grey (needs a TUM trajectory)\n"
       "\n"
       "Only without a folder (a run has its own):\n"
       "  -c <config.jsonc>     config of the run that made the trajectory\n"

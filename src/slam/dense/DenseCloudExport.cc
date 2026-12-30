@@ -1,8 +1,11 @@
 #include "mslam/slam/dense/DenseCloudExport.hh"
 #include "mslam/slam/PbscanIO.hh"
 
+#include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -31,39 +34,41 @@ replay(const std::filesystem::path &recording, const Trajectory &trajectory,
 
 DenseCloudExportResult exportColored(const std::filesystem::path &recording,
                                      const Trajectory &trajectory,
-                                     DenseCloudParameters parameters,
+                                     const DenseCloudParameters &parameters,
                                      PlyPointCloudWriter &writer,
                                      std::shared_ptr<spdlog::logger> logger,
                                      const CameraCalibration &camera) {
-  // The first point of a voxel may be one without a colour, so the thinning
-  // comes after the colours.
-  std::optional<GlobalVoxelFilter> voxel_filter;
-  if (parameters.voxel_size > 0.0F) {
-    voxel_filter.emplace(std::exchange(parameters.voxel_size, 0.0F));
-  }
-  CloudColorizer colorizer(camera, trajectory,
-                           [&](PointCloud &cloud, std::vector<Rgb> &colors) {
-                             if (voxel_filter) {
-                               voxel_filter->apply(cloud, colors);
-                             }
-                             writer.write(cloud, colors);
-                           });
-  // The sink needs the builder, which needs the sink.
-  const DenseCloudBuilder *scans = nullptr;
+  // What hides a point from the camera may be in any scan, so the whole cloud
+  // comes first and the images in a second pass over the recording.
+  PointCloud cloud;
   DenseCloudBuilder builder(
       parameters, trajectory,
-      [&](const PointCloud &cloud) {
-        colorizer.addCloud(cloud, scans->scanMiddle());
+      [&cloud](const PointCloud &points) {
+        cloud.insert(cloud.end(), points.begin(), points.end());
       },
       std::move(logger));
-  scans = &builder;
+  std::vector<std::uint64_t> frame_stamps;
   DenseCloudExportResult result =
-      replay(recording, trajectory, builder, [&](msensor::CameraFrame &&frame) {
-        colorizer.addFrame(std::move(frame));
+      replay(recording, trajectory, builder,
+             [&frame_stamps](msensor::CameraFrame &&frame) {
+               frame_stamps.push_back(frame.header.timestamp);
+             });
+
+  CloudColorizer colorizer(camera, trajectory, cloud, parameters.voxel_size,
+                           frame_stamps);
+  replayRecording(
+      recording, [](const msensor::IMUData &) {}, [](Scan &&) {},
+      [&colorizer](msensor::CameraFrame &&frame) {
+        colorizer.addFrame(frame);
       });
-  colorizer.finish();
-  result.stats.points_kept = writer.pointCount();
   result.color = colorizer.stats();
+
+  constexpr std::size_t k_block = 1U << 16U; // points the writer copies at once
+  for (std::size_t first = 0; first < cloud.size(); first += k_block) {
+    const std::size_t count = std::min(k_block, cloud.size() - first);
+    writer.write(std::span(cloud).subspan(first, count),
+                 colorizer.colors().subspan(first, count));
+  }
   return result;
 }
 

@@ -409,22 +409,6 @@ TEST(GlobalVoxelFilter, KeepsTheFirstPointOfEachVoxelAcrossClouds) {
   EXPECT_EQ(filter.occupiedVoxels(), 4U);
 }
 
-TEST(GlobalVoxelFilter, KeepsTheColorOfEachPointItKeeps) {
-  mslam::GlobalVoxelFilter filter(1.0F);
-  PointCloud cloud = {makePoint(0.1F, 0, 0, 1), makePoint(0.2F, 0, 0, 2),
-                      makePoint(1.1F, 0, 0, 3)};
-  std::vector<mslam::Rgb> colors = {{1, 1, 1}, {2, 2, 2}, {3, 3, 3}};
-  filter.apply(cloud, colors);
-  ASSERT_EQ(cloud.size(), 2U);
-  EXPECT_EQ(cloud[1].intensity, 3.0F);
-  EXPECT_EQ(colors, (std::vector<mslam::Rgb>{{1, 1, 1}, {3, 3, 3}}));
-  // The voxels stay taken for the plain overload.
-  PointCloud next = {makePoint(0.3F, 0, 0, 4), makePoint(2.1F, 0, 0, 5)};
-  filter.apply(next);
-  ASSERT_EQ(next.size(), 1U);
-  EXPECT_EQ(next[0].intensity, 5.0F);
-}
-
 TEST(GlobalVoxelFilter, DropsPointsWhoseVoxelDoesNotFitAnInt) {
   mslam::GlobalVoxelFilter filter(0.1F);
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -1616,9 +1600,9 @@ msensor::CameraFrame makeFrame(std::uint64_t stamp_ns, const mslam::Rgb &rgb) {
   return frame;
 }
 
-/// Two scans of five points, a red frame near the first scan and a blue one
-/// near the second. Behind the camera, the first scan sees the voxel that the
-/// second one sees in front of it.
+/// Two scans of five points, a red frame from the place of the first scan and a
+/// blue one from the second, 5 m behind it. Point 1 hides point 3 from the
+/// first place, and point 5 hides it from the second. Point 6 is behind both.
 struct ColorRecording {
   TemporaryFiles files;
   std::filesystem::path recording = files.make(".pbscan");
@@ -1669,40 +1653,41 @@ struct ColorRecording {
   }
 };
 
-TEST(DenseCloudColor, WritesOnlyThePointsThatAFrameShowsWithItsColor) {
+TEST(DenseCloudColor, ColorsThePointsOfAllScansFromAllFrames) {
   ColorRecording data;
   const auto result = data.write();
   const auto rows = data.rows();
-  ASSERT_EQ(rows.size(), 3U);
-  EXPECT_EQ(rows[0].first, 1.0F);
-  EXPECT_NEAR(rows[0].second.r, 200, 2);
-  EXPECT_NEAR(rows[0].second.b, 0, 2);
-  EXPECT_EQ(rows[1].first, 3.0F);
-  EXPECT_EQ(rows[2].first, 5.0F);
-  EXPECT_NEAR(rows[2].second.r, 0, 2);
-  EXPECT_NEAR(rows[2].second.b, 200, 2);
+  const mslam::Rgb red{200, 0, 0};
+  const mslam::Rgb blue{0, 0, 200};
+  const mslam::Rgb none = mslam::CloudColorizer::kNoColor;
+  // The first scan has points 2 and 4, which only the second frame shows.
+  const std::vector<mslam::Rgb> expected = {red, blue, none, blue, blue, none};
+  ASSERT_EQ(rows.size(), expected.size());
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    EXPECT_EQ(rows[i].first, static_cast<float>(i + 1));
+    EXPECT_NEAR(rows[i].second.r, expected[i].r, 2) << i;
+    EXPECT_NEAR(rows[i].second.g, expected[i].g, 2) << i;
+    EXPECT_NEAR(rows[i].second.b, expected[i].b, 2) << i;
+  }
 
   ASSERT_TRUE(result.color.has_value());
   EXPECT_EQ(result.color->frames, 2U);
   EXPECT_EQ(result.color->frames_used, 2U);
-  EXPECT_EQ(result.color->clouds, 2U);
   EXPECT_EQ(result.color->points, 6U); // without the misses
-  EXPECT_EQ(result.color->points_colored, 3U);
-  EXPECT_EQ(result.stats.points_kept, 3U);
+  EXPECT_EQ(result.color->points_colored, 4U);
+  EXPECT_EQ(result.stats.points_kept, 6U);
 }
 
-TEST(DenseCloudColor, AnUncoloredPointDoesNotTakeTheVoxelOfAColoredOne) {
+TEST(DenseCloudColor, ThinsTheCloudAsWithoutColors) {
   ColorRecording data;
   data.parameters.voxel_size = 1.0F;
   const auto result = data.write();
-  // Point 2 (behind the camera) and point 5 are both at x = -2.
+  // Points 2 and 5 are both at x = -2.
   const auto rows = data.rows();
-  ASSERT_EQ(rows.size(), 3U);
-  EXPECT_EQ(rows[2].first, 5.0F);
-  EXPECT_EQ(result.stats.points_kept, 3U);
-
-  data.parameters.voxel_size = 10.0F; // points 1 and 3 share a voxel
-  EXPECT_EQ(data.write().stats.points_kept, 2U);
+  ASSERT_EQ(rows.size(), 5U);
+  EXPECT_EQ(rows[4].first, 6.0F);
+  EXPECT_EQ(result.stats.points_kept, 5U);
+  EXPECT_EQ(result.color->points, 5U);
 }
 
 TEST(DenseCloudColor, WithoutACameraTheFramesAreIgnored) {

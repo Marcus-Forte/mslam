@@ -581,9 +581,9 @@ From the simplest to the hardest [judgment]:
   [direct_visual_lidar_calibration](https://github.com/koide3/direct_visual_lidar_calibration)
   finds the mounting pose without a target, also for LiDARs like the Mid360.
   - Colour for `dense_cloud` is there since 2026-12-30 (`--color`), with a
-    [placeholder calibration](#camera). Open: colour from every frame that shows a
-    point instead of the nearest one, which covers more but needs a test for what
-    hides it.
+    [placeholder calibration](#camera). Open: seams between images of different
+    brightness, and the tolerances of the test for hidden points, to be checked again
+    with a real calibration.
   - An export of images, poses and points in
     [COLMAP's format](https://colmap.github.io/format.html). Existing tools make a
     Gaussian splat of that, for example

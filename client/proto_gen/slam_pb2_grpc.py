@@ -32,8 +32,10 @@ class SlamServiceStub(object):
     sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
     Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
     available". No client of this port changes what the SLAM computes: only
-    Start, Stop, Reset, SetPose and SetMode act on it; SaveRun only reads the
-    run.
+    Start, Stop, SetPose and SetMode act on it.
+
+    Without a run GetTransformedScan carries the raw LiDAR scans at the identity
+    pose, and the map and keyframe streams are empty.
     """
 
     def __init__(self, channel):
@@ -79,18 +81,8 @@ class SlamServiceStub(object):
                 _registered_method=True)
         self.Start = channel.unary_unary(
                 '/sensors.SlamService/Start',
-                request_serializer=slam__pb2.Empty.SerializeToString,
+                request_serializer=slam__pb2.StartRequest.SerializeToString,
                 response_deserializer=slam__pb2.Empty.FromString,
-                _registered_method=True)
-        self.Reset = channel.unary_unary(
-                '/sensors.SlamService/Reset',
-                request_serializer=slam__pb2.Empty.SerializeToString,
-                response_deserializer=slam__pb2.Empty.FromString,
-                _registered_method=True)
-        self.SaveRun = channel.unary_unary(
-                '/sensors.SlamService/SaveRun',
-                request_serializer=slam__pb2.Empty.SerializeToString,
-                response_deserializer=slam__pb2.SaveRunReply.FromString,
                 _registered_method=True)
         self.SetPose = channel.unary_unary(
                 '/sensors.SlamService/SetPose',
@@ -115,8 +107,10 @@ class SlamServiceServicer(object):
     sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
     Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
     available". No client of this port changes what the SLAM computes: only
-    Start, Stop, Reset, SetPose and SetMode act on it; SaveRun only reads the
-    run.
+    Start, Stop, SetPose and SetMode act on it.
+
+    Without a run GetTransformedScan carries the raw LiDAR scans at the identity
+    pose, and the map and keyframe streams are empty.
     """
 
     def GetMap(self, request, context):
@@ -164,32 +158,21 @@ class SlamServiceServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def Stop(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Ends the run, which is then saved; GetStatus.run follows it. Without a run
+        it does nothing.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def Start(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
+        """Begins a run with an empty map (or the configured map, in a localization
+        configuration) and a new folder in the server's "runs_folder" (a client
+        never sends a path), whose name GetStatus.run has once the call returns.
 
-    def Reset(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def SaveRun(self, request, context):
-        """Saves the run so far, while it goes on, into a new folder on the server
-        (in its "runs_folder"; a client never sends a path). Returns at once with
-        the folder's name. The SLAM thread copies the run between two scans and
-        another thread writes it, which GetStatus.save follows. It changes nothing
-        in the run. A Reset sent after it waits for the copy.
-
-        FAILED_PRECONDITION, with the reason, when refused: no folder for runs,
-        another save under way, or the folder cannot be created.
+        FAILED_PRECONDITION, with the reason, when a run is going on or still
+        being saved, or the folder cannot be created; UNAVAILABLE when no control
+        is attached.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -203,15 +186,15 @@ class SlamServiceServicer(object):
         ends SUPERSEDED. Hold the sensor still for the window.
 
         Errors, returned by the call: INVALID_ARGUMENT for a non-finite value or a
-        negative sigma; FAILED_PRECONDITION when the server's current mode is not
-        localization; UNAVAILABLE when no control is attached (the server starts
-        before the SLAM loop does, retry). What depends on the state the SLAM
-        thread finds when it applies the request is NOT an error of the call: it
-        comes through GetStatus under the request id (a SetPose after a pending
-        SetMode that changed the mode to mapping is REFUSED there). The alignment
-        itself is judged later still: LocalizationStatus.episode_request_id is the
-        request id once its hint is the current one, with the alignment fields
-        holding the verdict (ACCEPTED, HIGH_RMS, ...).
+        negative sigma; FAILED_PRECONDITION when no run is going on or the
+        server's current mode is not localization; UNAVAILABLE when no control is
+        attached. What depends on the state the SLAM thread finds when it applies
+        the request is NOT an error of the call: it comes through GetStatus under
+        the request id (a SetPose after a pending SetMode that changed the mode to
+        mapping is REFUSED there). The alignment itself is judged later still:
+        LocalizationStatus.episode_request_id is the request id once its hint is
+        the current one, with the alignment fields holding the verdict (ACCEPTED,
+        HIGH_RMS, ...).
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -223,9 +206,10 @@ class SlamServiceServicer(object):
         SetPose. Errors, returned by the call: UNAVAILABLE when no control is
         attached; INVALID_ARGUMENT for a mode this server does not know;
         FAILED_PRECONDITION when the configuration has the IMU or the LiDAR off
-        (a switch can never succeed then). The refusals that depend on the run
-        (the map is still seeding, nothing published yet, not Tracking when
-        leaving localization) come through GetStatus under the request id.
+        (a switch can never succeed then) or no run is going on. The refusals that
+        depend on the run (the map is still seeding, nothing published yet, not
+        Tracking when leaving localization) come through GetStatus under the
+        request id.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -278,18 +262,8 @@ def add_SlamServiceServicer_to_server(servicer, server):
             ),
             'Start': grpc.unary_unary_rpc_method_handler(
                     servicer.Start,
-                    request_deserializer=slam__pb2.Empty.FromString,
+                    request_deserializer=slam__pb2.StartRequest.FromString,
                     response_serializer=slam__pb2.Empty.SerializeToString,
-            ),
-            'Reset': grpc.unary_unary_rpc_method_handler(
-                    servicer.Reset,
-                    request_deserializer=slam__pb2.Empty.FromString,
-                    response_serializer=slam__pb2.Empty.SerializeToString,
-            ),
-            'SaveRun': grpc.unary_unary_rpc_method_handler(
-                    servicer.SaveRun,
-                    request_deserializer=slam__pb2.Empty.FromString,
-                    response_serializer=slam__pb2.SaveRunReply.SerializeToString,
             ),
             'SetPose': grpc.unary_unary_rpc_method_handler(
                     servicer.SetPose,
@@ -320,8 +294,10 @@ class SlamService(object):
     sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
     Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
     available". No client of this port changes what the SLAM computes: only
-    Start, Stop, Reset, SetPose and SetMode act on it; SaveRun only reads the
-    run.
+    Start, Stop, SetPose and SetMode act on it.
+
+    Without a run GetTransformedScan carries the raw LiDAR scans at the identity
+    pose, and the map and keyframe streams are empty.
     """
 
     @staticmethod
@@ -528,62 +504,8 @@ class SlamService(object):
             request,
             target,
             '/sensors.SlamService/Start',
-            slam__pb2.Empty.SerializeToString,
+            slam__pb2.StartRequest.SerializeToString,
             slam__pb2.Empty.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def Reset(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/sensors.SlamService/Reset',
-            slam__pb2.Empty.SerializeToString,
-            slam__pb2.Empty.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def SaveRun(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/sensors.SlamService/SaveRun',
-            slam__pb2.Empty.SerializeToString,
-            slam__pb2.SaveRunReply.FromString,
             options,
             channel_credentials,
             insecure,

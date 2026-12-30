@@ -15,8 +15,9 @@ __pycache__/
 # TUM Trajectories
 /*.tum
 
-# Saved runs (--save-run): they show rooms, and this repository is public
+# Saved runs: they show rooms, and this repository is public
 /runs/
+/deployment/runs/
 
 .DS_Store
 

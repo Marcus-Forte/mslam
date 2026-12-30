@@ -21,16 +21,26 @@ SensorInput::SensorInput(std::shared_ptr<msensor::ILidar> lidar,
     if (!lidar_) {
       throw std::invalid_argument("LiDAR sensor is required for live SLAM");
     }
-    lidar_->setScanCallback([scans = scans_](const Scan &scan) {
-      scans->push(std::make_shared<Scan>(scan));
-    });
+    lidar_->setScanCallback(
+        [scans = scans_, sink = options.sink](const Scan &scan) {
+          auto shared = std::make_shared<const Scan>(scan);
+          if (sink) {
+            sink->record(shared);
+          }
+          scans->push(std::move(shared));
+        });
   }
   if (with_imu) {
     if (!imu_) {
       throw std::invalid_argument("IMU sensor is required for live SLAM");
     }
     imu_->setImuCallback(
-        [imus = imus_](const msensor::IMUData &data) { imus->push(data); });
+        [imus = imus_, sink = options.sink](const msensor::IMUData &data) {
+          if (sink) {
+            sink->record(data);
+          }
+          imus->push(data);
+        });
   }
 }
 

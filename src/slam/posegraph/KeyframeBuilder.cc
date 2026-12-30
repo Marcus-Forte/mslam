@@ -224,14 +224,6 @@ std::shared_ptr<const PointCloud> OwnedMapBuilder::seal() {
   return sealed;
 }
 
-void OwnedMapBuilder::reset() {
-  sealed_.clear();
-  open_slots_.clear();
-  open_.clear();
-  open_points_.clear();
-  fresh_.clear();
-}
-
 KeyframeBuilder::KeyframeBuilder(const PoseGraphParameters &parameters)
     : selector_(parameters.keyframe_distance, parameters.keyframe_angle,
                 parameters.keyframe_max_interval_s),
@@ -264,25 +256,13 @@ KeyframeBuilder::onScan(std::int64_t stamp_ns,
   return sealed;
 }
 
-SealedKeyframe KeyframeBuilder::describeOpen(CloseReason reason) const {
+SealedKeyframe KeyframeBuilder::sealOpen(CloseReason reason) {
   SealedKeyframe done;
   done.stamp_ns = open_stamp_ns_;
   done.last_stamp_ns = last_stamp_ns_;
   done.close_reason = reason;
   done.pose_odom = open_pose_odom_;
   done.scan_count = mini_map_.scanCount();
-  return done;
-}
-
-SealedKeyframe KeyframeBuilder::openKeyframe() const {
-  SealedKeyframe open = describeOpen(CloseReason::Finish);
-  open.view = std::make_shared<const PointCloud>(mini_map_.snapshot());
-  open.mini_map = std::make_shared<const PointCloud>(owned_.snapshot());
-  return open;
-}
-
-SealedKeyframe KeyframeBuilder::sealOpen(CloseReason reason) {
-  SealedKeyframe done = describeOpen(reason);
   done.view = mini_map_.seal();
   done.mini_map = owned_.seal();
   return done;
@@ -295,15 +275,6 @@ std::optional<SealedKeyframe> KeyframeBuilder::finish(CloseReason reason) {
   SealedKeyframe done = sealOpen(reason);
   selector_.reset();
   return done;
-}
-
-void KeyframeBuilder::reset() {
-  selector_.reset();
-  mini_map_.begin(Eigen::Affine3d::Identity());
-  owned_.reset();
-  open_pose_odom_ = Eigen::Affine3d::Identity();
-  open_stamp_ns_ = 0;
-  last_stamp_ns_ = 0;
 }
 
 } // namespace mslam

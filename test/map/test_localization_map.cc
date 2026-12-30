@@ -207,7 +207,6 @@ TEST(LocalizationMap, TheMapIsFrozen) {
   auto &map = dynamic_cast<VoxelHashMap &>(frozen.map());
   ASSERT_TRUE(map.isFrozen());
   EXPECT_THROW(map.addScan(*randomCloud(5, 3.0F, 9)), std::logic_error);
-  EXPECT_THROW(map.clear(), std::logic_error);
   EXPECT_EQ(map.getPointCloudRepresentation().size(),
             frozen.statistics().points_kept);
 }
@@ -343,7 +342,6 @@ TEST(LocalizationMapCoarse, IsFrozen) {
                                            withCoarse(1.0F, 4, 2));
   VoxelHashMap &coarse = frozen.coarseMap();
   EXPECT_THROW(coarse.addScan(PointCloud{Point(9, 9, 9)}), std::logic_error);
-  EXPECT_THROW(coarse.clear(), std::logic_error);
   // Not the same map as the fine one.
   EXPECT_NE(&coarse, dynamic_cast<VoxelHashMap *>(&frozen.map()));
 }

@@ -89,7 +89,6 @@ Slam::Slam(const std::shared_ptr<spdlog::logger> &logger,
                               config_.map_parameters.resolution,
                               config_.map_parameters.search_radius);
   }
-  ResetPose();
 }
 
 void Slam::ResetImuPreintegration() {
@@ -97,14 +96,6 @@ void Slam::ResetImuPreintegration() {
   last_imu_timestamp_ns_.reset();
   preintegrator_.reset(previous_state_.gyro_bias, previous_state_.accel_bias);
   has_previous_state_ = false;
-  logger_->warn("Reset IMU preintegration");
-}
-
-void Slam::ResetPose() {
-  state_ = SlamState{};
-  ResetImuPreintegration();
-  imu_gravity_aligned_ = false;
-  logger_->info("Slam Reset: Pose");
 }
 
 void Slam::resetTo(const Eigen::Affine3d &T,
@@ -366,6 +357,7 @@ void Slam::updateWithLidarOnly(const Scan &lidarData) {
   record(registration_->lastReport());
   ++stats_.lidar_only_scans;
   ResetImuPreintegration();
+  logger_->warn("Reset IMU preintegration");
   logger_->debug("Update");
   logState(logger_, state_);
 }

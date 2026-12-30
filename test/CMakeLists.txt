@@ -57,7 +57,7 @@ mslam_add_test(test_status_report slam)
 mslam_add_test(test_sensor_queue slam)
 mslam_add_test(test_slam_pipeline slam slam_run maps msensor::bus)
 mslam_add_test(test_keyframe_images slam msensor::interface)
-mslam_add_test(test_slam_server slam slam_io slam_run maps mslam::config msensor::scan_recorder)
+mslam_add_test(test_slam_server slam slam_io maps mslam::config msensor::scan_recorder)
 mslam_add_test(test_server_streams slam_io)
 mslam_add_test(test_camera_relay slam slam_io msensor::sensors_grpc msensor::bus)
 
@@ -82,8 +82,13 @@ mslam_add_test(test_trajectory_export slam)
 find_package(JPEG REQUIRED)
 mslam_add_test(test_cloud_colorizer slam slam_dense JPEG::JPEG)
 mslam_add_test(test_dense_cloud slam slam_io slam_dense msensor::scan_recorder JPEG::JPEG)
-mslam_add_test(test_run_folder slam slam_io slam_run maps mslam::config msensor::scan_recorder msensor::sensors_proto)
-mslam_add_test(test_run_saver slam slam_io slam_run maps mslam::config msensor::scan_recorder)
+mslam_add_test(test_run_folder SOURCE_DIR slam slam_io slam_run slam_dense maps mslam::config msensor::scan_recorder msensor::sensors_proto)
+mslam_add_test(test_live_runs slam slam_io slam_live maps mslam::config msensor::scan_recorder msensor::bus)
+mslam_add_test(test_sensor_recording slam slam_io slam_live msensor::scan_recorder)
+
+# The inputs of the tool, which are built with it, for one test.
+target_sources(test_run_folder PRIVATE
+  ${CMAKE_SOURCE_DIR}/src/slam/dense/DenseCloudInputs.cc)
 
 # dense_cloud takes these from a run folder (here any directory) and refuses them.
 function(add_dense_cloud_refusal name)

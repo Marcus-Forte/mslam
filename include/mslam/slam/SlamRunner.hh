@@ -19,7 +19,6 @@
 #include <mutex>
 #include <optional>
 #include <spdlog/logger.h>
-#include <string>
 #include <vector>
 
 namespace mslam {
@@ -37,10 +36,11 @@ struct SlamRunnerOptions {
   /// How long a scan waits for the IMU samples up to its end; see kMaxImuWait,
   /// the default.
   std::chrono::milliseconds max_imu_wait = kMaxImuWait;
-  /// Queue depths and overflow policy of the sensor input. With
-  /// SensorOverflow::Block and a long max_imu_wait the loop loses nothing and
-  /// takes no decision on the wall clock, so replaying a recording gives the
-  /// same result on every run (the integration test relies on it).
+  /// How the sensor input takes the samples. Its sink also gets every camera
+  /// frame the loop takes. With SensorOverflow::Block and a long max_imu_wait
+  /// the loop loses nothing and takes no decision on the wall clock, so
+  /// replaying a recording gives the same result on every run (the integration
+  /// test relies on it).
   SensorInputOptions input;
   /// A seam for deterministic tests, null in the program. Called on the loop
   /// thread right before the pending control requests are applied for the scan
@@ -52,23 +52,17 @@ struct SlamRunnerOptions {
   /// production: the hook runs inside the loop and must be quick.
   std::function<void(std::size_t next_scan)> before_scan;
   /// Camera frames for the keyframes' images, polled by the loop without ever
-  /// waiting; those that arrive while it is stopped are discarded. Null: none.
+  /// waiting. Null: none.
   std::shared_ptr<msensor::Subscription<msensor::CameraFrame>> camera;
-  /// Called on the loop thread between two scans, also while stopped, and right
-  /// before the requests of the scan about to be processed, each time after the
-  /// queued camera frames: a save of the run takes its copy here
-  /// (RunSaver::poll()). False: the copy could not be taken yet, so a pending
-  /// Reset waits, and with it the loop. Null: none.
-  std::function<bool(const SlamPipeline &)> save_point;
 };
 
 /**
- * @brief The live SLAM loop: pulls scans and IMU samples from the sensors and
- * feeds them to a SlamPipeline.
+ * @brief The live loop of one run: pulls scans and IMU samples from the sensors
+ * and feeds them to a SlamPipeline.
  *
  * It owns the loop and its control state only. The estimator, the map and
- * the output sink are the pipeline's; stopping is signalled by the caller
- * (see run()), so the runner installs no signal handlers.
+ * the output are the pipeline's; the end is signalled by the caller (see run()
+ * and stop()), so the runner installs no signal handlers.
  *
  * A scan is paired with the IMU samples of its own time window (see
  * SlamPipeline): the loop feeds every IMU sample to the pipeline as it
@@ -77,12 +71,8 @@ struct SlamRunnerOptions {
  * are processed the sensor queue keeps only the newest one and the dropped
  * scans are counted and logged.
  *
- * Start, stop and reset requests (ISlamControl) may come from any thread. They
- * are applied by the loop between two scans, so a reset never races with a scan
- * being processed.
- *
- * Set-pose and set-mode requests follow the same rule, and are applied also
- * while the loop is stopped, without stopping it. The runner keeps one pending
+ * Set-pose and set-mode requests may come from any thread and are applied by
+ * the loop between two scans. The runner keeps one pending
  * slot per kind under a mutex; a newer request replaces a pending one of its
  * kind, which ends as superseded (told to the pipeline, hence to the status,
  * when the loop next looks at its slots). When both slots are full the mode is
@@ -91,7 +81,7 @@ struct SlamRunnerOptions {
  * through the status, with its id). Ids come from one counter, from 1, and are
  * assigned inside the lock, so the id order is the order the slots saw.
  */
-class SlamRunner : public ISlamControl {
+class SlamRunner {
 public:
   SlamRunner(SlamPipeline &pipeline, std::shared_ptr<msensor::ILidar> lidar,
              std::shared_ptr<msensor::IImu> imu,
@@ -99,19 +89,17 @@ public:
              std::shared_ptr<spdlog::logger> logger,
              SlamRunnerOptions options = {});
 
-  /// Runs until @p stop_requested becomes true. May be called from a signal
-  /// handler's flag: only an atomic load is done on it.
+  /// Runs until @p stop_requested becomes true or stop() is called. May be
+  /// called from a signal handler's flag: only an atomic load is done on it.
   void run(const std::atomic<bool> &stop_requested);
 
-  void startProcessing() override;
-  void stopProcessing() override;
-  void requestReset() override;
-  std::uint64_t requestSetPose(const AlignmentHint &hint, bool has_z) override;
-  std::uint64_t requestSetMode(SlamMode mode) override;
-  /// The IMU or the LiDAR is off in the configuration the runner was built
-  /// with: SlamPipeline::setMode() would refuse every switch.
-  std::optional<std::string> modeSwitchUnavailable() const override;
-  bool isRunning() const { return running_.load(); }
+  /// Ends run(), also one not started yet. Any thread.
+  void stop() { stopped_.store(true); }
+
+  /// Asks for a new initialization at @p hint (see ISlamControl). Any thread.
+  std::uint64_t requestSetPose(const AlignmentHint &hint, bool has_z);
+  /// Asks for a switch to @p mode (SlamPipeline::setMode()). Any thread.
+  std::uint64_t requestSetMode(SlamMode mode);
 
   /// Scans released after the IMU wait without their IMU window complete.
   std::size_t imuWaitTimeouts() const { return imu_wait_timeouts_.load(); }
@@ -137,8 +125,7 @@ private:
   /// never holds it while calling the pipeline.
   void applyPendingRequests();
 
-  /// Takes the queued camera frames: to the pipeline while running, else
-  /// dropped.
+  /// Takes the queued camera frames to the sink and the pipeline.
   void takeFrames();
   /// Gives the pipeline every queued IMU sample.
   void takeImuSamples(SensorInput &sensors);
@@ -149,10 +136,7 @@ private:
   /// Whether the held scan is to be processed now: the IMU covers it, or it
   /// has waited max_imu_wait (counted and logged).
   bool imuWaitOver(const HeldScan &held);
-  /// Takes the queued frames, then calls the save point; false while a Reset
-  /// must wait.
-  bool passSavePoint();
-  /// The seam, the save point, the pending requests, then the scan.
+  /// The seam, the queued frames, the pending requests, then the scan.
   void processHeldScan(const Scan &scan);
 
   struct PendingPose {
@@ -178,8 +162,7 @@ private:
   bool with_lidar_;
   std::shared_ptr<spdlog::logger> logger_;
   SlamRunnerOptions options_;
-  std::atomic<bool> running_{true};
-  std::atomic<bool> reset_requested_{false};
+  std::atomic<bool> stopped_{false};
   std::atomic<std::size_t> imu_wait_timeouts_{0};
   std::atomic<std::size_t> dropped_scans_{0};
   std::atomic<std::size_t> processed_scans_{0};

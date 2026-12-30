@@ -22,10 +22,19 @@ namespace mslam {
 
 namespace {
 
+// @p what failed on a file: with the system's reason when errno, set to 0
+// before the file was touched, has one.
+std::runtime_error fileError(const std::string &what) {
+  const int error = errno;
+  return std::runtime_error(
+      error == 0 ? what : what + ": " + std::system_category().message(error));
+}
+
 std::ofstream openNewFile(const std::filesystem::path &path) {
+  errno = 0;
   std::ofstream file(path, std::ios::binary | std::ios::trunc);
   if (!file) {
-    throw std::runtime_error("cannot open " + path.string() + " for writing");
+    throw fileError("cannot open " + path.string() + " for writing");
   }
   return file;
 }
@@ -33,10 +42,11 @@ std::ofstream openNewFile(const std::filesystem::path &path) {
 // The whole of a file of bytes.
 void writeBytes(const std::filesystem::path &path, std::string_view bytes) {
   std::ofstream file = openNewFile(path);
+  errno = 0;
   file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
   file.close();
   if (!file) {
-    throw std::runtime_error("writing " + path.string() + " failed");
+    throw fileError("writing " + path.string() + " failed");
   }
 }
 
@@ -70,14 +80,18 @@ writeCloudFile(std::ofstream &file, const std::string &path,
                std::span<const std::string> comments,
                std::span<const Eigen::Vector3f> normals = {}) {
   std::uintmax_t bytes = 0;
+  errno = 0;
   try {
     bytes = writePlyPointCloud(file, chunks, comments, normals);
     file.close();
   } catch (const std::exception &error) {
-    throw std::runtime_error("writing " + path + ": " + error.what());
+    // A stream that failed says less than the system does.
+    if (file) {
+      throw std::runtime_error("writing " + path + ": " + error.what());
+    }
   }
   if (!file) {
-    throw std::runtime_error("writing " + path + " failed");
+    throw fileError("writing " + path + " failed");
   }
   return bytes;
 }
@@ -246,14 +260,9 @@ std::string runJson(const RunInfo &info, const RunCounts &counts) {
 
 } // namespace
 
-std::optional<RunData> collectRun(const SlamPipeline &pipeline,
-                                  const SlamConfiguration &config,
-                                  const ConfigSource &source,
-                                  RunSource run_source) {
-  std::optional<RunSnapshot> snapshot = pipeline.snapshot();
-  if (!snapshot) {
-    return std::nullopt;
-  }
+RunData collectRun(const SlamPipeline &pipeline,
+                   const SlamConfiguration &config, const ConfigSource &source,
+                   RunSource run_source) {
   const SlamConfiguration start = startConfiguration(config, pipeline);
   RunData run;
   RunInfo &info = run.info;
@@ -272,8 +281,9 @@ std::optional<RunData> collectRun(const SlamPipeline &pipeline,
   }
 
   run.config_text = source.text;
-  run.tum = describeTumExport(config, source.path, pipeline, snapshot->graph);
-  run.trajectory = std::move(snapshot->trajectory);
+  run.tum = describeTumExport(config, source.path, pipeline);
+  run.trajectory =
+      resolveTrajectory(pipeline.scanRecords(), pipeline.backendResult().get());
   run.has_map = std::ranges::any_of(info.modes, [](const ModeSegment &segment) {
     return segment.mode == SlamMode::Mapping && segment.start_ns.has_value();
   });
@@ -281,9 +291,9 @@ std::optional<RunData> collectRun(const SlamPipeline &pipeline,
       mapProvenanceComments(start, info.source.name, source.path);
   run.map_parameters = start.map_parameters;
   if (run.has_map) {
-    run.map = std::move(snapshot->map);
+    run.map = pipeline.mapClouds();
   }
-  run.graph = std::move(snapshot->graph);
+  run.graph = pipeline.runGraph();
   return run;
 }
 
@@ -365,8 +375,7 @@ RunWriter::~RunWriter() {
 
 RunCounts RunWriter::save(const RunData &run) {
   if (run.trajectory.empty()) {
-    throw std::runtime_error("no scan has a pose: nothing to save in " +
-                             folder_.string());
+    throw std::runtime_error("no scan has a pose, so there is nothing to save");
   }
   writeBytes(folder_ / "config.jsonc", run.config_text);
 
@@ -403,14 +412,17 @@ RunCounts RunWriter::save(const RunData &run) {
 void writeTrajectoryFile(std::ofstream &file, const std::string &path,
                          const TumExportInfo &info,
                          std::span<const StampedPose> poses) {
+  errno = 0;
   try {
     writeTumTrajectory(file, info, poses);
     file.close();
   } catch (const std::exception &error) {
-    throw std::runtime_error("writing " + path + ": " + error.what());
+    if (file) {
+      throw std::runtime_error("writing " + path + ": " + error.what());
+    }
   }
   if (!file) {
-    throw std::runtime_error("writing " + path + " failed");
+    throw fileError("writing " + path + " failed");
   }
 }
 

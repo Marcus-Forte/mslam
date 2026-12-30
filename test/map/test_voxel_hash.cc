@@ -485,7 +485,6 @@ TEST(VoxelHashMapFreeze, EveryWriterThrowsWhileFrozenAndNamesItsMethod) {
             std::string::npos);
   EXPECT_NE(message_of([&] { map.prune({0, 0, 0}, 1.0F, 1); }).find("prune"),
             std::string::npos);
-  EXPECT_NE(message_of([&] { map.clear(); }).find("clear"), std::string::npos);
   EXPECT_NE(message_of([&] {
               map.setNumAdjacentVoxelSearch(2);
             }).find("setNumAdjacentVoxelSearch"),
@@ -525,8 +524,6 @@ TEST(VoxelHashMapFreeze, UnfreezeRestoresWrites) {
   EXPECT_EQ(map.addScan(pointsAt({0.5F})).size(), 1U);
   map.setNumAdjacentVoxelSearch(2);
   map.prune({0, 0, 0}, 0.0F, 0);
-  map.clear();
-  EXPECT_EQ(map.size(), 0U);
   // Freezing twice and unfreezing twice are harmless.
   map.freeze();
   map.freeze();
@@ -720,7 +717,7 @@ TEST(VoxelHashMapNormals, StoringChangesNoSearchAlsoWhileFrozen) {
   }
 }
 
-TEST(VoxelHashMapNormals, ARecycledChunkAndAClearedMapHaveNoOldNormal) {
+TEST(VoxelHashMapNormals, ARecycledChunkHasNoOldNormal) {
   VoxelHashMap map(0.1F, 5);
   const Point pruned{5.05F, 0.05F, 0.05F};
   map.addScan({pruned});
@@ -731,11 +728,6 @@ TEST(VoxelHashMapNormals, ARecycledChunkAndAClearedMapHaveNoOldNormal) {
   const Point recycled{0.05F, 0.05F, 0.05F};
   map.addScan({recycled});
   ASSERT_EQ(map.getClosestNeighbor(recycled).id, old_id);
-  EXPECT_TRUE(normalAt(map, recycled).isZero(0.0F));
-
-  storeAt(map, recycled, marker(2));
-  map.clear();
-  map.addScan({recycled});
   EXPECT_TRUE(normalAt(map, recycled).isZero(0.0F));
 }
 

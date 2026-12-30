@@ -51,11 +51,6 @@ msensor::IMUData ImuToLidar::convert(const msensor::IMUData &sample) {
   return out;
 }
 
-void ImuToLidar::reset() {
-  previous_ns_.reset();
-  previous_omega_.setZero();
-}
-
 std::optional<ImuToLidar>
 makeImuToLidar(const std::optional<ImuExtrinsic> &extrinsic,
                double acceleration_scale) {

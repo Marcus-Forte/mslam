@@ -72,6 +72,37 @@ uv run slam_client   # --server-addr host:port, default 127.0.0.1:50052
 The command is defined in the root `pyproject.toml`, which takes the dependencies from this folder's. From this folder it
 is `uv run slam_client.py`. After changing the dependencies here, run `uv lock` here and in the root.
 
+## Runs
+
+After launch `mslam` waits. **Start** makes a run folder on the SLAM server and begins a fresh run; **Stop** ends it and
+saves it into that folder. The state comes from the server (`GetStatus`), so it is the same after a page refresh, in
+every tab and after a viewer restart, whichever client started the run.
+
+| State | Start | Stop | Raw sensor data (.pbscan) |
+| --- | --- | --- | --- |
+| stopped, saved, failed | on | off | free |
+| running | off | on | locked, shows what this run stores |
+| saving | off | off | locked, shows what this run stores |
+| no answer, or an older server | off | off | locked |
+
+The checkbox is off at first. Ticked, the run also stores the LiDAR, IMU and camera data as `recording.pbscan` in its
+folder. `dense_cloud` then needs only that folder. It takes up to about 13 GB per hour.
+
+The line under the checkbox:
+
+- green dot, `Running: <folder>`;
+- amber dot, `Running, will not be saved: <reason>`;
+- grey, `Saving <folder>` (`Stopping` for a run without a folder);
+- green, `Saved <folder>`, or amber with what is missing in the folder;
+- red, `Not saved: <reason>`;
+- nothing before the first run.
+
+After a click both buttons stay off until a status from after the request. A refused or unanswered request shows
+`Start failed: <reason>` or `Stop failed: <reason>` in red, until the status changes.
+
+Without a run the 3D view shows the raw LiDAR scan at the origin and no map. `run_status.py` is the view (no viser),
+`RunControls` in `control_panel.py` the viser glue.
+
 ## Camera
 
 ```bash
@@ -94,14 +125,7 @@ reach the viewer:
 - **grey, off**: the server relays no camera (off in its config, or an on-board sensor);
 - no row: the SLAM server is unreachable or from before the relay.
 
-**Save run.** The button below Start, Stop and Reset saves the run so far into a new folder on the SLAM server
-(`SaveRun`), and mapping goes on. It is there only when the server can save (`runs_folder` in its configuration,
-readme, "While `mslam` runs"): it is hidden against a server without it or an older one, and while the server is
-unreachable. One line under it follows the last save any client asked for: nothing before the first, `Saving <folder>`
-(grey, the button is off meanwhile), `Saved <folder>` (green) or `Save failed: <reason>` (red). `save_status.py` is the
-view (no viser), `SaveButton` in `control_panel.py` the viser glue.
-
-The **Camera** folder, below the Start, Stop, Reset and Save run buttons, has an LED, the image and one line of text:
+The **Camera** folder, below the run controls, has an LED, the image and one line of text:
 
 - **green, streaming**: frames are arriving;
 - **amber, connecting** or **connected, no frames**: no answer yet, or the call is open and nothing newer than 2 s can be
@@ -141,16 +165,16 @@ uv run python tools/set_mode.py localization   # or mapping
   the window (`init_scans` still scans, `init_attempts` windows). The outcome is the state of the initialization that
   request started: `Tracking` with an accepted alignment is accepted; `Waiting for pose` after the attempts is rejected,
   with the alignment reason, matched fraction and RMS. A request that is refused (with the server's reason), superseded
-  by a newer one or overtaken by a reset or a mode switch says so.
+  by a newer one or overtaken by a mode switch says so. Both need a run that is going on.
 - `set_mode.py`: reports applied, no-op (already in that mode) or refused (with the reason: the map is still seeding,
   nothing published yet, the localizer is not Tracking when leaving localization).
 - Exit status of both: 0 accepted, applied or no-op; 1 rejected, refused, superseded, or an error answer of the server
-  (`INVALID_ARGUMENT`, `FAILED_PRECONDITION` such as `SetPose` in the mapping mode, `UNAVAILABLE` while the server has
-  no SLAM loop yet), with its details printed; 2 timeout, or the server unreachable.
+  (`INVALID_ARGUMENT`, `FAILED_PRECONDITION` such as without a run or `SetPose` in the mapping mode, `UNAVAILABLE` while
+  no control is attached to the server), with its details printed; 2 timeout, or the server unreachable.
 
-**Viewer.** The controls appear when the server's status has a localization part, next to Start, Stop and Reset. Both a
-localization start and a mapping start publish that status at once, so the controls show from the start in either mode;
-a server from before localization has no such part and the viewer then shows none of them. The controls:
+**Viewer.** The controls are there while the server's status has a localization part, below the run controls: only during
+a run, in either mode. Every run begins in the configured mode. A server from before localization has no such part, and
+the viewer then shows none of them. The controls:
 
 - A row under the LEDs, `Mode: mapping`, or `Mode: localization, <state>` with the state Initializing, Tracking, Lost
   or Waiting for pose (the last two in bold), and a second row with the last alignment (reason, matched fraction, RMS)
@@ -172,27 +196,25 @@ a server from before localization has no such part and the viewer then shows non
   not by hand.
 
 **Walk-through (a map, a start, a switch, a pose).** The user guide is the readme's section "Localization" (making a
-map, the origin, the states, the limits); this is the client side of it. Checked 2026-12-14 against `mslam` in the dev
-container, with the server port 50052 published and `playback_publisher` replaying `living_room_garden`: the `mslam`,
-replay and `tools/` commands below ran as written. The viewer itself was not driven in a browser for this walk-through
-(see "Viewer" above and docs/localization_history.md, Step 6), so steps 3 and 4 describe what its handlers do.
+map, the origin, the states, the limits); this is the client side of it. After launch `mslam` waits for **Start** in the
+viewer; with `--save-run` it starts a run at once.
 
-1. Make a map (readme, "Localization", "Making a map"), for example `build/gcc/mslam -c config/mslam.jsonc --save-map
-   map.ply` while the replay runs, stopped with Ctrl-C.
+1. Make a map, which is a run folder (readme, "Localization", "Making a map"): `build/gcc/mslam -c config/mslam.jsonc
+   --save-run runs/garden` while the replay runs, stopped with Ctrl-C. Or Start and Stop in the viewer.
 2. Start `mslam` in localization with a hint, then the replay (the recording stands still for its first 3 s, which is
    the window the initialization needs; a slower replay, `-s 0.25`, gives you 12 s):
    ```bash
-   build/gcc/mslam -c config/mslam.jsonc --map map.ply --initial-pose 0,0,0,0
+   build/gcc/mslam -c config/mslam.jsonc --map runs/garden --initial-pose 0,0,0,0
    build/gcc/playback_publisher -f test/data/living_room_garden.pbscan -s 0.25 --autoplay
    ```
-3. Start the viewer, `uv run slam_client.py --server-addr 127.0.0.1:50052`, and open `http://localhost:8080`. The mode
-   row shows `Mode: localization, Initializing`, then `Tracking` and the last alignment; the loaded map arrives
-   through `StreamMap` like any map.
+3. Start the viewer, `uv run slam_client.py --server-addr 127.0.0.1:50052`, open `http://localhost:8080` and click
+   **Start**. The mode row shows `Mode: localization, Initializing`, then `Tracking` and the last alignment; the loaded
+   map arrives through `StreamMap` like any map.
 4. Give the sensor a pose when it is lost or the hint was wrong: tick **Place** in the **Set pose** folder, click the
    position, set the heading, check that the orange scan lies on the map's walls, **Send**. The tool does the same:
    `uv run python tools/set_pose.py --x 0 --y 0 --heading 0`. With a far start hint (`--initial-pose 6,4,0,2.6`) the
-   first window is rejected (`low_matched_fraction`) and `set_pose.py` is accepted (matched 100.0 %, RMS 10.4 mm, exit
-   0). Keep the sensor still while the window fills: during motion the request times out (exit 2).
+   first window is rejected (`low_matched_fraction`), and a `set_pose.py` with the right pose is accepted. Keep the
+   sensor still while the window fills: during motion the request times out (exit 2).
 5. Switch mode with the **Mode** buttons or `uv run python tools/set_mode.py mapping` (applied, then `localization`
    applied; a second `mapping` says `no-op`). Switching to mapping extends the loaded map from the current pose; it is
    refused unless the state is Tracking.
@@ -209,7 +231,7 @@ they are not an absolute error. They are in mm below 1 m, else m, and in mrad be
   ±2.1 mrad)`;
 - **grey**: a figure is infinite (the scan leaves a direction free or matched nothing) but the server does not yet call
   the pose poorly constrained; an infinite figure reads `unknown`, in the amber row too;
-- no row: the status has no `trust` (an older server, before the first registered scan, after a reset, in localization
+- no row: the status has no `trust` (an older server, without a run, before the first registered scan, in localization
   unless Tracking), or the SLAM server is unreachable.
 
 ## Map stream
@@ -254,30 +276,27 @@ viewer restarted; it logs this).
 - The status panel shows `Pose graph: N keyframes, M loop closures` (from `GetStatus`) when the strategy is the pose
   graph.
 
-Resume and reset:
+Resume and new epochs:
 
 - Every request carries the stored `(epoch, next_offset)`. After a stream error the viewer reconnects (every 5 s) and
-  continues from there; the local map stays on screen while disconnected. A new server process or a reset changes the
-  epoch, and the map is cleared when the stream announces it.
-- The **Reset** button calls the `Reset` RPC and clears the scan and pose visuals. The map clears
-  when the stream announces the new epoch, so every connected viewer clears, not only the one that clicked. In
-  localization a Reset also leaves it: the map is dropped and the server is in mapping with an empty map (use Set pose
-  to keep the map).
+  continues from there; the local map stays on screen while disconnected. A new server process or the end of a run
+  changes the epoch, and the map is cleared when the stream announces it, in every connected viewer.
 - A chunk of the same epoch that starts before the offset already applied is a protocol violation: it is logged once,
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (pytest, no server or browser needed; 209 on 2026-12-26), from this directory. They are `unittest.TestCase`
+Tests (pytest, no server or browser needed; 218 on 2026-12-30), from this directory. They are `unittest.TestCase`
 classes, which pytest runs as they are; new ones can be plain pytest:
 
 ```bash
 uv run pytest
 ```
 
-End-to-end check against a running mslam, headless (map model and generated stub only). It starts consumer A at
+End-to-end check against a running mslam, headless (map model and generated stub only). The server must not have a run
+going on: the tool starts one (without raw data), and the run is saved like any other. It starts consumer A at
 once, B when A is about half way, and C at once with a disconnect and resume part-way. It prints "ready", then you
-start the playback; at the end A, B and C must hold the same epoch, offset, point count and checksums, and after a
-`Reset` all must see a new epoch and an empty map. Exit status 0 means it passed.
+start the playback; at the end A, B and C must hold the same epoch, offset, point count and checksums, and after its
+`Stop` all must see a new epoch and an empty map. Exit status 0 means it passed.
 
 ```bash
 uv run python tools/check_map_stream.py --server 127.0.0.1:50052 [--half-offset 500] [--disconnect-offset 200]

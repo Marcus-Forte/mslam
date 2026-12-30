@@ -203,7 +203,7 @@ TEST(ImuScanSync, DropsStaleSamplesAndRestartsOnAClockJump) {
   EXPECT_EQ(sync.stats().stale_dropped, 1U);
 }
 
-TEST(ImuScanSync, QueueIsBoundedAndClearForgetsEverything) {
+TEST(ImuScanSync, QueueIsBounded) {
   auto sync = makeSync();
   const std::size_t extra = 10;
   for (std::size_t i = 0;
@@ -212,10 +212,6 @@ TEST(ImuScanSync, QueueIsBoundedAndClearForgetsEverything) {
   }
   EXPECT_EQ(sync.queued(), mslam::ImuScanSynchronizer::kMaxQueuedSamples);
   EXPECT_EQ(sync.stats().overflow_dropped, extra);
-
-  sync.clear();
-  EXPECT_EQ(sync.queued(), 0U);
-  EXPECT_FALSE(sync.covers(makeScan()));
 }
 
 // --- scan timing audit ---
@@ -259,17 +255,6 @@ TEST(ImuScanSync, TheScanTimingAuditRunsWithoutTheImuAndWithoutAPointRate) {
   EXPECT_EQ(no_rate.stats().scans_seen, 2U);
   EXPECT_EQ(no_rate.stats().points_min, 80U);
   EXPECT_EQ(no_rate.stats().scan_gaps, 0U);
-}
-
-TEST(ImuScanSync, ClearingForgetsThePreviousScanButKeepsTheCounts) {
-  auto sync = makeSync();
-  mslam::ImuScanSynchronizer::Window window;
-  sync.take(makeScan(kT0, 100), window);
-  sync.clear();
-  // A scan long after the reset is not a gap of the stream.
-  sync.take(makeScan(kT0 + 60'000 * kMs, 100), window);
-  EXPECT_EQ(sync.stats().scans_seen, 2U);
-  EXPECT_EQ(sync.stats().scan_gaps, 0U);
 }
 
 } // namespace

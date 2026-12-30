@@ -172,7 +172,7 @@ Writes the log as a TUM trajectory (`t x y z qx qy qz qw`, `t` formatted from th
 
 ### `msim compare gt.csv estimate [--frame first|world | --frame-of other_gt.csv] [--offset-ns N] [--after-init N]`
 
-`estimate` is a `bench_slam --trajectory` CSV or a TUM file (`bench_slam --tum`, `mslam -t`), told apart by content. The CSV is stamped with the scan's first point, so it is matched at `stamp + 47.995 ms`; TUM rows are stamped with the scan's last point (`ScanRecord::stamp_ns`), like the log, so the offset is 0 (`--offset-ns` overrides either).
+`estimate` is a `bench_slam --trajectory` CSV or a TUM file (`bench_slam --tum`, the `trajectory.tum` of a run), told apart by content. The CSV is stamped with the scan's first point, so it is matched at `stamp + 47.995 ms`; TUM rows are stamped with the scan's last point (`ScanRecord::stamp_ns`), like the log, so the offset is 0 (`--offset-ns` overrides either).
 
 The frame the ground truth is expressed in:
 

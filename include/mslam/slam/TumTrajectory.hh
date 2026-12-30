@@ -58,9 +58,8 @@ struct TumExportInfo {
   std::size_t points_deskewed = 0;
 };
 
-/// @p config with the start mode and the loaded map the pipeline has now: a
-/// Reset turns a localization run into a mapping run that no longer has the
-/// map. What the headers of a run's files are made from.
+/// @p config with the loaded map the pipeline read, where the setting names a
+/// run folder. What the headers of a run's files are made from.
 SlamConfiguration startConfiguration(SlamConfiguration config,
                                      const SlamPipeline &pipeline);
 
@@ -69,12 +68,6 @@ SlamConfiguration startConfiguration(SlamConfiguration config,
 TumExportInfo describeTumExport(const SlamConfiguration &config,
                                 std::string config_path,
                                 const SlamPipeline &pipeline);
-/// The same, with the counts of @p graph in place of the pipeline's runGraph():
-/// for a header of a run that is still going on.
-TumExportInfo describeTumExport(const SlamConfiguration &config,
-                                std::string config_path,
-                                const SlamPipeline &pipeline,
-                                const RunGraph &graph);
 
 /// The `# ...` lines (without the line break) for @p info, in file order. The
 /// line `# deskew = <mode>: ...` starts with a stable token that tools read:

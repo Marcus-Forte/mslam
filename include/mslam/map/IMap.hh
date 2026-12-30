@@ -110,10 +110,5 @@ public:
     (void)max_range;
     (void)max_voxels;
   }
-
-  /**
-   * @brief Remove all points from the map.
-   */
-  virtual void clear() = 0;
 };
 } // namespace mslam

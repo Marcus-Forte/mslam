@@ -19,23 +19,6 @@ SlamRunner::SlamRunner(SlamPipeline &pipeline,
       with_imu_(config.with_imu), with_lidar_(config.with_lidar),
       logger_(std::move(logger)), options_(std::move(options)) {}
 
-void SlamRunner::startProcessing() {
-  running_.store(true);
-  logger_->info("SLAM processing started");
-}
-
-void SlamRunner::stopProcessing() {
-  running_.store(false);
-  logger_->info("SLAM processing stopped");
-}
-
-void SlamRunner::requestReset() {
-  // Stop right away so no further scan is taken in the meantime; the state
-  // itself is cleared by the loop thread, between scans.
-  running_.store(false);
-  reset_requested_.store(true);
-}
-
 void SlamRunner::noteReplaced(std::uint64_t id, RequestKind kind) {
   if (superseded_.size() >= kMaxSuperseded) {
     superseded_.erase(superseded_.begin());
@@ -66,14 +49,6 @@ std::uint64_t SlamRunner::requestSetMode(SlamMode mode) {
   return id;
 }
 
-std::optional<std::string> SlamRunner::modeSwitchUnavailable() const {
-  if (!with_imu_ || !with_lidar_) {
-    return "a mode switch needs both the IMU and the LiDAR (imu and lidar "
-           "are not both on in the configuration)";
-  }
-  return std::nullopt;
-}
-
 void SlamRunner::applyPendingRequests() {
   if (!requests_pending_.load()) {
     return;
@@ -99,25 +74,20 @@ void SlamRunner::applyPendingRequests() {
   }
 }
 
-bool SlamRunner::passSavePoint() {
-  takeFrames(); // a save has what arrived until now
-  return !options_.save_point || options_.save_point(pipeline_);
-}
-
 void SlamRunner::takeFrames() {
   if (!options_.camera) {
     return;
   }
-  const bool running = running_.load();
   // At most a queue's worth, so a fast camera cannot keep the loop here.
   for (std::size_t left = options_.camera->capacity(); left > 0; --left) {
     auto frame = options_.camera->tryPop();
     if (!frame) {
       return;
     }
-    if (running) {
-      pipeline_.pushFrame(std::move(frame));
+    if (options_.input.sink) {
+      options_.input.sink->record(frame);
     }
+    pipeline_.pushFrame(std::move(frame));
   }
 }
 
@@ -169,7 +139,7 @@ void SlamRunner::processHeldScan(const Scan &scan) {
   if (options_.before_scan) {
     options_.before_scan(processed_scans_.load() + 1);
   }
-  passSavePoint();
+  takeFrames();
   applyPendingRequests();
 
   pipeline_.processSyncedScan(scan);
@@ -180,34 +150,15 @@ void SlamRunner::run(const std::atomic<bool> &stop_requested) {
   using namespace std::chrono_literals;
 
   pipeline_.publishPose();
-  running_.store(true);
   logger_->info("SLAM processing started");
 
   SensorInput sensors(lidar_, imu_, with_lidar_, with_imu_, options_.input);
   HeldScan held;
   std::size_t reported_drops = 0;
 
-  while (!stop_requested.load()) {
-    // The flag first, then the save point: a save asked for before a Reset is
-    // copied before the run is dropped.
-    const bool reset = reset_requested_.load();
-    if (!passSavePoint() && reset) {
-      std::this_thread::sleep_for(1ms);
-      continue;
-    }
-    if (reset) {
-      reset_requested_.store(false); // only this thread clears it
-      pipeline_.reset();
-      held.scan.reset(); // belongs to the state that was just cleared
-    }
-    // Also while stopped, and without stopping: a request is not a reset.
+  while (!stop_requested.load() && !stopped_.load()) {
+    takeFrames();
     applyPendingRequests();
-
-    if (!running_.load()) {
-      held.since = Clock::now(); // the wait starts when processing resumes
-      std::this_thread::sleep_for(10ms);
-      continue;
-    }
 
     if (with_imu_) {
       takeImuSamples(sensors);
@@ -226,6 +177,7 @@ void SlamRunner::run(const std::atomic<bool> &stop_requested) {
     held.scan.reset();
   }
   takeFrames(); // what arrived during the last scan
+  logger_->info("SLAM processing stopped");
 }
 
 } // namespace mslam

@@ -77,7 +77,6 @@ class Slam {
 public:
   Slam(const std::shared_ptr<spdlog::logger> &logger,
        const SlamConfiguration &config, const std::shared_ptr<IMap> &map);
-  void ResetPose();
   /// Predicts the next pose from an IMU sample.
   void Predict(const msensor::IMUData &imuData);
   /// Corrects the pose estimate with a LiDAR scan.
@@ -139,8 +138,8 @@ public:
    * IMU-path scan estimated afterwards; a LiDAR-only scan leaves zeros, as
    * Update() documents), the registration map, the statistics and the last
    * fit. Resets: the preintegrator, restarted with those biases (not with
-   * previous_state_'s, which ResetPose() leaves stale); previous_state_, set
-   * to the reset state with has_previous_state_ on, so the first IMU factor
+   * previous_state_'s, which a LiDAR-only scan leaves stale); previous_state_,
+   * set to the reset state with has_previous_state_ on, so the first IMU factor
    * after the reset is anchored at T and not at the predicted end state of the
    * first scan (Update() anchors an unset previous state there); and the
    * gravity alignment, marked done, so the next IMU sample does not overwrite

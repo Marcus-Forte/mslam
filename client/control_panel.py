@@ -1,5 +1,5 @@
-"""The viewer's own GUI controls (viser glue): the status rows, the view settings, the run and save buttons and
-the camera resets. viser lays elements out in creation order; `viewer.py` creates these between the other panels."""
+"""The viewer's own GUI controls (viser glue): the status rows, the view settings, the run controls and the
+camera resets. viser lays elements out in creation order; `viewer.py` creates these between the other panels."""
 
 import logging
 import threading
@@ -11,15 +11,22 @@ import grpc
 from camera_status import CameraFeedInfo, camera_feed_html
 from connection import ConnectionState, led_html
 from follow import FOLLOW_MODES, FollowMode
+from led import outcome_html
 from proto_gen import slam_pb2
-from save_status import SaveState, SaveView, failure_reason, save_html
+from run_status import RunView, failure_reason, run_html
 from sensor_status import GraphInfo, SensorState, graph_led_html, sensor_led_html
 from trust_status import TrustView, trust_html
 
 logger = logging.getLogger(__name__)
 
-SAVE_RPC_TIMEOUT_SEC = 5.0
-"""`SaveRun` returns at once; only an unreachable server or a hanging folder takes this long."""
+RUN_RPC_TIMEOUT_SEC = 5.0
+"""`Start` and `Stop` return at once; only an unreachable server or a hanging folder takes this long."""
+
+RAW_DATA_LABEL = "Raw sensor data (.pbscan)"
+RAW_DATA_HINT = (
+    "Also store the LiDAR, IMU and camera data in the run's folder, as recording.pbscan. dense_cloud then needs only "
+    "that folder. It takes up to about 13 GB per hour."
+)
 
 RESET_CAMERA_LABEL = "Reset camera (R)"
 RESET_CAMERA_KEY_HTML = (
@@ -96,79 +103,81 @@ class ViewControls:
         self._axes.visible = visible
 
 
-class RunButtons:
-    """Start, Stop and Reset. `on_reset` runs after the server has accepted a reset."""
+class RunControls:
+    """Start, Stop, the raw-data checkbox and the run's line. They follow `show_status`: nothing can be clicked until
+    the status has a run part.
 
-    def __init__(self, gui: Any, stub: Any, on_reset: Callable[[], None]) -> None:
-        start = gui.add_button("Start")
-        stop = gui.add_button("Stop")
-        reset = gui.add_button("Reset")
+    `on_sent(done)` runs after the server has taken a request. It must make the next status that is asked for be shown,
+    changed or not, and call `done` after that: the buttons stay off until then, so a double click cannot start and
+    stop a run."""
 
-        @start.on_click
-        def _on_start(_: Any) -> None:
-            _send("Start", stub.Start)
-
-        @stop.on_click
-        def _on_stop(_: Any) -> None:
-            _send("Stop", stub.Stop)
-
-        @reset.on_click
-        def _on_reset(_: Any) -> None:
-            _send("Reset", stub.Reset, on_reset)
-
-
-class SaveButton:
-    """ "Save run" and the line under it, hidden until the status has a save part. `on_accepted` runs after the server
-    has taken a request and the line says so; it must make the next poll call `show_status`, changed or not, or a save
-    that ends like the one before it would leave the button disabled."""
-
-    def __init__(self, gui: Any, stub: Any, on_accepted: Callable[[], None]) -> None:
+    def __init__(self, gui: Any, stub: Any, on_sent: Callable[[Callable[[], None]], None]) -> None:
         self._stub = stub
-        self._on_accepted = on_accepted
-        # The status thread and the click handlers both write the two handles.
+        self._on_sent = on_sent
+        # The status thread and the click handlers both write the handles.
         self._lock = threading.Lock()
-        self._button = gui.add_button(
-            "Save run", visible=False, hint="Save the run so far into a new folder on the SLAM server."
-        )
-        self._line = gui.add_html("", visible=False)
+        self._view = RunView()
+        self._pending = False
+        self._failure = ""
+        self._start = gui.add_button("Start", disabled=True)
+        self._stop = gui.add_button("Stop", disabled=True)
+        self._raw_data = gui.add_checkbox(RAW_DATA_LABEL, initial_value=False, disabled=True, hint=RAW_DATA_HINT)
+        self._line = gui.add_html("")
 
-        @self._button.on_click
-        def _on_save(_: Any) -> None:
-            self._save()
+        @self._start.on_click
+        def _on_start(_: Any) -> None:
+            self._send("Start", self._start, stub.Start, slam_pb2.StartRequest(raw_data=self._raw_data.value))
 
-    def show_status(self, view: SaveView) -> None:
+        @self._stop.on_click
+        def _on_stop(_: Any) -> None:
+            self._send("Stop", self._stop, stub.Stop, slam_pb2.Empty())
+
+    def show_status(self, view: RunView) -> None:
         with self._lock:
-            self._button.disabled = view.state is SaveState.SAVING
-            self._line.content = save_html(view)
-            self._button.visible = view.present
-            self._line.visible = view.present
+            if view != self._view:
+                self._failure = ""
+            self._view = view
+            self._update()
 
-    def _save(self) -> None:
+    def _send(self, name: str, button: Any, rpc: Callable[..., Any], request: Any) -> None:
+        with self._lock:
+            # A click that was queued before the button went off.
+            if button.disabled:
+                return
+            self._pending = True
+            self._failure = ""
+            self._update()
         try:
-            reply = self._stub.SaveRun(slam_pb2.Empty(), timeout=SAVE_RPC_TIMEOUT_SEC)
+            rpc(request, timeout=RUN_RPC_TIMEOUT_SEC)
         except grpc.RpcError as exc:
             reason = failure_reason(exc)
-            logger.error("SaveRun RPC failed: %s", reason)
-            # The line only: whether a save is under way is for the status to say.
+            logger.error("%s RPC failed: %s", name, reason)
             with self._lock:
-                self._line.content = save_html(SaveView(True, SaveState.FAILED, error=reason))
+                self._pending = False
+                self._failure = f"{name} failed: {reason}"
+                self._update()
             return
-        logger.info("Saving the run as %s", reply.folder)
-        with self._lock:
-            self._button.disabled = True
-            self._line.content = save_html(SaveView(True, SaveState.SAVING, reply.folder))
-        # Last: a poll made for this must not be overwritten by the lines above.
-        self._on_accepted()
-
-
-def _send(name: str, rpc: Callable[[Any], Any], on_success: Callable[[], None] | None = None) -> None:
-    try:
-        rpc(slam_pb2.Empty())
-        if on_success is not None:
-            on_success()
         logger.info("Sent %s command", name)
-    except grpc.RpcError as exc:
-        logger.error("%s RPC failed: %s", name, exc)
+        self._on_sent(self._done)
+
+    def _done(self) -> None:
+        with self._lock:
+            self._pending = False
+            self._update()
+
+    def _update(self) -> None:
+        """Write the handles; the lock is held."""
+        view = self._view
+        running = view.state == slam_pb2.RUN_STATE_RUNNING
+        saving = view.state == slam_pb2.RUN_STATE_SAVING
+        idle = view.present and not (running or saving)
+        self._start.disabled = self._pending or not idle
+        self._stop.disabled = self._pending or not running
+        # Without a run the box holds the user's choice.
+        if running or saving:
+            self._raw_data.value = view.raw_data
+        self._raw_data.disabled = self._pending or not idle
+        self._line.content = outcome_html(self._failure, False) if self._failure else run_html(view)
 
 
 def add_reset_camera_buttons(gui: Any, to_origin: Callable[[], None], to_sensor: Callable[[], None]) -> None:

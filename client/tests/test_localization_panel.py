@@ -9,6 +9,7 @@ from tests import helpers  # noqa: F401  (puts the client directory on sys.path)
 import localization_panel  # noqa: E402
 from localization_control import Outcome, PoseHint, Progress, Result  # noqa: E402
 from localization_panel import LocalizationPanel  # noqa: E402
+from localization_status import LocalizationView  # noqa: E402
 
 
 class RecordingRow:
@@ -74,6 +75,18 @@ class RequestRowTest(unittest.TestCase):
             self.panel._run_set_pose(-1, "SetPose", PoseHint(0.0, 0.0, 0.0))
         self.assertEqual(self.pose_row.lines, [])
         self.assertTrue(self.place.value)
+
+    def test_the_end_of_a_run_empties_the_rows_for_good(self) -> None:
+        def await_outcome(stub, kind, request_id, timeout, on_progress=None):
+            self.panel.show_status(LocalizationView())  # the run ends while the request is followed
+            return Outcome(Result.ACCEPTED, request_id)
+
+        with self.run_with(Result.APPLIED):
+            self.panel._run_set_mode(0, "SetMode mapping", "mapping")
+        with self.run_with(Result.ACCEPTED), mock.patch.object(localization_panel, "await_outcome", await_outcome):
+            self.panel._run_set_pose(0, "SetPose", PoseHint(0.0, 0.0, 0.0))
+        self.assertEqual(self.mode_row.content, "")
+        self.assertEqual(self.pose_row.content, "")
 
 
 if __name__ == "__main__":

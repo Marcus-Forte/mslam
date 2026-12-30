@@ -55,11 +55,6 @@ void TrustMonitor::updateFlag(std::size_t scan, std::int64_t stamp_ns,
   }
 }
 
-void TrustMonitor::reset() {
-  recent_poor_.reset();
-  poorly_constrained_ = false;
-}
-
 std::string TrustMonitor::summary() const {
   return fmt::format(
       "n={} | position sigma mean/max {:.3f}/{:.3f} mm | rotation sigma "

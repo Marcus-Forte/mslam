@@ -1,7 +1,7 @@
 #pragma once
 
 // Saving a run as one folder (library slam_run), and the writers it shares with
-// the --tum, -t and --save-map options.
+// bench_slam's --tum and --save-map.
 
 #include "mslam/common/Points.hh"
 #include "mslam/config/Configuration.hh"
@@ -39,13 +39,11 @@ struct RunData {
   RunGraph graph;
 };
 
-/// What to save of @p pipeline's run as it is (SlamPipeline::snapshot()). Call
-/// it from the SLAM thread, between two scans. nullopt while the back end is
-/// behind; never after SlamPipeline::finish().
-std::optional<RunData> collectRun(const SlamPipeline &pipeline,
-                                  const SlamConfiguration &config,
-                                  const ConfigSource &source,
-                                  RunSource run_source);
+/// What to save of @p pipeline's run. Call it from the pipeline's thread, after
+/// SlamPipeline::finish().
+RunData collectRun(const SlamPipeline &pipeline,
+                   const SlamConfiguration &config, const ConfigSource &source,
+                   RunSource run_source);
 
 /// Checks that a run folder would describe @p config: that the file's text and
 /// the recorded overrides give it again.

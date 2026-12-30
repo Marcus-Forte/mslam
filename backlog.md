@@ -13,11 +13,15 @@ opinion.
 
 What is there: readme, "Saving a run", and `docs/arch.md`, "Saved runs". Open:
 
-- [ ] **Saving on a Pi 5 while `mslam` runs:** how long a save waits for the back
-  end, and whether scans are dropped while 120 MB are written. On the Mac the wait
-  was below 0.2 s at real speed, and the copy about 1 ms (engineering notes, "Saved
-  runs").
-- Later perhaps: the viewer's Reset offers to save first.
+- [ ] **Localize in a saved run from the viewer** (2026-12-30, the next change). A
+  list, usable while no run is going on, with "New map" and the runs in
+  `runs_folder`. Start then localizes in the chosen run and saves a run of its own.
+  `LiveRuns` already makes a new start map for each run, and
+  `applyLocalizationOverrides()` does this for `--map` [code]. Until then: restart
+  with `mslam --map runs/<folder>`. To settle: where the sensor is when Start is
+  pressed (the start of that run, or a pose set in the viewer).
+- [ ] **On a Pi 5 with its SD card:** whether raw data is lost at 3.5 MB/s, whether
+  scans are dropped meanwhile, and how long Stop takes for a large map.
 - Settings that will come from somewhere else than the file and the command line,
   the viewer ([Parameters](#parameters-view-edit-and-save-from-the-viewer)) or a
   calibration in the recording ([IMU extrinsic](#imu-extrinsic)), have to be listed
@@ -25,8 +29,6 @@ What is there: readme, "Saving a run", and `docs/arch.md`, "Saved runs". Open:
 
 **To decide (owner):**
 
-- Whether `mslam` also records a live run, so that it can always be made again.
-  Today `remote_recorder` has to run beside it. Proposed: not at first.
 - Where recordings and runs with images live. They show people and rooms, and
   this repository is public, Git LFS included.
 
@@ -84,9 +86,9 @@ alignment refines it, and may refuse it.
 - **The run folder has the landmarks:** for each keyframe its pose, with the loop
   closures applied, its image, and the cloud of everything it saw, thinned to one
   point per voxel. Only `pose_graph` runs have keyframes.
-- **No image reaches the `Localizer`.** When the run can be saved (`--save-run`,
-  `runs_folder`) the frames reach the pipeline, live and in a replay, but only to
-  become the images of keyframes. They carry no intrinsics or mounting pose [code].
+- **No image reaches the `Localizer`.** In a run that is saved the frames reach
+  the pipeline, live and in a replay, but only to become the images of keyframes.
+  They carry no intrinsics or mounting pose [code].
 - **A camera knows a place only when it faces about the same way**, while the
   Mid360 sees all around. An aisle has to be mapped in both directions to be
   known in both. Images of later visits could add the other one
@@ -234,16 +236,6 @@ steps 3 to 5, because a map on hold needs a way back.
     whole map; has a CPU build, but publishes only GPU times).
 
 ## Open issues
-
-### Control and reset
-
-- Start, Stop and Reset return OK silently when no control is attached
-  (`SlamServer.cc`), and `main.cc` starts the server before `setControl`. Left
-  on purpose when `SetPose` and `SetMode` were added; those two return
-  UNAVAILABLE in that case.
-- `Slam::ResetImuPreintegration()` resets the preintegrator with
-  `previous_state_`'s biases, which `ResetPose()` never clears. After a Reset,
-  the first window integrates with stale biases.
 
 ### Estimator
 
@@ -420,7 +412,7 @@ Replays of two recordings with the LiDAR covered for a while, from 18 start time
 
 - `AGENTS.md` says "Trust is read-only". Proposed: it stays so for the solve, but the
   fit of a scan may decide whether the scan enters the map.
-- Whether step 5 is wanted, or a run without a way back stays Holding until a Reset
+- Whether step 5 is wanted, or a run without a way back stays Holding until Stop
   or a `SetPose`, which mapping refuses today [code]. Proposed: step 5.
 
 ## Place recognition from the points
@@ -598,9 +590,9 @@ From the simplest to the hardest [judgment]:
 - What the map is for besides localization: path planning (the grid), looking at it (a
   splat) or finding things in it (names). That sets the order. Proposed: the grid
   first, because it needs no camera and may help localization as well.
-- Whether the recording belongs to the map. The folder has averaged clouds and one
-  image per keyframe; the grid, the colours and a splat need every point and frame.
-  Proposed: yes, for a map worth keeping (3.5 MB per second with a camera).
+- The grid, the colours and a splat need every point and frame, so a run made for
+  them has to store its raw data (the viewer's checkbox, off by default; 3.5 MB per
+  second with a camera).
 
 ## Parameters: view, edit and save from the viewer
 
@@ -627,7 +619,7 @@ PLY files and has no server.)
 | When | Keys |
 | --- | --- |
 | Between two scans | `log_level`; `preprocessor` range, intensity and voxel size; the iterations and `max_correspondence_distance` of `slam`; `map.max_range`, `map.max_voxels` |
-| Next Reset (a new run) | the other `map` and `preprocessor` keys, `strategy`, `imu_fusion`, `num_threads`, `pose_graph`, `imu_extrinsic`, `imu_acceleration_scale` |
+| Next Start (a new run) | the other `map` and `preprocessor` keys, `strategy`, `imu_fusion`, `num_threads`, `pose_graph`, `imu_extrinsic`, `imu_acceleration_scale` |
 | Next switch to localization | `localization` |
 | Restart of the program | `remote_scanner`, `imu`, `lidar`, `camera` |
 
@@ -653,15 +645,15 @@ PLY files and has no server.)
     read-only folder, or when the file changed since it was read.
   - The command-line options (`--mode`, `--map`, `--initial-pose`) are not
     saved.
-- [ ] **3. Apply while running.** First at Reset, then between two scans for the
+- [ ] **3. Apply while running.** First at Start, then between two scans for the
   keys that allow it. A request with an id, applied by the SLAM thread, like
   `SetMode`.
   - This adds a command to the rule "Clients never alter the algorithm" in
     `AGENTS.md`.
   - A replay must be able to repeat it: log the scan index and the values, and
     give `bench_slam` an option like `--switch N=mode`.
-  - The TUM header and the comments of `--save-map` are written at the end from
-    the start configuration (`main.cc`). They must tell what really ran.
+  - A run is saved with the configuration `LiveRuns` was made with. It must be the
+    one that really ran.
 
 ### How to save
 
@@ -687,7 +679,7 @@ prints 0.1 as 0.10000000000000001 (tried on 2026-12-23).
 **To decide (owner):**
 
 - The second file or the original.
-- Whether step 3 goes beyond Reset.
+- Whether step 3 goes beyond Start.
 - Who may write: the server has no authentication, so anyone who reaches its
   port could change the configuration.
 - Whether the Mid360's `msensor_config.json` is included.

@@ -322,16 +322,6 @@ const PointCloud &VoxelHashMap::getPointCloudRepresentation() const {
   return map_rep_;
 }
 
-void VoxelHashMap::clear() {
-  requireWritable("clear");
-  map_.clear();
-  pool_.clear();
-  normals_.clear();
-  free_chunks_.clear();
-  map_rep_.clear();
-  map_rep_dirty_ = true;
-}
-
 void VoxelHashMap::setNumAdjacentVoxelSearch(int adjacent_voxels) {
   requireWritable("setNumAdjacentVoxelSearch");
   if (adjacent_voxels < 0 || adjacent_voxels > kMaxAdjacentVoxels) {

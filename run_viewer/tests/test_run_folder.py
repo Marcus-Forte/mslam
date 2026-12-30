@@ -68,9 +68,15 @@ def test_a_localization_run_has_no_map(run_folder: Path) -> None:
 
 
 def test_refuses_another_format_version(run_folder: Path) -> None:
-    edit_info(run_folder, format_version=3)
-    with pytest.raises(RunError, match="format version 3, this program reads 1 and 2"):
+    edit_info(run_folder, format_version=4)
+    with pytest.raises(RunError, match="format version 4, this program reads 1 to 3"):
         read(run_folder)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_reads_the_older_format_versions(run_folder: Path, version: int) -> None:
+    edit_info(run_folder, format_version=version)
+    assert len(read(run_folder).poses) == SCANS
 
 
 def test_reads_a_version_1_run_without_normals(run_folder: Path) -> None:

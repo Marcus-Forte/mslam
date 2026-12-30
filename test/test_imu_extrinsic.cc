@@ -174,23 +174,6 @@ TEST(ImuToLidar, GivesTheLidarOriginsSpecificForceForARigidMotion) {
   EXPECT_GT(worst_unconverted, 0.5);
 }
 
-TEST(ImuToLidar, ResetDropsTheTangentialTermOfTheNextSample) {
-  const Eigen::Vector3d r(1.0, 0.0, 0.0);
-  mslam::ImuToLidar converter(extrinsic(r, Eigen::Vector3d::Zero()), 1.0);
-  converter.convert(sample(kStartNs, {0.0, 0.0, 0.0}, kUp));
-  // 0.01 rad/s more in 5 ms: 2 rad/s^2, 2 m/s^2 along y at 1 m.
-  const auto with_previous =
-      converter.convert(sample(kStartNs + kPeriodNs, {0.0, 0.0, 0.01}, kUp));
-  EXPECT_NEAR(with_previous.ay, -2.0, 1e-4);
-
-  converter.reset();
-  converter.convert(sample(kStartNs + 2 * kPeriodNs, {0.0, 0.0, 0.0}, kUp));
-  converter.reset();
-  const auto after_reset = converter.convert(
-      sample(kStartNs + 3 * kPeriodNs, {0.0, 0.0, 0.01}, kUp));
-  EXPECT_NEAR(after_reset.ay, 0.0, 1e-6);
-}
-
 TEST(ImuToLidar, AGapOrAStampThatDoesNotAdvanceHasNoTangentialTerm) {
   const Eigen::Vector3d r(1.0, 0.0, 0.0);
   mslam::ImuToLidar converter(extrinsic(r, Eigen::Vector3d::Zero()), 1.0);

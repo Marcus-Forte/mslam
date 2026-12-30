@@ -6,8 +6,11 @@ Three consumers, each a `MapStore` fed by `stream_map`:
   C  connects at once, disconnects at `--disconnect-offset`, waits `--gap-sec` and resumes with its stored
      `(epoch, next_offset)`.
 When the run is over (no consumer advanced for `--idle-sec`) it prints epoch, final next_offset, point count and a
-checksum per consumer and requires them to agree. Then it calls `Reset` and requires every consumer to see a new
+checksum per consumer and requires them to agree. Then it calls `Stop` and requires every consumer to see a new
 epoch and an empty map.
+
+It starts the run itself (`Start`, without raw data), so the server must not have a run going on, and the run is saved
+like any other.
 
 Start playback (for example with Space on the playback publisher's stdin) after this script printed "ready".
 Exit status 0 means every check passed.
@@ -31,6 +34,7 @@ from map_store import MapStore  # noqa: E402
 from map_stream import stream_map  # noqa: E402
 from proto_gen import slam_pb2, slam_pb2_grpc  # noqa: E402
 from resumable_stream import StreamEnd  # noqa: E402
+from run_status import failure_reason  # noqa: E402
 
 logger = logging.getLogger("check_map_stream")
 
@@ -141,6 +145,13 @@ def main() -> int:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
+    try:
+        with grpc.insecure_channel(args.server) as channel:
+            slam_pb2_grpc.SlamServiceStub(channel).Start(slam_pb2.StartRequest())
+    except grpc.RpcError as exc:
+        print(f"Start failed: {failure_reason(exc)}")
+        return 1
+
     a = Consumer("A", args.server)
     b = Consumer("B", args.server)
     c = Consumer("C", args.server, args.disconnect_offset, args.gap_sec)
@@ -185,21 +196,21 @@ def main() -> int:
     old_epoch = summaries[0]["epoch"]
 
     with grpc.insecure_channel(args.server) as channel:
-        slam_pb2_grpc.SlamServiceStub(channel).Reset(slam_pb2.Empty())
-    print("Reset sent")
+        slam_pb2_grpc.SlamServiceStub(channel).Stop(slam_pb2.Empty())
+    print("Stop sent")
 
-    def reset_seen() -> bool:
+    def clearing_seen() -> bool:
         return all(x.store.resume_position.epoch not in (0, old_epoch) for x in consumers)
 
-    if not wait_for(reset_seen, 30.0, "all consumers to see the new epoch"):
+    if not wait_for(clearing_seen, 30.0, "all consumers to see the new epoch"):
         ok = False
     time.sleep(1.0)
-    after = report(consumers, "after Reset")
+    after = report(consumers, "after Stop")
     if len({s["epoch"] for s in after}) != 1 or after[0]["epoch"] == old_epoch:
         print("FAIL: consumers do not share a new epoch")
         ok = False
     if any(s["points"] != 0 or s["next_offset"] != 0 for s in after):
-        print("FAIL: map not empty at offset 0 after Reset")
+        print("FAIL: map not empty at offset 0 after Stop")
         ok = False
 
     for consumer in consumers:

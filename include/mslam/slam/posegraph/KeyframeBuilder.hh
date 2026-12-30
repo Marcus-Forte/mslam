@@ -18,7 +18,7 @@ namespace mslam {
 
 /// Why a keyframe was closed (sealed).
 enum class CloseReason {
-  Seed,     ///< the origin: after the seed scans, or as many after a reset
+  Seed,     ///< the origin: after the seed scans
   Distance, ///< the next scan moved more than keyframe_distance
   Angle,    ///< the next scan turned more than keyframe_angle
   Interval, ///< keyframe_max_interval_s passed
@@ -180,9 +180,6 @@ public:
   /// keyframe owns them.
   std::shared_ptr<const PointCloud> seal();
 
-  /// Forgets everything, the sealed voxels included.
-  void reset();
-
   std::size_t sealedVoxels() const { return sealed_.size(); }
 
 private:
@@ -247,17 +244,10 @@ public:
   /// The open keyframe's owned voxels so far, in its own frame: what the
   /// output shows of it until it is sealed.
   PointCloud openMiniMap() const { return owned_.snapshot(); }
-  /// What finish() would hand out now, without closing anything (copies of the
-  /// two clouds). Only when hasOpenKeyframe().
-  SealedKeyframe openKeyframe() const;
   std::size_t openScanCount() const { return mini_map_.scanCount(); }
-
-  void reset();
 
 private:
   SealedKeyframe sealOpen(CloseReason reason);
-  /// The open keyframe without its clouds.
-  SealedKeyframe describeOpen(CloseReason reason) const;
 
   KeyframeSelector selector_;
   MiniMapBuilder mini_map_; ///< the view

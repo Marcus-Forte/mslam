@@ -91,7 +91,7 @@ ModeChange SlamPipeline::switchToLocalization() {
     result = graph_->backend().latestResult();
   }
 
-  const Clouds clouds = mapClouds(result.get());
+  const Clouds clouds = mapClouds();
 
   // The frozen map's build (ModeChange::build_ms): the fine and the coarse map.
   const auto build_start = std::chrono::steady_clock::now();
@@ -172,7 +172,7 @@ ModeChange SlamPipeline::switchToMapping() {
 
   // The frozen VoxelHashMap goes on as the mapping registration map, in the
   // current frame (the new odom frame).
-  releaseLocalizer("setMode");
+  releaseLocalizer();
   segment_ = {};
 
   if (config_.strategy == SlamStrategy::PoseGraph) {

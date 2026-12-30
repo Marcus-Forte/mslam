@@ -1296,7 +1296,7 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
 ### Colours from the camera
 
 With `--color` the points get the colour of the camera image that shows them, if
-the recording has camera frames (`remote_recorder --camera`). The PLY then has
+the recording has camera frames (`remote_recorder` records them). The PLY then has
 `red green blue` beside the intensity, and the browser viewer opens it in colour:
 
 ```bash

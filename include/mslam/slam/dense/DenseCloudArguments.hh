@@ -23,7 +23,7 @@ struct DenseCloudArguments {
   bool no_deskew = false;
   std::optional<bool> deskew_translation;
   std::optional<double> max_time_diff_ms;
-  std::optional<std::string> camera_path;
+  bool color = false;
 };
 
 /// Prints the synopsis and the options to stderr.

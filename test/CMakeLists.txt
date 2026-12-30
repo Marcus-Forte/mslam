@@ -25,8 +25,6 @@ mslam_add_test(test_parallel slam)
 mslam_add_test(test_command_line slam)
 mslam_add_test(test_json_config SOURCE_DIR mslam::config)
 mslam_add_test(test_json_section mslam::config)
-# SOURCE_DIR: one test parses the shipped placeholder.
-mslam_add_test(test_camera_config SOURCE_DIR mslam::config)
 # SOURCE_DIR: one test parses the shipped example config.
 mslam_add_test(test_registration_config SOURCE_DIR mslam::config)
 

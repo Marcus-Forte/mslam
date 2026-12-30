@@ -17,10 +17,6 @@ What is there: readme, "Saving a run", and `docs/arch.md`, "Saved runs". Open:
   end, and whether scans are dropped while 120 MB are written. On the Mac the wait
   was below 0.2 s at real speed, and the copy about 1 ms (engineering notes, "Saved
   runs").
-- [ ] **The camera calibration in the run folder.** `run_viewer` draws the images in
-  the 3D view with the file that `MSLAM_CAMERA` names (2026-12-30), because a run
-  has no intrinsics and no mounting pose. Once it is settled where they live
-  ([Camera](#camera)), a run should hold them, and the variable only override them.
 - Later perhaps: the viewer's Reset offers to save first.
 - Settings that will come from somewhere else than the file and the command line,
   the viewer ([Parameters](#parameters-view-edit-and-save-from-the-viewer)) or a
@@ -803,16 +799,18 @@ The estimator uses no images; a saved run keeps one per keyframe. What is there:
 
 - [ ] An on-board camera with `"remote_scanner": "local"`: mslam drives only the
   Mid360 there and links no camera driver, so there is nothing to relay.
-- [ ] **Calibrate the camera** (2026-12-30). `config/camera_placeholder.jsonc` has
-  rough values and no position. First a checkerboard for the intrinsics, with the
+- [ ] **Calibrate the camera** (2026-12-30). `camera_calibration` in
+  `config/mslam.jsonc` and `deployment/config/mslam.jsonc` has rough values and no
+  position. First a checkerboard for the intrinsics, with the
   lens distortion that `CameraCalibration` does not have yet. Then the mounting
   pose: measured by hand, or with the tool named in
-  [the map's step 3](#a-map-that-captures-the-space). The two `msensor_config.json`
-  (`config/`, `deployment/config/`) differ in `videoflip`, which changes both.
-- [ ] Intrinsics and the camera's mounting pose: where they live (protocol,
-  recording or config). Today a file given to `dense_cloud --color` and, in
-  `MSLAM_CAMERA`, to `run_viewer`. Proposed: one sensor description in msensor, with
-  the [IMU extrinsic](#imu-extrinsic). Needed before any algorithm uses the images.
+  [the map's step 3](#a-map-that-captures-the-space). Runs saved before keep the
+  placeholder unless their `config.jsonc` is edited.
+- [ ] Intrinsics and the camera's mounting pose in the recording. They are in mslam's
+  configuration since 2026-12-30, and so in every saved run, but a replay takes those
+  of its own configuration, whatever rig made the recording. Proposed: one sensor
+  description in msensor, with the [IMU extrinsic](#imu-extrinsic). Needed before any
+  algorithm uses the images.
 - The stamps of image and scan are comparable on the real rig
   (`living-room-with-camera`). `OpenCvCamera` stamps on the host's wall clock
   (msensor `24dbd8b`), which a Mid360 follows only when the host is its PTP master.

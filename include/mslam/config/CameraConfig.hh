@@ -1,17 +1,21 @@
 #pragma once
 
 #include <array>
-#include <filesystem>
+#include <iosfwd>
 
 namespace mslam {
 
+class JsonSection;
+
 /**
  * @brief A pinhole camera without lens distortion, and how it is mounted on the
- * LiDAR (a file as `config/camera_placeholder.jsonc`).
+ * LiDAR. Config key `camera_calibration` (optional; readme, "Camera
+ * calibration"). The SLAM does not use it: it is for `dense_cloud --color` and
+ * for `run_viewer`, which read it from a saved run.
  *
  * It holds for one image pipeline only: another size, crop, focus or flip needs
- * other values. `run_viewer` reads the file too
- * (run_viewer/src/run_viewer/camera.py): keep the two in step.
+ * other values. `run_viewer` has a reader of its own
+ * (run_viewer/src/run_viewer/camera.py): a change here needs one there.
  */
 struct CameraCalibration {
   /// Size of the images, pixels.
@@ -26,11 +30,16 @@ struct CameraCalibration {
   std::array<double, 3> rotation{0.0, 0.0, 0.0};
   /// Added to the stamp of a frame, gives the time its image shows.
   double time_offset_ms = 0.0;
+
+  bool operator==(const CameraCalibration &) const = default;
 };
 
-/// Reads a camera calibration (JSON with comments). Every key is required.
-/// \throws std::runtime_error if the file cannot be read or parsed, and for a
-/// missing key, an unknown one or an invalid value; the message names the key.
-CameraCalibration loadCameraCalibration(const std::filesystem::path &path);
+/// Writes every value, in one line.
+std::ostream &operator<<(std::ostream &os, const CameraCalibration &camera);
+
+/// Reads the block `camera_calibration`. Every key is required.
+/// \throws std::runtime_error for a missing key, an unknown one or an invalid
+/// value; the message names the key.
+CameraCalibration parseCameraCalibration(JsonSection &block);
 
 } // namespace mslam

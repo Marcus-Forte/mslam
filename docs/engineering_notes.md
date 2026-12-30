@@ -466,10 +466,12 @@ estimator, and the poses of every recording stay equal to the last digit.
   to its middle, with the camera's pose from `Trajectory::poseAt()`. A cloud waits
   for the first newer frame, at most 1 s of recording. The images are decoded with
   libjpeg, already in the dev image (`libjpeg-dev`). Tests: `test_cloud_colorizer`,
-  `test_camera_config`, `DenseCloudColor.*`.
-  - The calibration is a file of its own, not a key of the SLAM config: a saved run
-    has its own copy of that config, which never changes, so a better calibration
-    would not reach the runs that exist.
+  `CameraCalibrationConfigTest` in `test_json_config`, `DenseCloudColor.*`.
+  - The calibration is the block `camera_calibration` of the SLAM config (owner,
+    2026-12-30), so that every saved run has it, for `dense_cloud` and `run_viewer`
+    alike, without a new run format. It was a file of its own for a few hours, because
+    a better calibration does not reach the runs that exist. That still holds: such a
+    run needs the block in its `config.jsonc` edited by hand. Nothing hashes that file.
   - The voxel thinning runs after the colours. Before them, a point the camera does
     not see could take the voxel of one that it sees.
   - Without `--color` the file is byte-identical to the one of the build before
@@ -664,15 +666,18 @@ Built on 2026-12-25. User docs: `run_viewer/README.md`.
   and 139375 points: 75 % on the same keyframe, 97 % within 2, at most 7 off
   (against the best split of the file that the clouds allow, not a stored
   truth). The new entity adds 2 MB to a 28 MB `.rrd`.
-- **Images in the 3D view** (2026-12-30), with a calibration in `MSLAM_CAMERA`.
-  - Why the environment: Rerun gives an importer the path, an application id and a
-    recording id, and refuses options it does not know. The importer inherits the
-    environment and the working directory.
+- **Images in the 3D view** (2026-12-30), if the run's `config.jsonc` has a
+  `camera_calibration`.
+  - `camera.py` reads the block itself. It does not repeat mslam's checks, which the
+    values passed when the run was made. Python's JSON reader takes no comments and no
+    comma after the last element, jsoncpp takes both, so they are removed first.
+  - A calibration that cannot be used does not refuse the run. The reason is shown in
+    the viewer: Rerun drops what an importer prints unless it fails.
   - The image is at the pose of the trajectory at its own stamp plus the time
     offset, between two scans, not at the keyframe's: a keyframe can be open for
     1 m. Unlike `dense_cloud --color` it is also placed across a gap in the scans,
     and outside the run at the first or last pose.
-  - Rerun counts pixels from the corner of the first one, the file from its centre:
+  - Rerun counts pixels from the corner of the first one, the block from its centre:
     0.5 is added to `cx` and `cy`.
   - An image is taken away with `EncodedImage.cleared()`. After a `Clear`, 0.47.0
     still shows it (points do go away), so until then a keyframe without an image
@@ -682,14 +687,15 @@ Built on 2026-12-25. User docs: `run_viewer/README.md`.
   - Checked in Rerun's web viewer (software rendering) on a made-up run: a room with
     a checkerboard, its images ray-cast with the formulas of `lidarFromCamera()`.
     The corners in the map fall on those in a 96x54 image without a bias; without
-    the 0.5 they are half a pixel off. Not checked: images of a real camera, the
-    native viewer, a run dropped on the open window.
+    the 0.5 they are half a pixel off. Also on a run of `living-room-with-camera`
+    (137 images): they are drawn on the frustum. Not checked: the native viewer, a
+    run dropped on the open window.
 - **Checked** with Rerun 0.47.0 on Linux, x86, without a GPU: runs of
   `living_room_garden` (pose graph, odometry, localization, two switches) and an
   msim run with camera (`fab_loop`, 96 keyframes, each with an image), saved by a
   GCC 14 build. A synthetic run of the size of `neighboorhood` (1.8 million map
   points, 411 keyframes, 135 MB) is read in 1.4 s. Not checked: macOS, the frame
-  rate on a real GPU, images of a real camera.
+  rate on a real GPU.
 
 ### Translation deskew
 

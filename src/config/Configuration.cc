@@ -7,8 +7,11 @@ namespace {
 void writeSensors(std::ostream &os, const SlamConfiguration &config) {
   os << "IMU: " << config.with_imu << "\n"
      << "LIDAR: " << config.with_lidar << "\n"
-     << "Camera: " << config.with_camera << "\n"
-     << "IMU Acceleration Scale: " << config.imu_acceleration_scale << "\n";
+     << "Camera: " << config.with_camera << "\n";
+  if (config.camera_calibration) {
+    os << "Camera Calibration: " << *config.camera_calibration << "\n";
+  }
+  os << "IMU Acceleration Scale: " << config.imu_acceleration_scale << "\n";
   if (config.imu_extrinsic) {
     os << "IMU Extrinsic: " << *config.imu_extrinsic << "\n";
   } else {

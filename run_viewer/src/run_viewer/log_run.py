@@ -24,13 +24,14 @@ AXIS_COLORS = {"x": (255, 60, 60), "y": (60, 220, 60), "z": (80, 120, 255)}
 # The camera follows the sensor from here, relative to it (m, map frame).
 CAMERA_OFFSET = np.array([-6.0, -6.0, 6.0])
 CAMERA_TARGET = "world/sensor/camera_target"
-# The camera that took the images, if its calibration is known: the sensor when it took the image, the camera mounted on
-# it, and the image. Without one the image is outside `world`, which has no place for it.
+# The camera that took the images, if the run has its calibration: the sensor when it took the image, the camera mounted
+# on it, and the image. Without one the image is outside `world`, which has no place for it.
 IMAGE_SENSOR = "world/image_sensor"
 IMAGE_CAMERA = f"{IMAGE_SENSOR}/camera"
 IMAGE_IN_WORLD = f"{IMAGE_CAMERA}/image"
 IMAGE_ALONE = "image"
 IMAGE_DISTANCE = 1.0  # m, from the camera to where its image is drawn
+CAMERA_PROBLEM = "camera_problem"  # why the images are not in the 3D view although there is a calibration
 
 
 def intensity_colors(intensity: np.ndarray) -> np.ndarray:
@@ -45,15 +46,15 @@ def _image_entity(camera: Camera | None) -> str:
     return IMAGE_IN_WORLD if camera else IMAGE_ALONE
 
 
-def blueprint(run: Run, camera: Camera | None) -> rrb.Blueprint:
+def blueprint(run: Run, camera: Camera | None, camera_problem: str | None) -> rrb.Blueprint:
     side = [
         rrb.TimeSeriesView(origin="/position", name="Position (m)"),
         rrb.TextDocumentView(origin="/run", name="run.json"),
     ]
     if run.has_images():
-        # The name of the calibration, so that one sees when it is a placeholder.
-        name = f"Keyframe image ({camera.name})" if camera else "Keyframe image"
-        side.insert(0, rrb.Spatial2DView(origin=_image_entity(camera), name=name))
+        side.insert(0, rrb.Spatial2DView(origin=_image_entity(camera), name="Keyframe image"))
+    if camera_problem:
+        side.insert(1, rrb.TextDocumentView(origin=CAMERA_PROBLEM, name="Camera calibration"))
     # The growing map shows all its pieces up to the time cursor; everything else shows its latest value. It opens with
     # the whole map hidden, which would cover it.
     up_to_cursor = rrb.VisibleTimeRanges(
@@ -80,11 +81,13 @@ def blueprint(run: Run, camera: Camera | None) -> rrb.Blueprint:
     )
 
 
-def log_run(run: Run, camera: Camera | None = None) -> None:
+def log_run(run: Run, camera: Camera | None, camera_problem: str | None) -> None:
     """Sends the whole run to the current recording. With a `camera` the images are in the 3D view too."""
     rr.send_recording_name(run.folder.resolve().name)
-    rr.send_blueprint(blueprint(run, camera))
+    rr.send_blueprint(blueprint(run, camera, camera_problem))
     rr.log("run", rr.TextDocument((run.folder / "run.json").read_text()), static=True)
+    if camera_problem:
+        rr.log(CAMERA_PROBLEM, rr.TextDocument(f"The images are not in the 3D view: {camera_problem}"), static=True)
     rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
     if run.map is not None:
         cloud = read_cloud(run.map)
@@ -194,7 +197,7 @@ def _log_camera(camera: Camera) -> None:
         IMAGE_IN_WORLD,
         rr.Pinhole(
             focal_length=[camera.fx, camera.fy],
-            # The centre of the first pixel is 0 in the file, 0.5 in Rerun.
+            # The centre of the first pixel is 0 in the configuration, 0.5 in Rerun.
             principal_point=[camera.cx + 0.5, camera.cy + 0.5],
             width=camera.width,
             height=camera.height,

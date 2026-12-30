@@ -135,8 +135,13 @@ DenseCloudInputs loadDenseCloudInputs(DenseCloudArguments &arguments) {
   }
   DenseCloudInputs inputs;
   inputs.parameters = exportParameters(arguments, config);
-  if (arguments.camera_path) {
-    inputs.camera = loadCameraCalibration(*arguments.camera_path);
+  if (arguments.color) {
+    if (!config.camera_calibration) {
+      throw std::runtime_error(
+          "--color needs the block camera_calibration in " +
+          arguments.config_path);
+    }
+    inputs.camera = config.camera_calibration;
   }
   inputs.trajectory = loadRunTrajectory(arguments, inputs.parameters);
   if (inputs.camera && inputs.trajectory.stamp() != TrajectoryStamp::ScanEnd) {

@@ -123,6 +123,45 @@ correction by 0.4 to 1.7 % and the negated translation raises it: right, but sma
 here. It grows with the lever arm and with the angular acceleration (figures in
 `docs/engineering_notes.md`, "IMU extrinsic").
 
+### Camera calibration (`camera_calibration`)
+
+Optional top-level block: the lens of the camera and its pose in the LiDAR frame.
+The SLAM does not use it. It is in the configuration because a saved run keeps
+that file, so every run has the calibration of its images
+([Saving a run](#saving-a-run)). `dense_cloud --color` and `run_viewer` read it
+from there. `"camera"` is something else: it switches the relay of the images on.
+
+```jsonc
+"camera_calibration": {
+  "width": 1536, "height": 864,                               // pixels: the images it is for
+  "fx": 1130.0, "fy": 1130.0, "cx": 767.5, "cy": 431.5,       // pixels: pinhole, no lens distortion
+  "translation": [0, 0, 0],                                   // m: the camera in the LiDAR frame
+  "rotation": [0.024, 0.010, 0.027],                          // rad: roll, pitch, yaw
+  "time_offset_ms": 7.0
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `width`, `height` | the size of the images the calibration is for |
+| `fx`, `fy`, `cx`, `cy` | focal length and principal point; the centre of the top left pixel is (0, 0), as in OpenCV |
+| `translation` | the camera's position in the LiDAR frame, each component at most 10 m |
+| `rotation` | the camera's attitude in the LiDAR frame, `R = Rx(roll) * Ry(pitch) * Rz(yaw)`; at 0 it looks along the LiDAR's +x, with +z up in the image |
+| `time_offset_ms` | added to the stamp of a frame, gives the time its image shows; at most 1000 |
+
+Every key of the block is required. A missing, unknown or invalid one is refused at
+startup.
+
+- **The values in the repository are a placeholder.** The camera has not been
+  calibrated: they are rough, with the camera in the LiDAR's centre. Good enough to
+  look at, not to measure with.
+- They count for one camera pipeline only (size, crop, focus, flip:
+  `msensor_config.json`).
+- A replay (`bench_slam`) saves the calibration of the configuration it is run
+  with, not of the rig that made the recording.
+- A saved run keeps the values it was made with. To give it better ones, or any if
+  it was saved before the block existed, edit the block in its `config.jsonc`.
+
 ### Threads (oneTBB)
 
 `slam.num_threads` (optional, default 1) sets how many threads run the
@@ -872,7 +911,7 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
 | File | What it holds |
 | --- | --- |
 | `run.json` | How the run was made, see below. Written last. |
-| `config.jsonc` | The configuration file, byte for byte. |
+| `config.jsonc` | The configuration file, byte for byte, with the calibration of the camera if it has one. |
 | `trajectory.tum` | One pose per scan: the file `--tum` and `-t` write ("Trajectory export (TUM)"). |
 | `map.ply` | The merged cloud with its surface normals: what `--save-map` writes (to within 1 µm if a pose-graph run ends in localization). |
 | `keyframes.csv` | One row per keyframe: `id`, `timestamp_ns` (the scan that opened it), its pose `x,y,z,qx,qy,qz,qw`, and the name and stamp of its image. |
@@ -925,8 +964,7 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
 Reading a run back:
 
 - `uv run run_viewer <folder>/run.json` shows it: map, trajectory,
-  keyframes with their clouds and images, and loop closures, over time. With
-  `MSLAM_CAMERA=<calibration>` the images are in the 3D view too. See
+  keyframes with their clouds and images, and loop closures, over time. See
   `run_viewer/README.md`.
 - `--map <folder>` (or `localization.map`) localizes in the run's `map.ply`.
 - `dense_cloud <folder> -o dense.ply` makes its dense cloud, from the run's
@@ -1259,7 +1297,7 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
   farther than that from the sensor (default 0: off), `--every <n>` uses every
   n-th scan that has a pose, `--no-deskew` keeps the points as recorded. A
   threshold at or below 0 disables its test.
-- `--color <camera.jsonc>` colours the points, see
+- `--color` colours the points, see
   ["Colours from the camera"](#colours-from-the-camera).
 - With the CSV the seed scans (the first `SlamPipeline::kInitScans`, 10) have no
   row: the pipeline puts them into the map at the identity pose without
@@ -1301,17 +1339,14 @@ the recording has camera frames (`remote_recorder` records them). The PLY then h
 `red green blue` beside the intensity, and the browser viewer opens it in colour:
 
 ```bash
-build/gcc/dense_cloud runs/living --color config/camera_placeholder.jsonc -o color.ply
+build/gcc/dense_cloud runs/living --color -o color.ply
 ```
 
-**The calibration in the repository is a placeholder.** The camera has not been
-calibrated: `config/camera_placeholder.jsonc` has rough values, with the camera in
-the LiDAR's centre. Good enough to look at, but colours bleed over edges. The file
-holds the image size, `fx fy cx cy` (pinhole, no lens distortion), the camera's
-position and attitude in the LiDAR frame and the time offset of its stamps; what
-each one means is in its comments. Every key is required. The values count for one
-camera pipeline only (size, crop, focus, flip), and images of another size than the
-file says are refused. The values used are written into the PLY header.
+The calibration is the block `camera_calibration` of the run's configuration, or of
+`-c` ([Camera calibration](#camera-calibration-camera_calibration)); without the
+block `--color` is an error. The values in the repository are a placeholder: colours
+bleed over edges. Images of another size than the block says are refused. The values
+used are written into the PLY header.
 
 - Each scan takes the one frame nearest in time, at most 100 ms away, and the
   camera's pose at that time from the trajectory.

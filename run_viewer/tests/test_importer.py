@@ -10,7 +10,7 @@ import pyarrow as pa
 import pytest
 import rerun as rr
 from conftest import (
-    CAMERA,
+    CONFIG,
     IMAGE_DELAY_NS,
     JPEG,
     KEYFRAME_SCANS,
@@ -102,6 +102,7 @@ def test_rerun_shows_the_run(run_folder: Path) -> None:
         "/image",
         "/position/x",
     } <= rows.keys()
+    assert "/camera_problem" not in rows  # a run without a calibration is nothing special
     assert not [entity for entity in rows if "garden" in entity]  # nothing from Rerun's own importers
 
     [tracked] = tracked_by_the_camera(run_folder / "run.json")
@@ -126,20 +127,19 @@ def test_rerun_shows_the_run(run_folder: Path) -> None:
     assert [image and bytes(image[0]) for image in images] == [JPEG + b"0", [], JPEG + b"2", []]
 
 
-def test_with_a_calibration_the_images_are_in_the_3d_view(run_folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (run_folder.parent / "camera.jsonc").write_text(CAMERA)
-    monkeypatch.chdir(run_folder.parent)
-    monkeypatch.setenv("MSLAM_CAMERA", "camera.jsonc")
+def test_with_a_calibration_the_images_are_in_the_3d_view(run_folder: Path) -> None:
+    (run_folder / "config.jsonc").write_text(CONFIG)
 
     rows = open_in_rerun(run_folder / "run.json")
 
+    assert "/camera_problem" not in rows
     assert "/image" not in rows  # the image is there once
     [pinhole, *images] = rows["/world/image_sensor/camera/image"]
     assert values(images, "stamp") == [stamp_ns(scan) for scan in (*KEYFRAME_SCANS, 5)]
     blobs = values(images, "EncodedImage:blob")
     assert [blob and bytes(blob[0]) for blob in blobs] == [JPEG + b"0", [], JPEG + b"2", []]
     assert pinhole.get("stamp") is None  # static
-    # Column by column. The centre of the first pixel is 0 in the file and 0.5 in Rerun.
+    # Column by column. The centre of the first pixel is 0 in the configuration and 0.5 in Rerun.
     np.testing.assert_allclose(pinhole["Pinhole:image_from_camera"], [[415.5, 0, 0, 0, 416.5, 0, 320, 240, 1]])
     np.testing.assert_allclose(pinhole["Pinhole:resolution"], [[640, 480]])
 
@@ -214,25 +214,16 @@ def test_says_why_it_refuses_a_run(run_folder: Path) -> None:
     assert b"format version 3, this program reads 1 and 2" in result.stderr
 
 
-def test_says_why_it_refuses_a_calibration(run_folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    camera = run_folder.parent / "camera.jsonc"
-    monkeypatch.setenv("MSLAM_CAMERA", str(camera))
-    result = run_program("rerun-importer-mslam", run_folder / "run.json")
-    assert (result.returncode, result.stdout) == (1, b"")
-    assert b"rerun-importer-mslam: camera calibration" in result.stderr
-    assert b"No such file" in result.stderr
-
-    camera.write_text(CAMERA)
+def test_a_calibration_that_does_not_fit_is_no_reason_to_refuse_the_run(run_folder: Path) -> None:
+    (run_folder / "config.jsonc").write_text(CONFIG)
     Image.new("RGB", (64, 48)).save(run_folder / "images" / "0002.jpg")
-    result = run_program("rerun-importer-mslam", run_folder / "run.json")
-    assert (result.returncode, result.stdout) == (1, b"")
-    assert b"camera.jsonc is for images of 640x480" in result.stderr
 
+    rows = open_in_rerun(run_folder / "run.json")
 
-def test_a_calibration_does_not_claim_the_files_of_others(run_folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MSLAM_CAMERA", "nowhere.jsonc")
-    result = run_program("rerun-importer-mslam", run_folder / "map.ply")
-    assert result.returncode == rr.EXTERNAL_IMPORTER_INCOMPATIBLE_EXIT_CODE
+    assert len(rows["/image"]) == len(KEYFRAME_SCANS) + 1
+    assert not [entity for entity in rows if entity.startswith("/world/image")]
+    [[text]] = values(rows["/camera_problem"], "TextDocument:text")
+    assert text.startswith("The images are not in the 3D view: the calibration is for images of 640x480")
 
 
 def test_intensity_has_the_colours_of_the_live_viewer() -> None:

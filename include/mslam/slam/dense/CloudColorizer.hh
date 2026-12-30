@@ -3,108 +3,93 @@
 #include "mslam/common/Points.hh"
 #include "mslam/config/CameraConfig.hh"
 #include "mslam/slam/Trajectory.hh"
-#include "mslam/slam/dense/JpegImage.hh"
+#include "mslam/slam/dense/CameraView.hh"
+#include "mslam/utils/Parallel.hh"
 
 #include "msensor/interface/ICamera.hh"
 
-#include <Eigen/Geometry>
-
 #include <cstddef>
 #include <cstdint>
-#include <deque>
-#include <functional>
+#include <limits>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace mslam {
 
-/// The camera's pose in the LiDAR frame: maps a point of the camera (x right,
-/// y down, z along the view) to the LiDAR's axes.
-Eigen::Affine3d lidarFromCamera(const CameraCalibration &camera);
-
 /**
- * @brief Colours the clouds of a recording from its camera frames (library
+ * @brief Colours a cloud from the camera frames of its recording (library
  * slam_dense).
  *
- * Each cloud takes the one frame whose time is nearest, at most
- * kMaxFrameDistanceNs away. The camera's pose at that time comes from the
- * trajectory. A point gets the pixel it projects to; one that is behind the
- * camera or outside the image is dropped.
+ * The cloud is cut into patches of a few centimetres. Each takes one of all the
+ * frames: of those that show it, with nothing nearer in front of it, the one
+ * that should be sharpest and best placed there (CameraView::expectedError()).
+ * That needs only the times of the frames, so the constructor does it. Then
+ * addFrame() opens each frame that was chosen and gives the points of its
+ * patches the pixel they project to.
  *
- * Nothing tests whether another surface hides the point from the camera. That
- * is right only for a camera close to the LiDAR and a frame close in time.
- *
- * Give it the clouds and the frames in the order of the recording, then call
- * finish(). A cloud waits for the first frame that is newer than it.
+ * What moves while recording gets wrong colours: the image chosen may be from
+ * another time than the point.
  */
 class CloudColorizer {
 public:
-  static constexpr std::uint64_t kMaxFrameDistanceNs = 100'000'000;
-  /// The trajectory is not interpolated across a longer gap (four scans).
-  static constexpr std::uint64_t kMaxPoseGapNs = 200'000'000;
-  /// A cloud no longer waits when the recording is this far past it.
-  static constexpr std::uint64_t kMaxWaitNs = 1'000'000'000;
-  static constexpr std::size_t kMaxFrames = 64;
-  static constexpr double kMinDepth = 0.05; ///< m, along the view
+  /// The colour of a point that no frame shows.
+  static constexpr Rgb kNoColor{128, 128, 128};
+  /// The size of a patch in m, unless the points are farther apart.
+  static constexpr float kPatchSize = 0.03F;
+  static constexpr float kMinDepth = 0.2F; ///< m, along the view
 
   struct Stats {
-    std::size_t frames = 0; ///< given
-    std::size_t frames_used = 0;
+    std::size_t frames = 0;
+    std::size_t frames_without_pose = 0; ///< outside the trajectory
+    std::size_t frames_used = 0;         ///< some point has its colour from it
     std::size_t frames_unreadable = 0;   ///< chosen, but no valid JPEG
-    std::size_t frames_without_pose = 0; ///< chosen, outside the trajectory
-    std::size_t clouds = 0;
-    std::size_t clouds_without_frame = 0; ///< none near, or not usable
     std::size_t points = 0;
     std::size_t points_colored = 0;
   };
 
-  /// Receives the coloured points of a cloud, one colour per point, in the
-  /// order the clouds were given. It may change both.
-  using Sink = std::function<void(PointCloud &, std::vector<Rgb> &)>;
-
-  /// @param trajectory stamped at the scan end; must outlive this object.
-  /// \throws std::invalid_argument for one stamped at the scan start: the time
-  ///         of its poses is not known.
+  /// Chooses the frame of every point.
+  /// @param trajectory stamped at the scan end.
+  /// @param cloud in the frame of the trajectory; must outlive this object.
+  /// @param point_spacing the distance (m) between points if the cloud was
+  ///        thinned, else 0.
+  /// @param frame_stamps the header stamps of the frames, in the order in which
+  ///        addFrame() gets them.
+  /// @param num_threads as ParallelExecutor's; changes no result.
+  /// \throws std::invalid_argument for a trajectory stamped at the scan start:
+  ///         the time of its poses is not known.
   CloudColorizer(const CameraCalibration &camera, const Trajectory &trajectory,
-                 Sink sink);
+                 const PointCloud &cloud, float point_spacing,
+                 std::span<const std::uint64_t> frame_stamps,
+                 unsigned int num_threads = 0);
 
-  /// \throws std::runtime_error if the image has another size than the
-  ///         calibration.
-  void addFrame(msensor::CameraFrame frame);
-  /// @param cloud in the frame of the trajectory. @param time_ns the time it
-  /// was measured, on the clock of the frames.
-  void addCloud(PointCloud cloud, std::uint64_t time_ns);
-  void finish();
+  /// The next frame. \throws std::runtime_error if its image has another size
+  /// than the calibration, or if there are more frames than stamps.
+  void addFrame(const msensor::CameraFrame &frame);
 
+  /// One per point of the cloud; complete after the last frame.
+  std::span<const Rgb> colors() const { return colors_; }
   const Stats &stats() const { return stats_; }
 
 private:
-  struct Frame {
-    std::uint64_t time_ns = 0; ///< with the offset of the calibration
-    std::vector<std::uint8_t> jpeg;
-    // Filled when a cloud first takes the frame.
-    bool opened = false;
-    std::optional<RgbImage> image;
-    Eigen::Affine3d camera_from_map = Eigen::Affine3d::Identity();
-  };
-  struct Cloud {
-    std::uint64_t time_ns = 0;
-    PointCloud points;
-  };
+  static constexpr std::uint32_t kNone =
+      std::numeric_limits<std::uint32_t>::max();
 
-  void drain(bool flush);
-  void color(const Cloud &cloud);
-  /// The nearest frame, ready for use; nullptr if there is none.
-  const Frame *frameFor(std::uint64_t time_ns);
-  void open(Frame &frame);
+  void makePatches(float size);
+  void chooseFrames(float patch_size);
+  void sortPointsByFrame();
+  bool isInImage(const ImagePoint &point) const;
 
   CameraCalibration camera_;
-  Eigen::Affine3d lidar_from_camera_;
-  const Trajectory &trajectory_;
-  Sink sink_;
-  std::deque<Frame> frames_; ///< by time
-  std::deque<Cloud> clouds_;
-  PointCloud colored_;
+  const PointCloud &cloud_;
+  ParallelExecutor executor_;
+  std::vector<std::optional<CameraView>> views_; ///< per frame
+  std::vector<Point> patches_;                   ///< a point of each
+  std::vector<std::uint32_t> patch_of_point_;    ///< or kNone
+  std::vector<std::uint32_t> frame_of_patch_;    ///< or kNone
+  // The points of frame f: points_[first_point_[f] .. first_point_[f + 1]).
+  std::vector<std::uint32_t> points_;
+  std::vector<std::size_t> first_point_;
   std::vector<Rgb> colors_;
   Stats stats_;
 };

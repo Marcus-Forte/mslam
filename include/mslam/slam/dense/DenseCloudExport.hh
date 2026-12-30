@@ -23,7 +23,7 @@ struct DenseCloudExportResult {
   ImuSyncStats sync;
   std::size_t trajectory_rows = 0;
   std::size_t unmatched_rows = 0; ///< rows that matched no scan
-  /// With a camera. `stats.points_kept` then counts the points written.
+  /// With a camera.
   std::optional<CloudColorizer::Stats> color;
 };
 
@@ -32,10 +32,11 @@ struct DenseCloudExportResult {
 /// scan by scan. The writer is not finished: that is up to the caller, which
 /// also decides what an empty result means.
 ///
-/// With @p camera only the points that a camera frame of the recording shows
-/// are written, with their colour (CloudColorizer; @p writer must take colours
-/// and @p trajectory be stamped at the scan end). The voxel thinning then runs
-/// on the coloured points.
+/// With @p camera the points get their colour from the camera frames of the
+/// recording (CloudColorizer), and one that no frame shows
+/// CloudColorizer::kNoColor. @p writer must take colours and @p trajectory be
+/// stamped at the scan end. The whole cloud is then in memory, and the
+/// recording is read twice.
 /// \throws std::runtime_error if the recording cannot be read, the writer
 ///         fails, or the frames have another size than @p camera.
 DenseCloudExportResult exportDenseCloud(

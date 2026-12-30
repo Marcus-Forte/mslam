@@ -60,12 +60,16 @@ std::string noPointHasAColor(const CloudColorizer::Stats &color) {
   if (color.frames == 0) {
     return "the recording has no camera frames";
   }
-  return "none of the " + std::to_string(color.frames) +
-         " camera frames shows a point: " +
-         (color.frames_used == 0
-              ? "no usable frame was taken near a scan with a pose (are the "
-                "camera and the LiDAR on the same clock?)"
-              : "is the calibration right?");
+  const std::string frames = std::to_string(color.frames) + " camera frames";
+  if (color.frames_without_pose == color.frames) {
+    return "none of the " + frames +
+           " was taken during the trajectory (are the camera and the LiDAR on "
+           "the same clock?)";
+  }
+  if (color.frames_unreadable > 0) {
+    return "none of the " + frames + " that show a point can be read";
+  }
+  return "none of the " + frames + " shows a point: is the calibration right?";
 }
 
 void printDenseCloudSummary(const DenseCloudArguments &arguments,
@@ -107,11 +111,9 @@ void printDenseCloudSummary(const DenseCloudArguments &arguments,
   if (result.color) {
     const auto &color = *result.color;
     std::printf("color: frames=%zu used=%zu unreadable=%zu without_pose=%zu | "
-                "scans without a frame=%zu | points in view=%zu of %zu "
-                "(%.1f %%)\n",
+                "points with a colour=%zu of %zu (%.1f %%)\n",
                 color.frames, color.frames_used, color.frames_unreadable,
-                color.frames_without_pose, color.clouds_without_frame,
-                color.points_colored, color.points,
+                color.frames_without_pose, color.points_colored, color.points,
                 100.0 * static_cast<double>(color.points_colored) /
                     static_cast<double>(color.points));
   }

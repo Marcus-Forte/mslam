@@ -79,15 +79,6 @@ void DenseCloudBuilder::pushScan(Scan scan) {
 
 void DenseCloudBuilder::finish() { drain(true); }
 
-std::uint64_t DenseCloudBuilder::scanMiddle() const {
-  const Scan &scan = pending_.front();
-  const std::uint64_t start = scan.header.timestamp;
-  return start + (scanEndTimestamp(scan, parameters_.points_per_second)
-                      .value_or(start) -
-                  start) /
-                     2;
-}
-
 std::size_t DenseCloudBuilder::unmatchedRows() const {
   return static_cast<std::size_t>(
       std::count(row_matched_.begin(), row_matched_.end(), char{0}));

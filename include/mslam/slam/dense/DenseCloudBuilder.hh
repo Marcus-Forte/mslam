@@ -91,9 +91,6 @@ public:
 
   const DenseCloudStats &stats() const { return stats_; }
   const ImuSyncStats &syncStats() const { return sync_.stats(); }
-  /// For the sink: the middle of the scan it is being given, between the first
-  /// point and the last one (the header stamp without `points_per_second`).
-  std::uint64_t scanMiddle() const;
   /// Trajectory rows that matched no scan (final after finish()).
   std::size_t unmatchedRows() const;
 

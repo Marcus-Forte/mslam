@@ -60,16 +60,17 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 
 ## Recordings and correctness gates
 - `test/data/*.pbscan` (Git LFS; Mid360: 9600 points per scan, a scan every 48 ms, IMU about every 5 ms). Mind the spellings `neighboorhood` and `outdside2`. `rooms` was removed; its figures are history.
-- Gate: `living_room_garden` returns to its start, so the final position must be within 0.1 m of the origin. `full-house` should also end near the origin (no test yet). `neighboorhood` tests a long loop closure; its true end pose is not settled.
+- Gate: `living_room_garden` returns to its start, so the final position must be within 0.1 m of the origin. `living-room-with-camera` is a good test case too: the sensor returns very close to the origin (measured by the owner), and mslam ends 3.5 mm from it after 43 m. `full-house` should also end near the origin. Neither of the two has a test of its final position yet. `neighboorhood` tests a long loop closure; its true end pose is not settled.
 - Judge a change by the final pose, the mean first-round correction and the final RMS against the references below, not only by the integration tests. A large first-round correction means the IMU prediction and the scan disagree in time or frame.
 
 ### Current references
-2026-12-28, dev container aarch64, GCC 16, `bench_slam <config> <recording> 1`. Other recordings, timings, counters, localization and `register_scans` figures: engineering notes, "References and measurements" and the topic's section.
+2026-12-30, dev container aarch64, GCC 16, `bench_slam <config> <recording> 1`. Other recordings, timings, counters, localization and `register_scans` figures: engineering notes, "References and measurements" and the topic's section.
 
 | Recording, config in `test/integration/` | Final pose (x y z roll pitch yaw) |
 |---|---|
 | `living_room_garden`, `mslam.jsonc` | `0.043911793 -0.000542393 -0.000557286 -0.003633519 0.002253967 0.487193604` |
 | same, `mslam_pose_graph.jsonc`, map frame (odom = the row above) | `0.044349088 -0.000016140 0.000086828 -0.003332945 0.002803357 0.487098708` |
+| `living-room-with-camera`, `mslam.jsonc` | `-0.002889099 -0.000912712 0.001727371 0.000773615 0.000845489 -0.010158486` |
 | `full-house`, `mslam.jsonc` | `0.009174197 0.010559847 -0.000353747 0.000532364 -0.001980584 0.043008861` |
 | `neighboorhood`, `mslam_neighborhood.jsonc`, map frame | `-0.292246639 0.831975234 -0.159476000 0.063362762 0.145434278 1.264165732` |
 

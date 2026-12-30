@@ -2,8 +2,8 @@
 
 #include "mslam/common/Points.hh"
 #include "mslam/config/CameraConfig.hh"
-#include "mslam/slam/JpegImage.hh"
 #include "mslam/slam/Trajectory.hh"
+#include "mslam/slam/dense/JpegImage.hh"
 
 #include "msensor/interface/ICamera.hh"
 

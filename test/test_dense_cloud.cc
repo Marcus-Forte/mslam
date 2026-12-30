@@ -2,11 +2,14 @@
 #include "JpegEncode.hh"
 #include "mslam/slam/PlyIO.hh"
 
-#include "mslam/slam/DenseCloud.hh"
-#include "mslam/slam/DenseCloudExport.hh"
 #include "mslam/slam/Deskew.hh"
 #include "mslam/slam/ImuExtrinsic.hh"
 #include "mslam/slam/Transform.hh"
+#include "mslam/slam/dense/DenseCloudBuilder.hh"
+#include "mslam/slam/dense/DenseCloudExport.hh"
+#include "mslam/slam/dense/DenseCloudParameters.hh"
+#include "mslam/slam/dense/DenseScanProcessor.hh"
+#include "mslam/slam/dense/GlobalVoxelFilter.hh"
 
 #include "msensor/file/file.hh"
 #include "msensor/recorder/scan_recorder.hh"

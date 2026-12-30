@@ -91,7 +91,10 @@ target_link_libraries(register_scans maps slam slam_io slam_run mslam::config)
 
 # Dense point cloud from a recording and a trajectory, no SLAM (not installed).
 add_executable(dense_cloud
-src/dense_cloud.cc)
+src/dense_cloud.cc
+src/slam/dense/DenseCloudArguments.cc
+src/slam/dense/DenseCloudInputs.cc
+src/slam/dense/DenseCloudReport.cc)
 target_link_libraries(dense_cloud slam slam_io slam_dense slam_run mslam::config)
 
 install(

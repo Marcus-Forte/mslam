@@ -1,4 +1,4 @@
-#include "mslam/slam/CloudColorizer.hh"
+#include "mslam/slam/dense/CloudColorizer.hh"
 
 #include "mslam/slam/Transform.hh"
 

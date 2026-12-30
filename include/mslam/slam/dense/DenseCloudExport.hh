@@ -1,10 +1,12 @@
 #pragma once
 
 #include "mslam/config/CameraConfig.hh"
-#include "mslam/slam/CloudColorizer.hh"
-#include "mslam/slam/DenseCloud.hh"
 #include "mslam/slam/ImuScanSync.hh"
 #include "mslam/slam/PlyIO.hh"
+#include "mslam/slam/Trajectory.hh"
+#include "mslam/slam/dense/CloudColorizer.hh"
+#include "mslam/slam/dense/DenseCloudBuilder.hh"
+#include "mslam/slam/dense/DenseCloudParameters.hh"
 
 #include <spdlog/logger.h>
 

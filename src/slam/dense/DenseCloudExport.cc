@@ -1,4 +1,4 @@
-#include "mslam/slam/DenseCloudExport.hh"
+#include "mslam/slam/dense/DenseCloudExport.hh"
 #include "mslam/slam/PbscanIO.hh"
 
 #include <functional>

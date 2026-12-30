@@ -1,6 +1,6 @@
 #include "JpegEncode.hh"
-#include "mslam/slam/CloudColorizer.hh"
-#include "mslam/slam/JpegImage.hh"
+#include "mslam/slam/dense/CloudColorizer.hh"
+#include "mslam/slam/dense/JpegImage.hh"
 
 #include <gtest/gtest.h>
 

@@ -3,11 +3,11 @@
 // from reading it back, and saves while the run goes on.
 
 #include "ReplayHarness.hh"
-#include "mslam/slam/DenseCloudExport.hh"
 #include "mslam/slam/LocalizationMapLoader.hh"
 #include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PlyIO.hh"
 #include "mslam/slam/Slam.hh"
+#include "mslam/slam/dense/DenseCloudExport.hh"
 #include "mslam/slam/run/RunFolder.hh"
 #include "mslam/slam/run/RunSaver.hh"
 #include "mslam/slam/run/RunWriter.hh"

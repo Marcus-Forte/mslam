@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mslam/slam/JpegImage.hh"
+#include "mslam/slam/dense/JpegImage.hh"
 
 #include <cstdint>
 #include <cstdio> // jpeglib.h needs FILE

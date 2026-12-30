@@ -1,4 +1,4 @@
-#include "mslam/slam/JpegImage.hh"
+#include "mslam/slam/dense/JpegImage.hh"
 
 #include <csetjmp>
 #include <cstdio> // jpeglib.h needs FILE

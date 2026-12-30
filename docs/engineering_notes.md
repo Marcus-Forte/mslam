@@ -664,6 +664,26 @@ Built on 2026-12-25. User docs: `run_viewer/README.md`.
   and 139375 points: 75 % on the same keyframe, 97 % within 2, at most 7 off
   (against the best split of the file that the clouds allow, not a stored
   truth). The new entity adds 2 MB to a 28 MB `.rrd`.
+- **Images in the 3D view** (2026-12-30), with a calibration in `MSLAM_CAMERA`.
+  - Why the environment: Rerun gives an importer the path, an application id and a
+    recording id, and refuses options it does not know. The importer inherits the
+    environment and the working directory.
+  - The image is at the pose of the trajectory at its own stamp plus the time
+    offset, between two scans, not at the keyframe's: a keyframe can be open for
+    1 m. Unlike `dense_cloud --color` it is also placed across a gap in the scans,
+    and outside the run at the first or last pose.
+  - Rerun counts pixels from the corner of the first one, the file from its centre:
+    0.5 is added to `cx` and `cy`.
+  - An image is taken away with `EncodedImage.cleared()`. After a `Clear`, 0.47.0
+    still shows it (points do go away), so until then a keyframe without an image
+    and a stretch of localization showed the image before them. The `Pinhole` is
+    static: with it cleared as well, the 3D view reports an error. Scale 0 or an
+    invalid rotation, to hide the empty frustum, give warnings.
+  - Checked in Rerun's web viewer (software rendering) on a made-up run: a room with
+    a checkerboard, its images ray-cast with the formulas of `lidarFromCamera()`.
+    The corners in the map fall on those in a 96x54 image without a bias; without
+    the 0.5 they are half a pixel off. Not checked: images of a real camera, the
+    native viewer, a run dropped on the open window.
 - **Checked** with Rerun 0.47.0 on Linux, x86, without a GPU: runs of
   `living_room_garden` (pose graph, odometry, localization, two switches) and an
   msim run with camera (`fab_loop`, 96 keyframes, each with an image), saved by a

@@ -33,6 +33,7 @@ class Keyframe:
     pose: np.ndarray  # x y z qx qy qz qw
     cloud: Path  # in the keyframe's own frame
     image: Path | None
+    image_stamp_ns: int | None  # when it was taken: not at the keyframe's stamp, nor at its pose
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,20 @@ class Run:
 
     def has_images(self) -> bool:
         return any(keyframe.image for keyframe in self.keyframes)
+
+    def pose_at(self, stamp_ns: int) -> np.ndarray:
+        """Where the sensor was (x y z qx qy qz qw), between the two scans around `stamp_ns`. Before the first scan or
+        after the last one it is the pose of that one."""
+        after = min(int(np.searchsorted(self.stamps_ns, stamp_ns)), len(self.stamps_ns) - 1)
+        before = max(after - 1, 0)
+        start, end = int(self.stamps_ns[before]), int(self.stamps_ns[after])
+        share = min(max((stamp_ns - start) / (end - start), 0.0), 1.0) if end > start else 0.0
+        first, last = self.poses[before], self.poses[after].copy()
+        if first[3:] @ last[3:] < 0:  # the same rotation, but the long way round
+            last[3:] *= -1
+        pose = (1 - share) * first + share * last
+        pose[3:] /= np.linalg.norm(pose[3:])
+        return pose
 
     def map_grows(self) -> bool:
         """Whether there is a map.ply that the keyframes added, one after the other. Not without keyframes, and not
@@ -191,6 +206,7 @@ def _read_keyframes(folder: Path) -> list[Keyframe]:
                 pose=np.array([row[key] for key in ("x", "y", "z", "qx", "qy", "qz", "qw")], dtype=np.float64),
                 cloud=folder / "keyframes" / f"{int(row['id']):04}.ply",
                 image=folder / row["image"] if row["image"] else None,
+                image_stamp_ns=int(row["image_timestamp_ns"]) if row["image"] else None,
             )
             for row in csv.DictReader(file)
         ]

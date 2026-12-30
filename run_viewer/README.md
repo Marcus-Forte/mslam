@@ -43,6 +43,27 @@ other parts of the run are there from the start.
 **The camera follows the sensor** at the time cursor, from behind and above. Drag
 to turn it and scroll to zoom.
 
+**Images in the 3D view:** give the calibration of the camera in the environment
+variable `MSLAM_CAMERA`:
+
+```bash
+MSLAM_CAMERA=config/camera_placeholder.jsonc uv run run_viewer runs/garden/run.json
+```
+
+The image of the open keyframe is then also drawn on the camera's frustum, 1 m in
+front of it, where the camera was when it took the image; the second set of axes
+is the camera's. The file is the one of
+`dense_cloud --color` (readme, "Colours from the camera"); the one in the
+repository is a placeholder, good enough to look at and not to measure with. The
+title of the image's panel names the file.
+
+- It counts for every run opened in that window. A run whose images have another
+  size than the file says is refused, like one with a bad or missing file.
+- An empty frustum: the open keyframe has no image. It stays where the last one
+  was taken.
+- It is a variable because `run_viewer` is Rerun's own command: that one refuses
+  options it does not know.
+
 Timelines (the menu next to the play button): `run_time` counts from the first
 scan, `stamp` is the time in the run's files, and `keyframe` steps from one
 keyframe to the next.
@@ -50,8 +71,8 @@ keyframe to the next.
 - An `odometry` run has no keyframes. A localization run has no map of its own:
   `run.json` names the one it used, which is not loaded.
 - An image appears with its keyframe, at the keyframe's stamp. It was taken a
-  little later: `keyframes.csv` has its own stamp. It is not drawn in the 3D
-  view, because a run has no camera intrinsics or mounting pose.
+  little later: `keyframes.csv` has its own stamp. It is in the 3D view only with
+  `MSLAM_CAMERA`, because a run has no camera intrinsics or mounting pose.
 - During a stretch of localization no keyframe is open, so no cloud or image is
   shown.
 - A run that cannot be read (an unknown `format_version`, files that do not match
@@ -59,7 +80,7 @@ keyframe to the next.
   the reason is in the terminal, after `rerun-importer-mslam:`.
 - `uv run run_viewer runs/garden/run.json --save garden.rrd` makes one file that
   any Rerun of this version or later opens without this program. It holds the
-  images.
+  images, and the calibration if one was given.
 - Rerun sends anonymous usage data unless `uv run run_viewer analytics disable`
   was called once.
 

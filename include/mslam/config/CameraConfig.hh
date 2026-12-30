@@ -10,7 +10,8 @@ namespace mslam {
  * LiDAR (a file as `config/camera_placeholder.jsonc`).
  *
  * It holds for one image pipeline only: another size, crop, focus or flip needs
- * other values.
+ * other values. `run_viewer` reads the file too
+ * (run_viewer/src/run_viewer/camera.py): keep the two in step.
  */
 struct CameraCalibration {
   /// Size of the images, pixels.

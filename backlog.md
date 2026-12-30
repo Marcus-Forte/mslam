@@ -17,12 +17,10 @@ What is there: readme, "Saving a run", and `docs/arch.md`, "Saved runs". Open:
   end, and whether scans are dropped while 120 MB are written. On the Mac the wait
   was below 0.2 s at real speed, and the copy about 1 ms (engineering notes, "Saved
   runs").
-- [ ] **Images in the 3D view of `run_viewer`** (2026-12-28). Today the image of a
-  keyframe is shown beside the 3D view and follows the time cursor. The pinned
-  Rerun (0.47.0) can also draw it in the 3D view, on a camera frustum at the
-  keyframe's pose: tried with made-up images and a made-up mounting. What is missing
-  is in the run folder: the intrinsics and the mounting pose ([Camera](#camera)).
-  To look at, a nominal value marked as such would do [judgment].
+- [ ] **The camera calibration in the run folder.** `run_viewer` draws the images in
+  the 3D view with the file that `MSLAM_CAMERA` names (2026-12-30), because a run
+  has no intrinsics and no mounting pose. Once it is settled where they live
+  ([Camera](#camera)), a run should hold them, and the variable only override them.
 - Later perhaps: the viewer's Reset offers to save first.
 - Settings that will come from somewhere else than the file and the command line,
   the viewer ([Parameters](#parameters-view-edit-and-save-from-the-viewer)) or a
@@ -812,10 +810,9 @@ The estimator uses no images; a saved run keeps one per keyframe. What is there:
   [the map's step 3](#a-map-that-captures-the-space). The two `msensor_config.json`
   (`config/`, `deployment/config/`) differ in `videoflip`, which changes both.
 - [ ] Intrinsics and the camera's mounting pose: where they live (protocol,
-  recording or config). Today a file given to `dense_cloud --color`. Proposed: one
-  sensor description in msensor, with the [IMU extrinsic](#imu-extrinsic). Needed
-  before any algorithm uses the images, and to draw the image in the 3D view at the
-  sensor's pose.
+  recording or config). Today a file given to `dense_cloud --color` and, in
+  `MSLAM_CAMERA`, to `run_viewer`. Proposed: one sensor description in msensor, with
+  the [IMU extrinsic](#imu-extrinsic). Needed before any algorithm uses the images.
 - The stamps of image and scan are comparable on the real rig
   (`living-room-with-camera`). `OpenCvCamera` stamps on the host's wall clock
   (msensor `24dbd8b`), which a Mid360 follows only when the host is its PTP master.

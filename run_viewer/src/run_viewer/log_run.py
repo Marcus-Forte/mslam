@@ -4,6 +4,7 @@ import numpy as np
 import rerun as rr
 import rerun.blueprint as rrb
 
+from run_viewer.camera import Camera
 from run_viewer.run_folder import Cloud, Keyframe, Run, map_keyframes, read_cloud
 
 # Time since the first scan (it lines up runs of different recordings), the stamp as the files have it, and the
@@ -23,6 +24,14 @@ AXIS_COLORS = {"x": (255, 60, 60), "y": (60, 220, 60), "z": (80, 120, 255)}
 # The camera follows the sensor from here, relative to it (m, map frame).
 CAMERA_OFFSET = np.array([-6.0, -6.0, 6.0])
 CAMERA_TARGET = "world/sensor/camera_target"
+# The camera that took the images, if the run has its calibration: the sensor when it took the image, the camera mounted
+# on it, and the image. Without one the image is outside `world`, which has no place for it.
+IMAGE_SENSOR = "world/image_sensor"
+IMAGE_CAMERA = f"{IMAGE_SENSOR}/camera"
+IMAGE_IN_WORLD = f"{IMAGE_CAMERA}/image"
+IMAGE_ALONE = "image"
+IMAGE_DISTANCE = 1.0  # m, from the camera to where its image is drawn
+CAMERA_PROBLEM = "camera_problem"  # why the images are not in the 3D view although there is a calibration
 
 
 def intensity_colors(intensity: np.ndarray) -> np.ndarray:
@@ -33,13 +42,19 @@ def intensity_colors(intensity: np.ndarray) -> np.ndarray:
     return np.stack([np.interp(value, knots, channel) * 255.0 for channel in channels], axis=1).astype(np.uint8)
 
 
-def blueprint(run: Run) -> rrb.Blueprint:
+def _image_entity(camera: Camera | None) -> str:
+    return IMAGE_IN_WORLD if camera else IMAGE_ALONE
+
+
+def blueprint(run: Run, camera: Camera | None, camera_problem: str | None) -> rrb.Blueprint:
     side = [
         rrb.TimeSeriesView(origin="/position", name="Position (m)"),
         rrb.TextDocumentView(origin="/run", name="run.json"),
     ]
     if run.has_images():
-        side.insert(0, rrb.Spatial2DView(origin="/image", name="Keyframe image"))
+        side.insert(0, rrb.Spatial2DView(origin=_image_entity(camera), name="Keyframe image"))
+    if camera_problem:
+        side.insert(1, rrb.TextDocumentView(origin=CAMERA_PROBLEM, name="Camera calibration"))
     # The growing map shows all its pieces up to the time cursor; everything else shows its latest value. It opens with
     # the whole map hidden, which would cover it.
     up_to_cursor = rrb.VisibleTimeRanges(
@@ -66,11 +81,13 @@ def blueprint(run: Run) -> rrb.Blueprint:
     )
 
 
-def log_run(run: Run) -> None:
-    """Sends the whole run to the current recording."""
+def log_run(run: Run, camera: Camera | None, camera_problem: str | None) -> None:
+    """Sends the whole run to the current recording. With a `camera` the images are in the 3D view too."""
     rr.send_recording_name(run.folder.resolve().name)
-    rr.send_blueprint(blueprint(run))
+    rr.send_blueprint(blueprint(run, camera, camera_problem))
     rr.log("run", rr.TextDocument((run.folder / "run.json").read_text()), static=True)
+    if camera_problem:
+        rr.log(CAMERA_PROBLEM, rr.TextDocument(f"The images are not in the 3D view: {camera_problem}"), static=True)
     rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
     if run.map is not None:
         cloud = read_cloud(run.map)
@@ -80,7 +97,7 @@ def log_run(run: Run) -> None:
     _log_trajectory(run)
     if run.keyframes:
         _log_graph(run)
-        _log_keyframes(run)
+        _log_keyframes(run, camera)
 
 
 def _map_points(points: np.ndarray, intensity: np.ndarray) -> rr.Points3D:
@@ -147,8 +164,10 @@ def _set_keyframe_time(run: Run, keyframe: Keyframe) -> None:
     rr.set_time(KEYFRAME, sequence=keyframe.id)
 
 
-def _log_keyframes(run: Run) -> None:
+def _log_keyframes(run: Run, camera: Camera | None) -> None:
     """One entity whose value changes with time, not one per keyframe: the time cursor then selects the keyframe."""
+    if run.has_images() and camera:
+        _log_camera(camera)
     for keyframe in run.keyframes:
         _set_keyframe_time(run, keyframe)
         rr.log("world/keyframe", rr.Transform3D(translation=keyframe.pose[:3], quaternion=keyframe.pose[3:]))
@@ -157,12 +176,45 @@ def _log_keyframes(run: Run) -> None:
             rr.Points3D(read_cloud(keyframe.cloud).points, colors=KEYFRAME_CLOUD_COLOR, radii=0.015),
         )
         if run.has_images():
-            # At the keyframe's stamp and not the image's own, so that cloud and image change together. Without the
-            # Clear a keyframe that has no image would show the one before it.
-            rr.log("image", rr.EncodedImage(path=keyframe.image) if keyframe.image else rr.Clear(recursive=False))
+            # At the keyframe's stamp and not the image's own, so that cloud and image change together.
+            _log_image(run, keyframe, camera)
     rr.reset_time()
     for stamp_ns in run.localization_starts_ns():
         _set_time(run, stamp_ns)
         rr.log("world/keyframe/cloud", rr.Clear(recursive=False))
         if run.has_images():
-            rr.log("image", rr.Clear(recursive=False))
+            rr.log(_image_entity(camera), rr.EncodedImage.cleared())
+
+
+def _log_camera(camera: Camera) -> None:
+    """All of the camera that is the same for every image."""
+    rr.log(
+        IMAGE_CAMERA,
+        rr.Transform3D(translation=camera.translation, mat3x3=camera.mounting_rotation()),
+        static=True,
+    )
+    rr.log(
+        IMAGE_IN_WORLD,
+        rr.Pinhole(
+            focal_length=[camera.fx, camera.fy],
+            # The centre of the first pixel is 0 in the configuration, 0.5 in Rerun.
+            principal_point=[camera.cx + 0.5, camera.cy + 0.5],
+            width=camera.width,
+            height=camera.height,
+            camera_xyz=rr.ViewCoordinates.FLU,  # as Camera.mounting_rotation()
+            image_plane_distance=IMAGE_DISTANCE,
+        ),
+        static=True,
+    )
+
+
+def _log_image(run: Run, keyframe: Keyframe, camera: Camera | None) -> None:
+    if keyframe.image is None:
+        # Without it the image before it would stay. Not a Clear, after which Rerun 0.47.0 still shows the image.
+        rr.log(_image_entity(camera), rr.EncodedImage.cleared())
+        return
+    if camera:
+        # The keyframe's own pose would be wrong: the sensor can have moved on by as much as the keyframes are apart.
+        pose = run.pose_at(keyframe.image_stamp_ns + camera.time_offset_ns())
+        rr.log(IMAGE_SENSOR, rr.Transform3D(translation=pose[:3], quaternion=pose[3:]))
+    rr.log(_image_entity(camera), rr.EncodedImage(path=keyframe.image))

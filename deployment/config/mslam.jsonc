@@ -11,6 +11,30 @@
         "translation": [0.011, 0.02329, -0.04412], // m
         "rotation": [0.0, 0.0, 0.0]                // roll, pitch, yaw (rad), R = Rx*Ry*Rz
     },
+    // The camera's lens and its pose in the LiDAR frame (optional; absent = saved
+    // runs have none, so no colours in dense_cloud and no image in run_viewer's 3D
+    // view). The SLAM does not use it (readme, "Camera calibration").
+    // PLACEHOLDER, not a calibration: rough values, good enough to look at, not to
+    // measure with.
+    "camera_calibration": {
+        // The images this is for. Another size, crop, focus or flip in the camera
+        // pipeline (msensor_config.json) needs other values.
+        "width": 1536,
+        "height": 864,
+        // Pixels, no lens distortion; the centre of the top left pixel is (0, 0), as
+        // in OpenCV. The focal length is within about 50 of the real one, guessed
+        // from the image motion against the gyro of one recording. The principal
+        // point is just the middle of the image.
+        "fx": 1130.0,
+        "fy": 1130.0,
+        "cx": 767.5,
+        "cy": 431.5,
+        "translation": [0.0, 0.0, 0.0],     // m; NOT KNOWN, 0 = in the LiDAR's centre
+        // roll, pitch, yaw (rad), R = Rx*Ry*Rz; 0 looks along the LiDAR's +x with +z
+        // up in the image. From the same guess, within about 2 degrees.
+        "rotation": [0.024, 0.010, 0.027],
+        "time_offset_ms": 7.0               // added to a frame's stamp (start of the readout)
+    },
     "log_level": "info", // trace || debug || info || warning || error
     "map_type": "voxel",
     "remote_scanner": "localhost:50051", // "local" for on-board Mid360, or host:port of a sensor/replay server

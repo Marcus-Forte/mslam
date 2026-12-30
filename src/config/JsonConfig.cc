@@ -1,6 +1,7 @@
 #include "mslam/config/JsonConfig.hh"
 
 #include "jsoncpp/json/reader.h"
+#include "mslam/config/CameraConfig.hh"
 #include "mslam/config/JsonSection.hh"
 #include "mslam/config/Validation.hh"
 
@@ -205,6 +206,10 @@ void parseTopLevel(Section &root, SlamConfiguration &config) {
   config.with_lidar = root.at("lidar").asBool();
   if (!root.at("camera").isNull()) {
     config.with_camera = root.boolean("camera");
+  }
+  if (Section block = root.section("camera_calibration");
+      !block.value().isNull()) {
+    config.camera_calibration = parseCameraCalibration(block);
   }
   config.imu_acceleration_scale =
       root.require("imu_acceleration_scale").asDouble();

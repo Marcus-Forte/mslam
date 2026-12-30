@@ -43,6 +43,18 @@ other parts of the run are there from the start.
 **The camera follows the sensor** at the time cursor, from behind and above. Drag
 to turn it and scroll to zoom.
 
+**Images in the 3D view:** if the run's configuration has the calibration of the
+camera (readme, "Camera calibration"), the image of the open keyframe is also drawn
+on the camera's frustum, 1 m in front of it, where the camera was when it took the
+image; the second set of axes is the camera's.
+
+- An empty frustum: the open keyframe has no image. It stays where the last one
+  was taken.
+- Without a calibration the image is only beside the 3D view. To add or correct one,
+  edit the block `camera_calibration` in the run's `config.jsonc`.
+- With one that cannot be used, for example for images of another size, the panel
+  "Camera calibration" says why.
+
 Timelines (the menu next to the play button): `run_time` counts from the first
 scan, `stamp` is the time in the run's files, and `keyframe` steps from one
 keyframe to the next.
@@ -50,8 +62,7 @@ keyframe to the next.
 - An `odometry` run has no keyframes. A localization run has no map of its own:
   `run.json` names the one it used, which is not loaded.
 - An image appears with its keyframe, at the keyframe's stamp. It was taken a
-  little later: `keyframes.csv` has its own stamp. It is not drawn in the 3D
-  view, because a run has no camera intrinsics or mounting pose.
+  little later: `keyframes.csv` has its own stamp.
 - During a stretch of localization no keyframe is open, so no cloud or image is
   shown.
 - A run that cannot be read (an unknown `format_version`, files that do not match
@@ -59,7 +70,7 @@ keyframe to the next.
   the reason is in the terminal, after `rerun-importer-mslam:`.
 - `uv run run_viewer runs/garden/run.json --save garden.rrd` makes one file that
   any Rerun of this version or later opens without this program. It holds the
-  images.
+  images, and the calibration if there is one.
 - Rerun sends anonymous usage data unless `uv run run_viewer analytics disable`
   was called once.
 

@@ -464,12 +464,14 @@ version = "0.1.0"
 source = { editable = "run_viewer" }
 dependencies = [
     { name = "numpy" },
+    { name = "pillow" },
     { name = "rerun-sdk" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "numpy", specifier = ">=2.0" },
+    { name = "pillow", specifier = ">=11" },
     { name = "rerun-sdk", specifier = "==0.47.0" },
 ]
 

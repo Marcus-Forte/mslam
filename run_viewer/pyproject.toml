@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.0",
+    "pillow>=11",
     # Pinned: Rerun releases often and changes its API. Update it on purpose, with the tests.
     "rerun-sdk==0.47.0",
 ]

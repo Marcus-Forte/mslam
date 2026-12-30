@@ -7,23 +7,6 @@
 
 namespace mslam {
 
-namespace {
-
-/// The values of a calibration in one line: its file may change later.
-std::string toText(const CameraCalibration &camera) {
-  std::ostringstream text;
-  const auto &t = camera.translation;
-  const auto &r = camera.rotation;
-  text << camera.width << "x" << camera.height << " fx " << camera.fx << " fy "
-       << camera.fy << " cx " << camera.cx << " cy " << camera.cy
-       << " translation [" << t[0] << " " << t[1] << " " << t[2]
-       << "] rotation [" << r[0] << " " << r[1] << " " << r[2]
-       << "] time_offset_ms " << camera.time_offset_ms;
-  return text.str();
-}
-
-} // namespace
-
 std::vector<std::string>
 denseCloudProvenance(const DenseCloudArguments &arguments,
                      const DenseCloudInputs &inputs) {
@@ -52,9 +35,10 @@ denseCloudProvenance(const DenseCloudArguments &arguments,
       provenanceLine("config", arguments.config_path),
   };
   if (inputs.camera) {
-    lines.push_back(provenanceLine("dense.color", *arguments.camera_path));
+    std::ostringstream calibration;
+    calibration << *inputs.camera;
     lines.push_back(
-        provenanceLine("dense.color.calibration", toText(*inputs.camera)));
+        provenanceLine("dense.color.calibration", calibration.str()));
   }
   return lines;
 }

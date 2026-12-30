@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import KEYFRAME_SCANS, SCANS, edit_info, point_of_keyframe, stamp_ns, write_ply
+from conftest import IMAGE_DELAY_NS, KEYFRAME_SCANS, SCAN_NS, SCANS, edit_info, point_of_keyframe, stamp_ns, write_ply
 
 from run_viewer.run_folder import Edge, Run, RunError, map_keyframes, read_cloud, read_info, read_run
 
@@ -20,8 +20,35 @@ def test_reads_a_run(run_folder: Path) -> None:
     np.testing.assert_array_equal(run.poses[2], [2.5, 0, 1, 0, 0, 0.707106781, 0.707106781])
     assert [keyframe.stamp_ns for keyframe in run.keyframes] == [stamp_ns(scan) for scan in KEYFRAME_SCANS]
     assert [keyframe.image and keyframe.image.name for keyframe in run.keyframes] == ["0000.jpg", None, "0002.jpg"]
+    assert [keyframe.image_stamp_ns for keyframe in run.keyframes] == [
+        stamp_ns(0) + IMAGE_DELAY_NS,
+        None,
+        stamp_ns(4) + IMAGE_DELAY_NS,
+    ]
     assert run.edges == [Edge(0, 1, False), Edge(1, 2, False), Edge(0, 2, True)]
     assert run.localization_starts_ns() == [stamp_ns(5)]
+
+
+def test_the_pose_between_two_scans(run_folder: Path) -> None:
+    half = np.sqrt(0.5)
+    rows = [f"{stamp_ns(scan) // 10**9}.{stamp_ns(scan) % 10**9:09}" for scan in range(3)]
+    # From 0 to 90 degrees about z, then the same rotation again with the other sign.
+    poses = ["1 0 0 0 0 0 1", f"2 0 4 0 0 {half} {half}", f"2 0 4 0 0 {-half} {-half}"]
+    (run_folder / "trajectory.tum").write_text(
+        "\n".join(f"{row} {pose}" for row, pose in zip(rows, poses, strict=True))
+    )
+    edit_info(run_folder, counts={"poses": 3})
+    run = read(run_folder)
+
+    np.testing.assert_allclose(
+        run.pose_at(stamp_ns(0) + SCAN_NS // 2), [1.5, 0, 2, 0, 0, np.sin(np.pi / 8), np.cos(np.pi / 8)]
+    )
+    np.testing.assert_allclose(run.pose_at(stamp_ns(0) + SCAN_NS // 4)[:3], [1.25, 0, 1])
+    np.testing.assert_allclose(run.pose_at(stamp_ns(1)), [2, 0, 4, 0, 0, half, half])
+    np.testing.assert_allclose(run.pose_at(stamp_ns(1) + SCAN_NS // 2), [2, 0, 4, 0, 0, half, half])
+    # Outside the run.
+    np.testing.assert_allclose(run.pose_at(stamp_ns(0) - SCAN_NS), [1, 0, 0, 0, 0, 0, 1])
+    np.testing.assert_allclose(run.pose_at(stamp_ns(2) + SCAN_NS), [2, 0, 4, 0, 0, half, half])
 
 
 def test_an_odometry_run_has_no_keyframes(run_folder: Path) -> None:

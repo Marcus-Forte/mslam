@@ -13,11 +13,6 @@ opinion.
 
 What is there: readme, "Saving a run", and `docs/arch.md`, "Saved runs". Open:
 
-- [ ] **Images of a real camera.** Checked with msim's frames only. The one real
-  recording with frames cannot test them: it was made before msensor `24dbd8b`,
-  its frames and scans are on different clocks, and all its frames are left out
-  with a warning. Needs a new recording (`remote_recorder --camera`), made with
-  the updated sensor server, and comparable stamps ([Camera](#camera)).
 - [ ] **Saving on a Pi 5 while `mslam` runs:** how long a save waits for the back
   end, and whether scans are dropped while 120 MB are written. On the Mac the wait
   was below 0.2 s at real speed, and the copy about 1 ms (engineering notes, "Saved
@@ -336,7 +331,8 @@ what is left is small:
   Mid360 sees it from 1.2 m) and the scene has no roof.
 - Moving vehicles in msim, like the walking people (`people:` in a scene,
   `src/msim/people.py`; the ray caster is time-aware).
-- Not checked: the simulator's camera on Linux (`MUJOCO_GL` egl / osmesa).
+- Not checked: the simulator's camera on Linux with `MUJOCO_GL=egl` (`osmesa`
+  works).
 
 ## Blocked sensors and a map that grows only when trusted
 
@@ -517,7 +513,7 @@ after another visit.
 | Which place is this? | images with a pose, descriptors of the points | the images are in the folder, unused; planned: [camera landmarks](#self-localization-from-camera-landmarks), [place recognition](#place-recognition-from-the-points) |
 | Is it empty there, or was it never seen? | a grid of occupied, empty and unknown cells | nothing |
 | Does this stay, or does it move? | the same grid, over time and over several visits | nothing |
-| What does it look like from there? | a coloured dense cloud, a mesh, a Gaussian splat | one image per keyframe, without calibration |
+| What does it look like from there? | a coloured dense cloud, a mesh, a Gaussian splat | one image per keyframe; `dense_cloud --color`, with a placeholder calibration |
 | What is it? | names: room, door, shelf | nothing |
 
 ### Where it stands
@@ -584,8 +580,12 @@ From the simplest to the hardest [judgment]:
   ([Camera](#camera)).
   [direct_visual_lidar_calibration](https://github.com/koide3/direct_visual_lidar_calibration)
   finds the mounting pose without a target, also for LiDARs like the Mid360.
-  - Colour for `dense_cloud` from the images, and an export of images, poses and points
-    in [COLMAP's format](https://colmap.github.io/format.html). Existing tools make a
+  - Colour for `dense_cloud` is there since 2026-12-30 (`--color`), with a
+    [placeholder calibration](#camera). Open: colour from every frame that shows a
+    point instead of the nearest one, which covers more but needs a test for what
+    hides it.
+  - An export of images, poses and points in
+    [COLMAP's format](https://colmap.github.io/format.html). Existing tools make a
     Gaussian splat of that, for example
     [Brush](https://github.com/ArthurBrussee/brush) (Apache-2.0, also on a Mac).
   - First to look at, then as rendered views for the landmarks.
@@ -805,13 +805,20 @@ The estimator uses no images; a saved run keeps one per keyframe. What is there:
 
 - [ ] An on-board camera with `"remote_scanner": "local"`: mslam drives only the
   Mid360 there and links no camera driver, so there is nothing to relay.
+- [ ] **Calibrate the camera** (2026-12-30). `config/camera_placeholder.jsonc` has
+  rough values and no position. First a checkerboard for the intrinsics, with the
+  lens distortion that `CameraCalibration` does not have yet. Then the mounting
+  pose: measured by hand, or with the tool named in
+  [the map's step 3](#a-map-that-captures-the-space). The two `msensor_config.json`
+  (`config/`, `deployment/config/`) differ in `videoflip`, which changes both.
 - [ ] Intrinsics and the camera's mounting pose: where they live (protocol,
-  recording or config). Proposed: one sensor description in msensor, with the
-  [IMU extrinsic](#imu-extrinsic). Needed before any algorithm uses the images, and
-  to draw the image in the 3D view at the sensor's pose.
-- [ ] Check on real hardware: a real camera end to end, and that image and scan
-  stamps are comparable. `OpenCvCamera` stamps on the host's wall clock (msensor
-  `24dbd8b`), which a Mid360 follows only when the host is its PTP master.
+  recording or config). Today a file given to `dense_cloud --color`. Proposed: one
+  sensor description in msensor, with the [IMU extrinsic](#imu-extrinsic). Needed
+  before any algorithm uses the images, and to draw the image in the 3D view at the
+  sensor's pose.
+- The stamps of image and scan are comparable on the real rig
+  (`living-room-with-camera`). `OpenCvCamera` stamps on the host's wall clock
+  (msensor `24dbd8b`), which a Mid360 follows only when the host is its PTP master.
 - Who needs what: the images of a [run folder](#saved-runs) need comparable stamps;
   [self-localization](#self-localization-from-camera-landmarks) also needs the
   intrinsics and the mounting pose.

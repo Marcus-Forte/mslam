@@ -1,8 +1,11 @@
 #include "mslam/config/JsonSection.hh"
 
+#include "jsoncpp/json/reader.h"
 #include "mslam/config/Validation.hh"
 
 #include <cmath>
+#include <fstream>
+#include <stdexcept>
 #include <utility>
 
 namespace mslam {
@@ -39,6 +42,29 @@ bool readFiniteNumbers(const Json::Value &value, std::span<double> out,
     out[i] = value[i].asDouble();
   }
   return true;
+}
+
+Json::Value parseObjectFile(const std::filesystem::path &path,
+                            std::string_view what) {
+  std::ifstream file(path);
+  if (!file) {
+    throw std::runtime_error("cannot open " + std::string(what) + " " +
+                             path.string());
+  }
+  Json::CharReaderBuilder builder;
+  builder["allowComments"] = true;
+  builder["rejectDupKeys"] = true;
+  Json::Value root;
+  std::string errors;
+  if (!Json::parseFromStream(builder, file, &root, &errors)) {
+    throw std::runtime_error("cannot parse " + std::string(what) + " " +
+                             path.string() + ": " + errors);
+  }
+  if (!root.isObject()) {
+    throw std::runtime_error(std::string(what) + " " + path.string() +
+                             ": the top level must be an object");
+  }
+  return root;
 }
 
 } // namespace mslam

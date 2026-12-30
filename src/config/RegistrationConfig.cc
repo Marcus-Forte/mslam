@@ -1,6 +1,5 @@
 #include "mslam/config/RegistrationConfig.hh"
 
-#include "jsoncpp/json/reader.h"
 #include "jsoncpp/json/writer.h"
 #include "mslam/config/JsonSection.hh"
 #include "mslam/config/Options.hh"
@@ -18,30 +17,6 @@ namespace {
 
 [[noreturn]] void fail(const std::string &what) {
   throw std::runtime_error(what);
-}
-
-// Parses a JSON document with comments whose root must be an object. Duplicate
-// keys are rejected: the last one would silently win otherwise.
-Json::Value parseObjectFile(const std::filesystem::path &path,
-                            std::string_view what) {
-  std::ifstream file(path);
-  if (!file) {
-    fail("cannot open " + std::string(what) + " " + path.string());
-  }
-  Json::CharReaderBuilder builder;
-  builder["allowComments"] = true;
-  builder["rejectDupKeys"] = true;
-  Json::Value root;
-  std::string errors;
-  if (!Json::parseFromStream(builder, file, &root, &errors)) {
-    fail("cannot parse " + std::string(what) + " " + path.string() + ": " +
-         errors);
-  }
-  if (!root.isObject()) {
-    fail(std::string(what) + " " + path.string() +
-         ": the top level must be an object");
-  }
-  return root;
 }
 
 constexpr std::string_view k_what = "registration config";

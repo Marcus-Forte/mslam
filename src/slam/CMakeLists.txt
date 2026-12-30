@@ -68,11 +68,16 @@ target_link_libraries(slam_io
   msensor::client msensor::server)
 target_include_directories(slam_io PUBLIC ${CMAKE_SOURCE_DIR}/include)
 
-# The dense-cloud export: the replay (slam_io) driving the builder (slam).
+# The dense-cloud export: the replay (slam_io) driving the builder (slam), with
+# the colours from the camera frames.
+find_package(JPEG REQUIRED)
 add_library(slam_dense
-DenseCloudExport.cc)
+CloudColorizer.cc
+DenseCloudExport.cc
+JpegImage.cc)
 target_link_libraries(slam_dense
-  PUBLIC slam slam_io)
+  PUBLIC slam slam_io
+  PRIVATE JPEG::JPEG msensor::sensors_proto)
 target_include_directories(slam_dense PUBLIC ${CMAKE_SOURCE_DIR}/include)
 
 # A run saved as one folder: the writer and the readers. It needs both `slam`

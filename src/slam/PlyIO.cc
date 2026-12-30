@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <ostream>
@@ -395,7 +396,13 @@ constexpr std::string_view k_ply_point_properties =
     "property float intensity\n";
 constexpr std::string_view k_ply_normal_properties =
     "property float nx\nproperty float ny\nproperty float nz\n";
+constexpr std::string_view k_ply_color_properties =
+    "property uchar red\nproperty uchar green\nproperty uchar blue\n";
 constexpr std::string_view k_ply_end_header = "end_header\n";
+
+static_assert(sizeof(Rgb) == 3 && std::is_trivially_copyable_v<Rgb>,
+              "Rgb must be three packed bytes to be written in a PLY row");
+constexpr std::size_t k_colored_row_size = sizeof(Point) + sizeof(Rgb);
 
 // The `comment` lines of a header, after the format line. A line end inside a
 // comment would end it early and the rest would be read as a header line.
@@ -413,11 +420,9 @@ std::string plyCommentLines(std::span<const std::string> comments) {
 }
 
 // The lines after the element line.
-std::string plyProperties(bool with_normals) {
+std::string plyProperties(std::string_view after_the_point) {
   std::string properties(k_ply_point_properties);
-  if (with_normals) {
-    properties += k_ply_normal_properties;
-  }
+  properties += after_the_point;
   properties += k_ply_end_header;
   return properties;
 }
@@ -427,7 +432,8 @@ std::string plyHeader(std::size_t num_points,
                       bool with_normals = false) {
   return std::string(k_ply_format_line) + plyCommentLines(comments) +
          "element vertex " + std::to_string(num_points) +
-         plyProperties(with_normals);
+         plyProperties(with_normals ? k_ply_normal_properties
+                                    : std::string_view());
 }
 
 // The binary PLY of @p chunks, in order, with @p normals if there are any.
@@ -532,16 +538,19 @@ pathOfCheckedComments(const std::filesystem::path &path,
 } // namespace
 
 PlyPointCloudWriter::PlyPointCloudWriter(const std::filesystem::path &path,
-                                         std::span<const std::string> comments)
-    : path_(path), out_(pathOfCheckedComments(path, comments),
-                        std::ios::binary | std::ios::trunc) {
+                                         std::span<const std::string> comments,
+                                         PlyColors colors)
+    : path_(path), colors_(colors), out_(pathOfCheckedComments(path, comments),
+                                         std::ios::binary | std::ios::trunc) {
   if (!out_) {
     throw std::runtime_error("cannot open " + path.string() + " for writing");
   }
   const std::string prefix = std::string(k_ply_format_line) +
                              plyCommentLines(comments) + "element vertex ";
   count_offset_ = prefix.size();
-  const std::string properties = plyProperties(false);
+  const std::string properties =
+      plyProperties(colors == PlyColors::PerPoint ? k_ply_color_properties
+                                                  : std::string_view());
   header_size_ = prefix.size() + kCountWidth + properties.size();
   out_ << prefix << plyCountField(0) << properties;
   if (!out_) {
@@ -549,7 +558,8 @@ PlyPointCloudWriter::PlyPointCloudWriter(const std::filesystem::path &path,
   }
 }
 
-void PlyPointCloudWriter::write(std::span<const Point> points) {
+void PlyPointCloudWriter::write(std::span<const Point> points,
+                                std::span<const Rgb> colors) {
   if (finished_) {
     throw std::runtime_error("PLY writer already finished: " + path_.string());
   }
@@ -558,8 +568,23 @@ void PlyPointCloudWriter::write(std::span<const Point> points) {
                              std::to_string(kMaxPoints) +
                              " its header field holds: " + path_.string());
   }
-  out_.write(reinterpret_cast<const char *>(points.data()),
-             static_cast<std::streamsize>(points.size() * sizeof(Point)));
+  if (colors.size() != (colors_ == PlyColors::PerPoint ? points.size() : 0)) {
+    throw std::invalid_argument(
+        "a coloured PLY takes one colour per point, another one none");
+  }
+  if (colors_ == PlyColors::None) {
+    out_.write(reinterpret_cast<const char *>(points.data()),
+               static_cast<std::streamsize>(points.size() * sizeof(Point)));
+  } else {
+    rows_.resize(points.size() * k_colored_row_size);
+    char *row = rows_.data();
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      std::memcpy(row, &points[i], sizeof(Point));
+      std::memcpy(row + sizeof(Point), &colors[i], sizeof(Rgb));
+      row += k_colored_row_size;
+    }
+    out_.write(rows_.data(), static_cast<std::streamsize>(rows_.size()));
+  }
   if (!out_) {
     throw std::runtime_error("failed to write PLY points to " + path_.string());
   }
@@ -577,7 +602,9 @@ std::uintmax_t PlyPointCloudWriter::finish() {
   if (!out_) {
     throw std::runtime_error("failed to finish PLY file " + path_.string());
   }
-  return header_size_ + static_cast<std::uintmax_t>(count_) * sizeof(Point);
+  return header_size_ +
+         static_cast<std::uintmax_t>(count_) *
+             (colors_ == PlyColors::None ? sizeof(Point) : k_colored_row_size);
 }
 
 } // namespace mslam

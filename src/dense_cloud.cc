@@ -6,6 +6,7 @@
 //
 // Synopsis: usage() below. Options and output: readme, "Dense point cloud from
 // a trajectory".
+#include "mslam/config/CameraConfig.hh"
 #include "mslam/config/JsonConfig.hh"
 #include "mslam/slam/DenseCloud.hh"
 #include "mslam/slam/DenseCloudExport.hh"
@@ -27,6 +28,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -61,6 +63,12 @@ int usage(const char *program) {
       "1)\n"
       "  --max-time-diff <ms>  TUM only: how far a row may be from the scan "
       "end (default 1)\n"
+      "  --color <camera.jsonc>\n"
+      "                        colour the points from the camera frames of the "
+      "recording,\n"
+      "                        with this calibration; points that no frame "
+      "shows are\n"
+      "                        left out (needs a TUM trajectory)\n"
       "\n"
       "Only without a folder (a run has its own):\n"
       "  -c <config.jsonc>     config of the run that made the trajectory\n"
@@ -90,6 +98,7 @@ struct Arguments {
   bool no_deskew = false;
   std::optional<bool> deskew_translation;
   std::optional<double> max_time_diff_ms;
+  std::optional<std::string> camera_path;
 };
 
 /// cli::parseNumber() with the messages of this tool; a floating-point value
@@ -114,7 +123,7 @@ std::optional<T> parseValue(std::string_view option, std::string_view text) {
 }
 
 /// The options that take a value (--no-deskew is the only one that does not).
-constexpr std::array<std::string_view, 10> k_value_options{
+constexpr std::array<std::string_view, 11> k_value_options{
     "-c",
     "-t",
     "-o",
@@ -124,7 +133,8 @@ constexpr std::array<std::string_view, 10> k_value_options{
     "--min-intensity",
     "--every",
     "--deskew-translation",
-    "--max-time-diff"};
+    "--max-time-diff",
+    "--color"};
 
 /// Stores @p text, the value of @p option (one of k_value_options). Reports a
 /// bad value and returns false.
@@ -143,6 +153,8 @@ bool applyOption(std::string_view option, std::string_view text,
     arguments.trajectory_path = text;
   } else if (option == "-o") {
     arguments.output_path = text;
+  } else if (option == "--color") {
+    arguments.camera_path = text;
   } else if (option == "--voxel") {
     return set_float(arguments.voxel);
   } else if (option == "--min-distance") {
@@ -288,17 +300,31 @@ void requireFile(const std::string &path, const char *what) {
   }
 }
 
+/// The values of a calibration in one line: its file may change later.
+std::string toText(const mslam::CameraCalibration &camera) {
+  std::ostringstream text;
+  const auto &t = camera.translation;
+  const auto &r = camera.rotation;
+  text << camera.width << "x" << camera.height << " fx " << camera.fx << " fy "
+       << camera.fy << " cx " << camera.cx << " cy " << camera.cy
+       << " translation [" << t[0] << " " << t[1] << " " << t[2]
+       << "] rotation [" << r[0] << " " << r[1] << " " << r[2]
+       << "] time_offset_ms " << camera.time_offset_ms;
+  return text.str();
+}
+
 // What the PLY header says about this cloud (see MapProvenance.hh): the
 // settings that shaped its points, under the same keys a mapping run uses, and
 // the dense cloud's own.
 std::vector<std::string>
 denseCloudProvenance(const Arguments &arguments,
-                     const mslam::DenseCloudParameters &parameters) {
+                     const mslam::DenseCloudParameters &parameters,
+                     const std::optional<mslam::CameraCalibration> &camera) {
   using mslam::provenanceFloat;
   using mslam::provenanceInteger;
   using mslam::provenanceLine;
   const auto flag = [](bool value) { return value ? "true" : "false"; };
-  return {
+  std::vector<std::string> lines{
       provenanceLine("format_version",
                      provenanceInteger(mslam::kMapProvenanceVersion)),
       provenanceLine("source", "dense_cloud"),
@@ -321,6 +347,11 @@ denseCloudProvenance(const Arguments &arguments,
       provenanceLine("recording", *arguments.recording_path),
       provenanceLine("config", arguments.config_path),
   };
+  if (camera) {
+    lines.push_back(provenanceLine("dense.color", *arguments.camera_path));
+    lines.push_back(provenanceLine("dense.color.calibration", toText(*camera)));
+  }
+  return lines;
 }
 
 /// The run's inputs exist and are of a kind that can be read; checked before
@@ -411,6 +442,18 @@ std::string noScanHasAPose(const Arguments &arguments,
                 "this recording?)");
 }
 
+std::string noPointHasAColor(const mslam::CloudColorizer::Stats &color) {
+  if (color.frames == 0) {
+    return "the recording has no camera frames";
+  }
+  return "none of the " + std::to_string(color.frames) +
+         " camera frames shows a point: " +
+         (color.frames_used == 0
+              ? "no usable frame was taken near a scan with a pose (are the "
+                "camera and the LiDAR on the same clock?)"
+              : "is the calibration right?");
+}
+
 /// What the export wrote.
 struct Export {
   mslam::DenseCloudExportResult result;
@@ -423,17 +466,24 @@ struct Export {
 Export writeCloud(const Arguments &arguments,
                   const mslam::Trajectory &trajectory,
                   const mslam::DenseCloudParameters &parameters,
+                  const std::optional<mslam::CameraCalibration> &camera,
                   const std::shared_ptr<spdlog::logger> &logger) {
   const auto start = std::chrono::steady_clock::now();
   // Opened first, so an unwritable path fails before the recording is read.
   mslam::PlyPointCloudWriter writer(
-      arguments.output_path, denseCloudProvenance(arguments, parameters));
+      arguments.output_path,
+      denseCloudProvenance(arguments, parameters, camera),
+      camera ? mslam::PlyColors::PerPoint : mslam::PlyColors::None);
   Export written;
   try {
-    written.result = mslam::exportDenseCloud(
-        *arguments.recording_path, trajectory, parameters, writer, logger);
+    written.result =
+        mslam::exportDenseCloud(*arguments.recording_path, trajectory,
+                                parameters, writer, logger, camera);
     if (written.result.stats.scans_with_pose == 0) {
       throw std::runtime_error(noScanHasAPose(arguments, trajectory.stamp()));
+    }
+    if (written.result.color && written.result.color->points_colored == 0) {
+      throw std::runtime_error(noPointHasAColor(*written.result.color));
     }
   } catch (...) {
     // Do not leave a cloud that is not the one asked for.
@@ -483,6 +533,17 @@ void printSummary(const Arguments &arguments, const Export &written,
               result.sync.scans, result.sync.scans_uncovered,
               result.sync.splits, result.sync.stale_dropped,
               result.sync.overflow_dropped);
+  if (result.color) {
+    const auto &color = *result.color;
+    std::printf("color: frames=%zu used=%zu unreadable=%zu without_pose=%zu | "
+                "scans without a frame=%zu | points in view=%zu of %zu "
+                "(%.1f %%)\n",
+                color.frames, color.frames_used, color.frames_unreadable,
+                color.frames_without_pose, color.clouds_without_frame,
+                color.points_colored, color.points,
+                100.0 * static_cast<double>(color.points_colored) /
+                    static_cast<double>(color.points));
+  }
   std::printf("points: read=%zu kept=%zu\n", stats.points_read,
               stats.points_kept);
   std::printf("out: %s size=%ju bytes (%.1f s)\n",
@@ -528,12 +589,22 @@ int run(Arguments arguments) {
     config = loadConfiguration(arguments);
   }
   const auto parameters = exportParameters(arguments, config);
+  std::optional<mslam::CameraCalibration> camera;
+  if (arguments.camera_path) {
+    camera = mslam::loadCameraCalibration(*arguments.camera_path);
+  }
   const auto trajectory = loadRunTrajectory(arguments, parameters);
+  if (camera && trajectory.stamp() != mslam::TrajectoryStamp::ScanEnd) {
+    throw std::runtime_error("--color needs a TUM trajectory, and " +
+                             arguments.trajectory_path +
+                             " is a CSV, which has no scan ends");
+  }
 
   auto logger = spdlog::stderr_color_mt("dense_cloud");
   logger->set_level(spdlog::level::warn);
 
-  const Export written = writeCloud(arguments, trajectory, parameters, logger);
+  const Export written =
+      writeCloud(arguments, trajectory, parameters, camera, logger);
   printSummary(arguments, written, trajectory.stamp(), parameters);
   return 0;
 }

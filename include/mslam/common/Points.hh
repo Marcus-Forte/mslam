@@ -2,11 +2,21 @@
 
 #include "msensor/interface/ILidar.hh"
 
+#include <cstdint>
+
 namespace mslam {
 
 using PointCloud = msensor::PointCloud3I;
 using Point = msensor::Point3I;
 using Scan = msensor::Scan3DI;
+
+/// The colour of a point or a pixel.
+struct Rgb {
+  std::uint8_t r = 0;
+  std::uint8_t g = 0;
+  std::uint8_t b = 0;
+  bool operator==(const Rgb &) const = default;
+};
 
 /// Whether @p point is a miss: the driver writes an exact (0, 0, 0) for a beam
 /// without a return.

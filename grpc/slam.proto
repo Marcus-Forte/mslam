@@ -291,6 +291,9 @@ message StartRequest {
 	// Also store the raw sensor data (LiDAR, IMU and camera frames) in the run's
 	// folder, as recording.pbscan.
 	bool raw_data = 1;
+	// The run's folder is named <prefix>_<local time>; empty means "scan".
+	// Refused with a "/" or a control character in it.
+	string prefix = 2;
 }
 
 message SlamStatus {

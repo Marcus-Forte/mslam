@@ -359,7 +359,7 @@ grpc::Status SlamServer::Start(grpc::ServerContext *,
     return noControl();
   }
   try {
-    control->startRun(request->raw_data());
+    control->startRun(request->raw_data(), request->prefix());
   } catch (const std::exception &error) {
     return {grpc::StatusCode::FAILED_PRECONDITION, error.what()};
   }

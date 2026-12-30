@@ -124,9 +124,10 @@ class ISlamControl {
 public:
   virtual ~ISlamControl() = default;
 
-  /// Begins a run. @p raw_data: store the raw sensor data with it.
+  /// Begins a run. @p raw_data: store the raw sensor data with it. @p prefix:
+  /// the start of the name of the run's folder, empty for the default.
   /// \throws std::runtime_error with the reason if refused.
-  virtual void startRun(bool raw_data) = 0;
+  virtual void startRun(bool raw_data, const std::string &prefix) = 0;
   /// Ends the run, which is then saved. Nothing to do without one.
   virtual void stopRun() = 0;
   virtual RunStatus runStatus() const = 0;

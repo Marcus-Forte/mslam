@@ -85,6 +85,10 @@ every tab and after a viewer restart, whichever client started the run.
 | saving | off | off | locked, shows what this run stores |
 | no answer, or an older server | off | off | locked |
 
+**Folder prefix** says how the name of the run's folder begins; the local time follows: `kitchen_2026-12-30_17-38-55`. It
+is `scan` at first, and also when the field is empty. Blanks become `-`. The field is free and locked together with the
+checkbox, and keeps its text for the next run.
+
 The checkbox is off at first. Ticked, the run also stores the LiDAR, IMU and camera data as `recording.pbscan` in its
 folder. `dense_cloud` then needs only that folder. It takes up to about 13 GB per hour.
 
@@ -285,7 +289,7 @@ Resume and new epochs:
   the map is cleared and the stream restarts from offset 0 (epoch 0 in the request).
 - Per-chunk and per-scan messages are logged at DEBUG (`--log-level DEBUG`); connection messages stay at INFO.
 
-Tests (pytest, no server or browser needed; 218 on 2026-12-30), from this directory. They are `unittest.TestCase`
+Tests (pytest, no server or browser needed; 220 on 2026-12-30), from this directory. They are `unittest.TestCase`
 classes, which pytest runs as they are; new ones can be plain pytest:
 
 ```bash

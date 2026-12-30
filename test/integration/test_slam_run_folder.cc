@@ -259,7 +259,7 @@ public:
   /// One run over the whole recording, from Start to Saved; its folder.
   fs::path record() {
     const std::size_t before = output_.count;
-    runs_->startRun(/*raw_data=*/true);
+    runs_->startRun(/*raw_data=*/true, /*prefix=*/{});
     const auto deadline =
         std::chrono::steady_clock::now() + mslam::integration::k_watchdog;
     const auto wait = [&deadline](const auto &predicate) {

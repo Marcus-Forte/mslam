@@ -17,11 +17,13 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -240,7 +242,7 @@ struct Harness {
   void startRun(bool raw_data) {
     ASSERT_TRUE(eventually(
         [&] { return sensors->lidar_registrations == 2 * started + 1; }));
-    runs->startRun(raw_data);
+    runs->startRun(raw_data, {});
     waitForLoop();
   }
   void waitForLoop() {
@@ -361,18 +363,18 @@ TEST_F(LiveRunsTest, WaitsForStartAndPublishesTheRawScansOnly) {
 // Without run() nothing takes the start: every step is seen.
 TEST_F(LiveRunsTest, StartHasTheFolderAtOnceAndStopIsNotLost) {
   Harness h(testConfig(runs_));
-  h.runs->startRun(false);
+  h.runs->startRun(false, {});
   const mslam::RunStatus running = h.runs->runStatus();
   EXPECT_EQ(running.state, mslam::RunState::Running);
   ASSERT_FALSE(running.folder.empty());
   EXPECT_TRUE(fs::is_directory(runs_ / running.folder));
-  EXPECT_THROW(h.runs->startRun(false), std::runtime_error);
+  EXPECT_THROW(h.runs->startRun(false, {}), std::runtime_error);
   EXPECT_FALSE(h.runs->requestSetMode(mslam::SlamMode::Localization));
 
   h.runs->stopRun();
   EXPECT_EQ(h.runs->runStatus().state, mslam::RunState::Saving);
   try {
-    h.runs->startRun(false);
+    h.runs->startRun(false, {});
     ADD_FAILURE() << "a start while saving";
   } catch (const std::runtime_error &error) {
     EXPECT_STREQ(error.what(), "the last run is still being saved");
@@ -399,7 +401,7 @@ TEST_F(LiveRunsTest, OfTwoStartsAtOnceOneIsTaken) {
       while (waiting.load() > 0) {
       }
       try {
-        h.runs->startRun(false);
+        h.runs->startRun(false, {});
         ++accepted;
       } catch (const std::runtime_error &) {
       }
@@ -488,6 +490,31 @@ TEST_F(LiveRunsTest, ARunCanBeStartedInAGivenFolder) {
   EXPECT_TRUE(fs::exists(dir_ / "given" / mslam::kRunRecordingFile));
 }
 
+TEST_F(LiveRunsTest, TheFolderIsNamedAfterThePrefixAndTheTime) {
+  const std::string time = R"(_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d)";
+  for (const auto &[prefix, start] :
+       {std::pair{"kitchen", "kitchen"},
+        {"", "scan"},
+        {"K\u00fcche-c\u00f4modo", "K\u00fcche-c\u00f4modo"}}) {
+    Harness h(testConfig(runs_));
+    h.runs->startRun(false, prefix);
+    const std::string folder = h.runs->runStatus().folder;
+    EXPECT_TRUE(std::regex_match(folder, std::regex(start + time))) << folder;
+    EXPECT_TRUE(fs::is_directory(runs_ / folder));
+  }
+
+  fs::remove_all(runs_);
+  Harness h(testConfig(runs_));
+  for (const std::string &refused :
+       {std::string("a/b"), std::string("../a"), std::string("a\nb"),
+        std::string("a\0b", 3)}) {
+    SCOPED_TRACE(refused);
+    EXPECT_THROW(h.runs->startRun(false, refused), std::runtime_error);
+    EXPECT_EQ(h.runs->runStatus().state, mslam::RunState::Stopped);
+    EXPECT_TRUE(fs::is_empty(runs_));
+  }
+}
+
 TEST_F(LiveRunsTest, ATakenFolderNameGetsANumber) {
   Harness h(testConfig(runs_));
   const std::time_t now = std::time(nullptr);
@@ -495,10 +522,10 @@ TEST_F(LiveRunsTest, ATakenFolderNameGetsANumber) {
     char name[32] = {};
     std::tm local{};
     localtime_r(&t, &local);
-    std::strftime(name, sizeof name, "%Y-%m-%d_%H-%M-%S", &local);
+    std::strftime(name, sizeof name, "scan_%Y-%m-%d_%H-%M-%S", &local);
     fs::create_directories(runs_ / name);
   }
-  h.runs->startRun(false);
+  h.runs->startRun(false, {});
   EXPECT_TRUE(h.runs->runStatus().folder.ends_with("_2"))
       << h.runs->runStatus().folder;
 }
@@ -527,10 +554,10 @@ TEST_F(LiveRunsTest, AFolderThatCannotBeMadeRefusesTheStart) {
   Harness h(testConfig(runs_));
   fs::remove_all(runs_);
   std::ofstream(runs_) << "x";
-  EXPECT_THROW(h.runs->startRun(false), std::runtime_error);
+  EXPECT_THROW(h.runs->startRun(false, {}), std::runtime_error);
   EXPECT_EQ(h.runs->runStatus().state, mslam::RunState::Stopped);
   fs::remove(runs_);
-  EXPECT_NO_THROW(h.runs->startRun(false));
+  EXPECT_NO_THROW(h.runs->startRun(false, {}));
 }
 
 TEST_F(LiveRunsTest, TheLocalizationMapIsReadAtLaunchAndAtEveryStart) {
@@ -541,7 +568,7 @@ TEST_F(LiveRunsTest, TheLocalizationMapIsReadAtLaunchAndAtEveryStart) {
   Harness h(localizationConfig(runs_, map));
   fs::remove(map);
   h.start();
-  h.runs->startRun(true);
+  h.runs->startRun(true, {});
   const mslam::RunStatus status = h.waitForEnd();
   EXPECT_EQ(status.state, mslam::RunState::Failed);
   EXPECT_NE(status.message.find("room.ply"), std::string::npos)
@@ -549,7 +576,7 @@ TEST_F(LiveRunsTest, TheLocalizationMapIsReadAtLaunchAndAtEveryStart) {
   EXPECT_FALSE(fs::exists(runs_ / status.folder));
   // The program goes on.
   roomMap();
-  h.runs->startRun(false);
+  h.runs->startRun(false, {});
   EXPECT_EQ(h.runs->runStatus().state, mslam::RunState::Running);
   EXPECT_FALSE(h.end()); // no scan: not saved
 }

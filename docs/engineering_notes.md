@@ -629,6 +629,9 @@ runs".
   `ISlamControl::runStatus()`. Published by the SLAM thread, like the mode and the trust,
   it would come late: a client whose Start has just returned could still read "stopped"
   and offer Start again.
+- **The prefix of the folder's name** comes from a client and becomes part of a path, so
+  the server refuses a `/` and control characters in it. An empty one, as an older
+  viewer sends, becomes `scan`.
 - **The strategy without a run** is that of the next one: a viewer asks once, when it
   connects, which stream has the map. A localization start says `ODOMETRY` whatever is
   configured, because it sends no keyframes.

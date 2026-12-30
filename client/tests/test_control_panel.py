@@ -9,6 +9,7 @@ import grpc
 from tests import helpers  # noqa: F401  (puts the client directory on sys.path)
 
 from control_panel import (  # noqa: E402
+    PREFIX_LABEL,
     RAW_DATA_LABEL,
     RESET_CAMERA_LABEL,
     RUN_RPC_TIMEOUT_SEC,
@@ -68,7 +69,13 @@ class RunControlsTest(unittest.TestCase):
             self.box = mock.Mock(value=initial_value, disabled=disabled)
             return self.box
 
+        def add_text(label: str, initial_value: str, disabled: bool, hint: str):
+            self.assertEqual(label, PREFIX_LABEL)
+            self.prefix = mock.Mock(value=initial_value, disabled=disabled)
+            return self.prefix
+
         gui.add_button = add_button
+        gui.add_text = add_text
         gui.add_checkbox = add_checkbox
         self.line = gui.add_html.return_value
         self.line.content = ""
@@ -84,7 +91,8 @@ class RunControlsTest(unittest.TestCase):
         self.handlers[label](None)
 
     def enabled(self) -> tuple[bool, bool, bool]:
-        """Start, Stop, checkbox."""
+        """Start, Stop, checkbox; the prefix field goes with the checkbox."""
+        self.assertEqual(self.prefix.disabled, self.box.disabled)
         return (not self.buttons["Start"].disabled, not self.buttons["Stop"].disabled, not self.box.disabled)
 
     def assert_line(self, text: str, colour: str) -> None:
@@ -118,6 +126,33 @@ class RunControlsTest(unittest.TestCase):
             self.assertEqual(self.enabled(), (False, False, False))
             self.assertEqual(self.line.content, "")
 
+    def test_start_sends_the_prefix_with_blanks_as_hyphens(self) -> None:
+        self.assertEqual(self.prefix.value, "scan")
+        for typed, sent in (
+            (None, "scan"),  # the untouched field
+            ("kitchen", "kitchen"),
+            ("  living  room\t2 ", "living-room-2"),
+            ("", ""),  # the server's default
+            ("   ", ""),
+        ):
+            self.slam.status = status_with_run(STOPPED)
+            self.poll()
+            if typed is not None:
+                self.prefix.value = typed
+            with self.assertLogs("control_panel", level="INFO"):
+                self.click("Start")
+            self.assertEqual(self.slam.requests[-1][1], slam_pb2.StartRequest(prefix=sent), typed)
+            self.poll()
+
+    def test_the_prefix_is_locked_during_a_run_and_keeps_its_text(self) -> None:
+        self.poll()
+        self.prefix.value = "kitchen"
+        for state in (RUNNING, SAVING, SAVED):
+            self.slam.status = status_with_run(state, "f")
+            self.poll()
+            self.assertEqual(self.prefix.disabled, state != SAVED, state)
+            self.assertEqual(self.prefix.value, "kitchen", state)
+
     def test_start_sends_the_state_of_the_box(self) -> None:
         for ticked in (False, True):
             self.slam.status = status_with_run(STOPPED)
@@ -127,7 +162,8 @@ class RunControlsTest(unittest.TestCase):
                 self.click("Start")
             self.assertIn("Sent Start command", logs.output[0])
             self.assertEqual(
-                self.slam.requests[-1], ("Start", slam_pb2.StartRequest(raw_data=ticked), RUN_RPC_TIMEOUT_SEC)
+                self.slam.requests[-1],
+                ("Start", slam_pb2.StartRequest(raw_data=ticked, prefix="scan"), RUN_RPC_TIMEOUT_SEC),
             )
             self.poll()
 

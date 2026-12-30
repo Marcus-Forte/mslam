@@ -30,11 +30,12 @@ mslam::PointCloud cloudOf(std::size_t count) {
 // A control with a run going on, unless a test says otherwise.
 class FakeControl final : public mslam::ISlamControl {
 public:
-  void startRun(bool raw_data) override {
+  void startRun(bool raw_data, const std::string &prefix) override {
     if (refusal) {
       throw std::runtime_error(*refusal);
     }
     starts.push_back(raw_data);
+    prefixes.push_back(prefix);
   }
   void stopRun() override { ++stops; }
   mslam::RunStatus runStatus() const override { return run; }
@@ -64,6 +65,7 @@ public:
   bool runner = true; ///< false: the run is still starting
   std::optional<std::string> refusal;
   std::vector<bool> starts;
+  std::vector<std::string> prefixes;
   int stops = 0;
   std::uint64_t next_id = 1;
   std::vector<mslam::AlignmentHint> poses;
@@ -125,8 +127,10 @@ TEST_F(SlamServerTest, StartAndStopAreForwardedToTheControl) {
   server_.setControl(&control);
   EXPECT_TRUE(service().Start(nullptr, &start, &response).ok());
   start.set_raw_data(true);
+  start.set_prefix("kitchen");
   EXPECT_TRUE(service().Start(nullptr, &start, &response).ok());
   EXPECT_EQ(control.starts, (std::vector<bool>{false, true}));
+  EXPECT_EQ(control.prefixes, (std::vector<std::string>{"", "kitchen"}));
   EXPECT_TRUE(service().Stop(nullptr, &request, &response).ok());
   EXPECT_EQ(control.stops, 1);
 

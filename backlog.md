@@ -18,8 +18,9 @@ What is there: readme, "Saving a run", and `docs/arch.md`, "Saved runs". Open:
   `runs_folder`. Start then localizes in the chosen run and saves a run of its own.
   `LiveRuns` already makes a new start map for each run, and
   `applyLocalizationOverrides()` does this for `--map` [code]. Until then: restart
-  with `mslam --map runs/<folder>`. To settle: where the sensor is when Start is
-  pressed (the start of that run, or a pose set in the viewer).
+  with `mslam --map runs/<folder>`. The names begin with a prefix, so sort the list by
+  the time in them. To settle: where the sensor is when Start is pressed (the start of
+  that run, or a pose set in the viewer).
 - [ ] **On a Pi 5 with its SD card:** whether raw data is lost at 3.5 MB/s, whether
   scans are dropped meanwhile, and how long Stop takes for a large map.
 - Settings that will come from somewhere else than the file and the command line,

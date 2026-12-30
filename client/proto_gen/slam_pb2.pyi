@@ -322,10 +322,12 @@ class RunStatus(_message.Message):
     def __init__(self, state: _Optional[_Union[RunState, str]] = ..., folder: _Optional[str] = ..., raw_data: bool = ..., message: _Optional[str] = ...) -> None: ...
 
 class StartRequest(_message.Message):
-    __slots__ = ("raw_data",)
+    __slots__ = ("raw_data", "prefix")
     RAW_DATA_FIELD_NUMBER: _ClassVar[int]
+    PREFIX_FIELD_NUMBER: _ClassVar[int]
     raw_data: bool
-    def __init__(self, raw_data: bool = ...) -> None: ...
+    prefix: str
+    def __init__(self, raw_data: bool = ..., prefix: _Optional[str] = ...) -> None: ...
 
 class SlamStatus(_message.Message):
     __slots__ = ("sensor_link", "sensor_address", "scan_age_ms", "imu_age_ms", "strategy", "graph_version", "keyframes", "loop_closures", "mode", "localization", "camera", "trust", "run")

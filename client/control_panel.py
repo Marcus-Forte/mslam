@@ -28,6 +28,9 @@ RAW_DATA_HINT = (
     "that folder. It takes up to about 13 GB per hour."
 )
 
+PREFIX_LABEL = "Folder prefix"
+PREFIX_HINT = 'The run\'s folder is named <prefix>_<local time>. Blanks become "-"; an empty field is "scan".'
+
 RESET_CAMERA_LABEL = "Reset camera (R)"
 RESET_CAMERA_KEY_HTML = (
     f'<img src="data:," style="display:none" onerror="'
@@ -104,8 +107,8 @@ class ViewControls:
 
 
 class RunControls:
-    """Start, Stop, the raw-data checkbox and the run's line. They follow `show_status`: nothing can be clicked until
-    the status has a run part.
+    """Start, Stop, the folder's prefix, the raw-data checkbox and the run's line. They follow `show_status`: nothing
+    can be clicked until the status has a run part.
 
     `on_sent(done)` runs after the server has taken a request. It must make the next status that is asked for be shown,
     changed or not, and call `done` after that: the buttons stay off until then, so a double click cannot start and
@@ -121,12 +124,15 @@ class RunControls:
         self._failure = ""
         self._start = gui.add_button("Start", disabled=True)
         self._stop = gui.add_button("Stop", disabled=True)
+        # Keeps what was typed for the next run.
+        self._prefix = gui.add_text(PREFIX_LABEL, initial_value="scan", disabled=True, hint=PREFIX_HINT)
         self._raw_data = gui.add_checkbox(RAW_DATA_LABEL, initial_value=False, disabled=True, hint=RAW_DATA_HINT)
         self._line = gui.add_html("")
 
         @self._start.on_click
         def _on_start(_: Any) -> None:
-            self._send("Start", self._start, stub.Start, slam_pb2.StartRequest(raw_data=self._raw_data.value))
+            request = slam_pb2.StartRequest(raw_data=self._raw_data.value, prefix="-".join(self._prefix.value.split()))
+            self._send("Start", self._start, stub.Start, request)
 
         @self._stop.on_click
         def _on_stop(_: Any) -> None:
@@ -176,7 +182,7 @@ class RunControls:
         # Without a run the box holds the user's choice.
         if running or saving:
             self._raw_data.value = view.raw_data
-        self._raw_data.disabled = self._pending or not idle
+        self._raw_data.disabled = self._prefix.disabled = self._pending or not idle
         self._line.content = outcome_html(self._failure, False) if self._failure else run_html(view)
 
 

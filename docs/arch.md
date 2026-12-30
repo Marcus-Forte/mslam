@@ -690,8 +690,9 @@ the same `updateTransformedScan()` as in a run.
 **Running.** Each run gets a start map (loaded again for a localization
 configuration), a `Slam`, a `SlamPipeline`, a `SlamRunner` and a subscription to the
 camera of its own. So nothing carries over from the run before, and no class needs a
-way to be reset. The mode starts as configured. A switch of the mode happens inside the
-run ("Switching modes") and does not end it.
+way to be reset. Its folder is named `<prefix>_<local time>`, with the prefix that came
+with Start, else `scan`. The mode starts as configured. A switch of the mode happens
+inside the run ("Switching modes") and does not end it.
 
 **The end of a run,** in this order: the status says `SAVING` and the loop returns, so
 no sample comes in any more; `SlamPipeline::finish()` publishes the final map; the

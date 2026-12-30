@@ -68,11 +68,13 @@ public:
   /// sensor data. Before run().
   void startRunIn(std::unique_ptr<RunWriter> folder);
 
-  /// A new run, in a new folder of `runs_folder` named after the local time.
-  /// Without `runs_folder` the run has no folder and is not saved.
-  /// \throws std::runtime_error while a run is going on or being saved, or if
-  ///         the folder cannot be made.
-  void startRun(bool raw_data) override;
+  /// A new run, in a new folder of `runs_folder` named <prefix>_<local time>,
+  /// "scan" for an empty @p prefix. Without `runs_folder` the run has no folder
+  /// and is not saved.
+  /// \throws std::runtime_error while a run is going on or being saved, if
+  ///         @p prefix has a '/' or a control character, or if the folder
+  ///         cannot be made.
+  void startRun(bool raw_data, const std::string &prefix) override;
   void stopRun() override;
   RunStatus runStatus() const override;
   std::optional<std::uint64_t> requestSetPose(const AlignmentHint &hint,
@@ -87,7 +89,8 @@ private:
     bool raw_data = false;
   };
 
-  std::unique_ptr<RunWriter> makeFolder() const;
+  /// A new folder of `runs_folder`, named and refused as told at startRun().
+  std::unique_ptr<RunWriter> makeFolder(const std::string &prefix) const;
   /// \throws std::runtime_error while a run is going on or being saved. With
   /// the lock held.
   void refuseIfBusy() const;

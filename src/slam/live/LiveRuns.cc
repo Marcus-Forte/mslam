@@ -65,7 +65,7 @@ LiveRuns::LiveRuns(SlamConfiguration config, ConfigSource source,
       options_(std::move(options)) {
   // What cannot work fails now rather than at the first Start.
   if (!config_.runs_folder.empty()) {
-    makeFolder(); // removed at once
+    makeFolder({}); // removed at once
     logger_->info("Runs are saved into {}",
                   std::filesystem::absolute(config_.runs_folder).string());
   }
@@ -75,7 +75,18 @@ LiveRuns::LiveRuns(SlamConfiguration config, ConfigSource source,
   publishNothing();
 }
 
-std::unique_ptr<RunWriter> LiveRuns::makeFolder() const {
+std::unique_ptr<RunWriter>
+LiveRuns::makeFolder(const std::string &prefix) const {
+  // A '/' would leave runs_folder. A NUL would cut the path, and the search for
+  // a free name would never end. Bytes above ASCII are UTF-8 and stay.
+  const auto refused = [](unsigned char c) {
+    return c == '/' || c < 0x20 || c == 0x7f;
+  };
+  if (std::ranges::any_of(prefix, refused)) {
+    throw std::runtime_error(
+        "the folder prefix may not have a '/' or a control character");
+  }
+
   const std::time_t now = std::time(nullptr);
   std::tm local{};
   localtime_r(&now, &local);
@@ -84,12 +95,14 @@ std::unique_ptr<RunWriter> LiveRuns::makeFolder() const {
 
   // `_2`, `_3`, ... while the name is taken: a clock can jump back.
   const std::filesystem::path runs_folder = config_.runs_folder;
-  std::filesystem::path folder = runs_folder / time;
+  const std::string name =
+      fmt::format("{}_{}", prefix.empty() ? "scan" : prefix, time);
+  std::filesystem::path folder = runs_folder / name;
   std::error_code ignored;
   for (int n = 2; std::filesystem::exists(
            std::filesystem::symlink_status(folder, ignored));
        ++n) {
-    folder = runs_folder / fmt::format("{}_{}", time, n);
+    folder = runs_folder / fmt::format("{}_{}", name, n);
   }
   return std::make_unique<RunWriter>(folder);
 }
@@ -126,14 +139,14 @@ void LiveRuns::startRunIn(std::unique_ptr<RunWriter> folder) {
   begin({std::move(folder), true});
 }
 
-void LiveRuns::startRun(bool raw_data) {
+void LiveRuns::startRun(bool raw_data, const std::string &prefix) {
   {
     const std::lock_guard lock(mutex_);
     refuseIfBusy(); // before a folder is made for nothing
   }
   std::unique_ptr<RunWriter> folder;
   if (!config_.runs_folder.empty()) {
-    folder = makeFolder();
+    folder = makeFolder(prefix);
   }
   const bool record = raw_data && folder != nullptr;
   begin({std::move(folder), record});

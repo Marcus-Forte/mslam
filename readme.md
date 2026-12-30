@@ -346,8 +346,8 @@ docker run -it --rm --stop-timeout 120 -v ./config/:/config/ -v ./runs/:/app/run
     mslam mslam -c /config/mslam.jsonc
 ```
 
-The folders are named after the time, which is UTC in the container unless you pass
-a zone (`-e TZ=America/Fortaleza`). To start a run at once, without a viewer, add
+The time in the names of the folders is UTC in the container unless you pass a zone
+(`-e TZ=America/Fortaleza`). To start a run at once, without a viewer, add
 `--save-run runs/2026-12-25-house`.
 
 The image is built with the `gcc` preset unless `PRESET` says otherwise, with
@@ -990,8 +990,10 @@ map. The runs go to the folder in the configuration:
 Started from the repository root, that is its `runs/`. `mslam` logs the full path at
 the start.
 
-- **Start** makes a folder named after the local time, `2026-12-25_16-43-55`, and
-  begins the run.
+- **Start** makes a folder and begins the run. The folder is named
+  `<prefix>_<local time>`, for example `kitchen_2026-12-25_16-43-55`. The prefix is
+  what you typed under "Folder prefix" in the viewer, or `scan`. Blanks become `-`,
+  and a `/` is refused.
 - **Stop** ends the run, saves it and clears the screen. The next Start waits until
   the run is saved: less than a second indoors, about 15 s for a large outdoor map on
   a Pi 5.

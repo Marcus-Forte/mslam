@@ -21,8 +21,9 @@ What is there: readme, "Saving a run", and `docs/arch.md`, "Saved runs". Open:
   with `mslam --map runs/<folder>`. The names begin with a prefix, so sort the list by
   the time in them. To settle: where the sensor is when Start is pressed (the start of
   that run, or a pose set in the viewer).
-- [ ] **On a Pi 5 with its SD card:** whether raw data is lost at 3.5 MB/s, whether
-  scans are dropped meanwhile, and how long Stop takes for a large map.
+- [ ] **The log on a thread of its own.** `mslam` writes it on the SLAM thread, which
+  stood for 7.2 s with the log in a file on a busy card (Pi 5, 2026-12-30:
+  `docs/board_benchmarks.md`, third benchmark). Not seen with Docker's log.
 - Settings that will come from somewhere else than the file and the command line,
   the viewer ([Parameters](#parameters-view-edit-and-save-from-the-viewer)) or a
   calibration in the recording ([IMU extrinsic](#imu-extrinsic)), have to be listed

@@ -1,7 +1,8 @@
 # mslam on Raspberry Pi 5 and Jetson Orin Nano Super
 
-Two benchmarks: the first of 2026-12-27, and a second of 2026-12-28 after the
-surface normals moved into the map (last chapter). This is a copy of the
+Three benchmarks: the first of 2026-12-27, a second of 2026-12-28 after the
+surface normals moved into the map, and a third of 2026-12-30 on saving runs with
+their raw data (last chapter). This is a copy of the
 [shared report](https://claude.ai/artifact/UXeoL2twX6EZe1eVHC2sux).
 
 Both boards run mslam faster than real time, and the Raspberry Pi 5 matches or beats the Jetson in most cases. With 3 threads each, the Jetson needs 32% to 52% more time at 25W and 10% to 21% more in MAXN_SUPER. Only with all six cores in MAXN_SUPER does it catch up.
@@ -250,3 +251,71 @@ The normals need more memory. With the current live config, `mslam` peaked at 84
 - `neighboorhood` ran once per version and setting. The other offline cases have 1 to 3 unthrottled runs per version, and the fastest run counts.
 - The outdoor replays used the outdoor config of the first benchmark. The file in the repository has other keyframe settings since then.
 - As before, the sensor data came from recordings, with no LiDAR, camera or viewer connected.
+
+## Third benchmark: saving runs on the Pi 5 (30 December 2026)
+
+The Pi 5 stores the raw sensor data of a run on its SD card without losing a sample and without slowing the SLAM. A power cut during a run costs about the last second of it, because `mslam` syncs the raw data once a second. Before that change it cost 4 to 31 s, or everything in the first 20 s, and our tools then usually refused the file.
+
+### What was measured
+
+`test/bench_runs.py` ran the real `mslam` (preset `pi5`, in Docker) with the replay server and a client that reads what the viewer reads. After each run every sample in `recording.pbscan` was compared with the source.
+
+- Recording: `living-room-with-camera` (LiDAR, IMU, camera, 63 s, 3.5 MB/s). The ten-minute run plays it ten times in a row; it ends where it starts.
+- Config: the live config of that day (2 threads, `synchronous: false`). Outdoors: `mslam_neighborhood.jsonc` with `synchronous: false`.
+- Card: 128 GB SanDisk, 76 MB/s in a stream, 730 synced 4 KB writes a second.
+
+### Results
+
+| Run with raw data | Raw samples lost | Scans dropped by the SLAM | Time per scan, median / longest | Stop |
+|---|---|---|---|---|
+| 1 min, without raw data (2 runs) | - | 1 of 1250 | 12 / 28 ms | 1.1 and 1.4 s |
+| 1 min (2 runs) | 0 | 1 of 1250 | 12 / 29 ms | 1.1 s |
+| 2 times real speed, 7 MB/s | 0 | 1 of 1312 | 13 / 24 ms | 1.2 s |
+| 4 times real speed, 14 MB/s | 0 | 358 of 1312 | 14 / 27 ms | 1.0 s |
+| 8 times real speed, 28 MB/s | 0 | 863 of 1312 | 15 / 32 ms | 1.1 s |
+| 1 min, other programs keep the card busy (2 runs) | 0 | 1 and 3 of 1250 | 21 / 81 ms | 29 and 35 s |
+| 10 min, 2.2 GB (before the sync) | 0 | 10 of 13120 | 13 / 45 ms | 38 s |
+| Outdoors, 5 min, 2.3 million map points (before the sync) | 0 | 3 of 5954 | 12 / 52 ms | 14 s |
+
+The last two rows were measured before the sync was added. The other runs gave about the same figures before and after it, except Stop at 2 to 8 times real speed: it had taken 2.4 to 3.5 s. Now the data is on the card already.
+
+- **Stop after ten minutes** waited 33 s for the pose graph, which was 60 keyframes behind, and wrote for 5 s.
+- **Stop on a busy card** also waits for what the other programs have written (`syncfs()`).
+- **40 short runs** of 0.2 to 3 s back to back were all saved and complete. Stop took 0.2 s, at most 0.3 s. Memory, threads and open files did not grow.
+- **20 kills** (SIGKILL) on a busy card, 2 to 5 s after Start: what was in the `recording.pbscan` could be read each time. What still waited in memory was lost, and one file was still empty.
+- **On a full disk** the run goes on, Stop reports it, and the raw data up to then is readable.
+
+### Power cuts
+
+A power cut during a run leaves only its raw data, because the other files are written at Stop. The cut was simulated: `mslam` wrote to an ext4 of its own in a file, which was shut down without a flush (`EXT4_IOC_SHUTDOWN`) and mounted again. Linux writes new data to the card only after about 30 s, so `mslam` now has the file synced once a second.
+
+| Cut after | Lost without the sync | The file ended | Lost with the sync |
+|---|---|---|---|
+| 6 s | all of it | empty | 1.2 s |
+| 20 s | all of it | empty | 1.1 s |
+| 30 s | 21 s | within an entry | 0.2 s |
+| 40 s | 11 s | at a whole entry | 1.3 s |
+| 50 s | 26 s | within an entry | 0.6 s |
+| 60 s | 20 s | within an entry | 0.4 s |
+| 75 s | 24 s | within an entry | 0.3 s |
+| 90 s | 4 s | within an entry | 0.4 s |
+| 120 s | 12 s | within an entry | 0.2 s |
+
+Four more cuts without the sync lost 24 to 31 s, and all four files ended within an entry. Twenty more with it, after 8 to 12 s, lost at most 1.1 s, 0.6 s in the median. Three of the twenty files ended within an entry.
+
+- **The tools read such files now.** They stop before the first damaged entry and warn. Before, `bench_slam` refused a file that ended within an entry, and `playback_publisher` aborted on it. Now `bench_slam --save-run`, `dense_cloud` and `playback_publisher` read those four files and 13 from the cuts with the sync, and every whole scan became a pose.
+- **On a busy card a cut costs more.** One sync took 0.2 s on the free card, but up to 13 s while other programs kept writing to it. It runs beside the writing, so no sample was lost meanwhile.
+- **While a run is being saved**, eight cuts cost at most 0.4 s of its raw data. Without the sync, five of twelve cost all of it. None of these runs has a `run.json`, so a half-saved run does not pass for a complete one.
+- **After a run was saved**, seven cuts lost nothing.
+
+### The log can stop the SLAM
+
+`mslam` writes its log on the SLAM thread. With the log in a file on the busy card, one line took 7.2 s, 481 of 1251 scans were dropped, and the SLAM lost its way. The raw data still had every scan and IMU sample. With the log going through Docker (`json-file`), as deployed, two runs under the same load had no stall.
+
+### Limits of the third benchmark
+
+- The queue and the sync were part of `mslam` then. They are in msensor's `ScanRecorder` now, and that version has not run on the Pi yet. On a Mac, in Docker, the same tests gave the same picture: twelve cuts during a run cost at most 1.0 s, and no sample was lost at 1 to 8 times real speed, on a busy disk, or while the disk stood still for 10 s.
+- The sensor data came from recordings, not from a LiDAR.
+- Four or five of the simulated power cuts ran at the same time on the one card, with and without the sync.
+- The deployed containers kept running. Two of them restarted once a minute because no LiDAR was connected.
+- The Pi reached 82 °C in the ten-minute run.

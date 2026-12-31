@@ -1736,6 +1736,21 @@ Other options:
   commit, minimum times, pose), to follow the timings from one change to the
   next.
 
+### Stress-testing saved runs
+
+`test/bench_runs.py` (Linux only) runs the real `mslam` with `playback_publisher` as the
+sensor and compares the raw data of every run with what was played, sample by sample. It
+does so at real speed and above, on a busy disk, on a full one, in many short runs and
+after a kill. Its docstring lists the scenarios, the columns and when it exits with 1.
+
+```bash
+uv run --project client python test/bench_runs.py --config config/mslam.jsonc --bin build/gcc \
+    --recording /dev/shm/living-room-with-camera.pbscan --dir /mnt/sd/bench
+```
+
+`--dir` is a folder on the disk to test. Keep the recording off that disk. Results from a
+Pi 5: `docs/board_benchmarks.md`, "Third benchmark".
+
 ### `bench_coverage`: how much of each scan lies on a map
 
 `bench_coverage` (a diagnostic, not registered with CTest, built by default:

@@ -90,7 +90,7 @@ is `scan` at first, and also when the field is empty. Blanks become `-`. The fie
 checkbox, and keeps its text for the next run.
 
 The checkbox is off at first. Ticked, the run also stores the LiDAR, IMU and camera data as `recording.pbscan` in its
-folder. `dense_cloud` then needs only that folder. It takes up to about 13 GB per hour.
+folder. `dense_cloud` then needs only that folder. It takes up to about 14 GB per hour.
 
 The line under the checkbox:
 

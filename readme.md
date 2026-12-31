@@ -1004,7 +1004,7 @@ the start.
 - **Raw sensor data (.pbscan)** is a checkbox in the viewer, off by default and free
   only while no run is going on. With it `dense_cloud` needs nothing but the folder,
   and the run can be made again. `--save-run` always stores it.
-  - It takes about 3.5 MB per second with the camera, 13 GB per hour (9.4 GB without).
+  - It takes about 3.8 MB per second with the camera, 14 GB per hour (9.4 GB without).
     There is no limit.
   - It has every scan that arrived, also those the SLAM had no time for.
   - The SLAM never waits for the disk. If the disk is too slow, about 18 s are kept in
@@ -1378,15 +1378,15 @@ used are written into the PLY header.
   point. Of the images that show a piece of surface (3 cm), it takes the one that
   should be sharpest: taken from near, while the sensor turned slowly.
 - **Points that no image shows are grey** (128, 128, 128). On
-  `living-room-with-camera` 79 % of the points have a colour.
+  `living-room-camera_2026-12-31_12-35-58` 85 % of the points have a colour.
 - A point behind another surface is not coloured from that image. The test is rough:
   a surface seen at a flat angle from far away also counts as hidden (a floor 1 m
   below the camera from about 3 m on), unless another image shows it from nearer.
 - What moved during the recording can have wrong colours, and so can the surface
   behind it: the image may be from another time than the point.
-- It holds the whole cloud in memory and reads the recording twice: 6 s and 0.5 GB
-  for `living-room-with-camera` (63 s, 9.2 M points) on 4 cores. `--voxel` thins the
-  cloud first, which needs less memory.
+- It holds the whole cloud in memory and reads the recording twice: 5 s and 0.6 GB
+  for `living-room-camera_2026-12-31_12-35-58` (68 s, 9.6 M points) on 4 cores.
+  `--voxel` thins the cloud first, which needs less memory.
 - It needs a TUM trajectory, as a run folder has. The CSV is refused.
 - The summary line `color:` counts the frames that some point has its colour from,
   the unreadable ones, those outside the trajectory, and the points with a colour. If
@@ -1745,7 +1745,7 @@ after a kill. Its docstring lists the scenarios, the columns and when it exits w
 
 ```bash
 uv run --project client python test/bench_runs.py --config config/mslam.jsonc --bin build/gcc \
-    --recording /dev/shm/living-room-with-camera.pbscan --dir /mnt/sd/bench
+    --recording /dev/shm/living-room-camera_2026-12-31_12-35-58.pbscan --dir /mnt/sd/bench
 ```
 
 `--dir` is a folder on the disk to test. Keep the recording off that disk. Results from a

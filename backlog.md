@@ -515,10 +515,11 @@ after another visit.
   counts the same where the map is empty and where it ends [code].
 - **A run that localizes adds nothing.** It makes no keyframes [code], so what it saw
   from another side, or in another light, is lost to the next run.
-- **Real images to try this on** exist since 2026-12-29: `living-room-with-camera`,
-  63 s with 629 frames, stamped within the time of the scans. A run of it has an image
-  for each of its 137 keyframes: 14 MB of images, 16 MB of keyframe clouds and 4 MB of
-  `map.ply`, from a recording of 223 MB.
+- **Real images to try this on** exist: `living-room-camera_2026-12-31_12-35-58`, 68 s
+  with 676 frames, stamped within the time of the scans, and
+  `full-house-camera_2026-12-31_12-37-17`, 133 s with 1328. A run of the first has an
+  image for each of its 151 keyframes: 19.5 MB of images, 18.5 MB of keyframe clouds
+  and 4 MB of `map.ply`, from a recording of 258 MB.
 
 ### What images from known positions can do for localization
 
@@ -593,7 +594,7 @@ From the simplest to the hardest [judgment]:
   splat) or finding things in it (names). That sets the order. Proposed: the grid
   first, because it needs no camera and may help localization as well.
 - The grid, the colours and a splat need every point and frame, so a run made for
-  them has to store its raw data (the viewer's checkbox, off by default; 3.5 MB per
+  them has to store its raw data (the viewer's checkbox, off by default; 3.8 MB per
   second with a camera).
 
 ## Parameters: view, edit and save from the viewer
@@ -806,7 +807,7 @@ The estimator uses no images; a saved run keeps one per keyframe. What is there:
   description in msensor, with the [IMU extrinsic](#imu-extrinsic). Needed before any
   algorithm uses the images.
 - The stamps of image and scan are comparable on the real rig
-  (`living-room-with-camera`). `OpenCvCamera` stamps on the host's wall clock
+  (`living-room-camera_2026-12-31_12-35-58`). `OpenCvCamera` stamps on the host's wall clock
   (msensor `24dbd8b`), which a Mid360 follows only when the host is its PTP master.
 - Who needs what: the images of a [run folder](#saved-runs) need comparable stamps;
   [self-localization](#self-localization-from-camera-landmarks) also needs the

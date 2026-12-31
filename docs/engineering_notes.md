@@ -411,7 +411,9 @@ estimator, and the poses of every recording stay equal to the last digit.
   frames 100 ms apart, no gap in the sequence numbers. The stamps are on the clock
   of the scans, about 7 ms early against the gyro. A run of it (`--save-run`) has an
   image for each of its 137 keyframes. 451 of the frames were taken while turning
-  faster than 0.3 rad/s, and many are blurred.
+  faster than 0.3 rad/s, and many are blurred. In the two
+  recordings of 2026-12-31 the stamps are about 14 ms early, by a simpler estimate (the
+  shift between images against the gyro), which gives 3 ms here.
 - msim's camera renders on Linux without a screen with `MUJOCO_GL=osmesa`
   (`libosmesa6`, 2026-12-30); `egl` not tried.
 - The viewer's Docker image needs `opencv-python-headless`: `opencv-python`
@@ -509,6 +511,10 @@ estimator, and the poses of every recording stay equal to the last digit.
   - *Cost*, `living-room-with-camera` (629 frames, 597 used; x86-64, 4 cores): 6.1 s
     and 490 MB, against 0.6 s and 220 MB without colours. With `--voxel 0.02` 5.6 s and
     340 MB. The colours are the same at any thread count.
+    `living-room-camera_2026-12-31_12-35-58` (`config/mslam.jsonc`, 676 frames, 651
+    used, 9.6 M points; dev container on the Mac, 4 cores): 4.9 s and 540 MB, against
+    0.9 s and 260 MB, and 85.1 % of the points have a colour. The older recording takes
+    4.0 s and 500 MB there.
   - *The placeholder* comes from that recording: the rotation between frames seen in
     the images (essential matrix) against the integrated gyro. Tried from 700 to
     1400 pixels, the focal length fits best at 1100 to 1200, the camera's axes are
@@ -665,7 +671,8 @@ runs".
   `docs/board_benchmarks.md`, "Third benchmark".
 - **Tests that block instead of dropping scans** (`SensorOverflow::Block`) need a queue
   that holds the longest burst of scans without an IMU sample between them. In
-  `living-room-with-camera.pbscan` that is three, after a stall of the network. With room
+  `living-room-with-camera.pbscan` (removed since) that was three, after a stall of the
+  network; the longest left is two, once each in `outside` and `outdside2`. With room
   for one, the scan in the loop waits for IMU samples that stand behind the blocked scan,
   until `max_imu_wait` is over. `mslam` itself drops scans, so it never waits like this.
 - **What was stored is never deleted.** A run that cannot be saved leaves its folder with
@@ -803,10 +810,11 @@ Built on 2026-12-25. User docs: `run_viewer/README.md`.
 
 ### Recordings
 
-- `test/data/` holds seven Mid360 recordings (scans): `living_room_garden` 1129, `living-room-v2` 1475, `full-house` 2219, `full-house-fast` 1882, `outside` 2404, `outdside2` 9165 (spelled so) and `neighboorhood` 5954 (spelled so). `rooms.pbscan` was removed in commit 1c0b5d0 ("remove rooms"): every `rooms` figure in this file is history that cannot be re-run. The two recordings the gates below were written for were `living_room_garden` and `rooms`.
+- `test/data/` holds nine Mid360 recordings (scans): `living_room_garden` 1129, `living-room-v2` 1475, `full-house` 2219, `full-house-fast` 1882, `outside` 2404, `outdside2` 9165 (spelled so), `neighboorhood` 5954 (spelled so), and with camera frames `living-room-camera_2026-12-31_12-35-58` 1408 and `full-house-camera_2026-12-31_12-37-17` 2766. `rooms.pbscan` was removed in commit 1c0b5d0 ("remove rooms"): every `rooms` figure in this file is history that cannot be re-run. `living-room-with-camera.pbscan` (1312 scans, 629 frames) was removed on 2026-12-31 for these two: its figures here are history too, but commit 1c85d0b still has the file. The two recordings the gates below were written for were `living_room_garden` and `rooms`.
 - All of them are Mid360 data: 9600 points per scan, scans 48 ms apart, IMU about every 5 ms. The accelerometer reports g, hence `imu_acceleration_scale: 9.80665`.
 - `test/data/living_room_garden.pbscan` (1129 scans, 10846 IMU samples, 54 s) is the correctness gate. The sensor is carried out and back to its start, so the final position must be within 0.1 m of the origin (integration test and `bench_slam`). Current references are in "Current references (2026-12-28, ...)" under "Build & test"; the 2026-11-17 reference below is rotation-only deskew, before the 2026-12-08 default flip. Reference from 2026-11-17 in the dev container (corrected preintegration noise `Q` and `kImuWeight` 0.003, see "Preintegration covariance" below): pose `0.043610312 -0.000819964 0.001214670 -0.003684919 0.002024804 0.487212524`, 0.0436 m from the origin, 1119 IMU-path scans, 0 LiDAR-only, first-round correction 8.969 mm / 1.178 mrad, total about 1.98 s (register 1.59 s). Earlier reference from 2026-11-15 (manifold registrations, old `Q`, weight 0.01): pose `0.043671476 -0.000098382 0.001114079 -0.003311060 0.002207124 0.487497048`, 1119 IMU-path scans, 0 LiDAR-only, first-round correction 8.888 mm / 0.661 mrad, total about 1.98 s (register 1.56 s; minima over 5 runs interleaved with the old binary). Before the manifold change (2026-11-14): pose `0.043557395 -0.000103929 0.001146933 -0.003307221 0.002205761 0.487481382`, first-round correction 8.917 mm / 0.664 mrad, total about 2.17 s (register 1.77 s). The two poses differ by 0.12 mm and 0.016 mrad. The linear system of a round's first optimizer iteration did not change (old and new code compared on the same problem at four poses: the scan term agrees to rounding, the IMU factor to the 2e-8 noise of its finite differences); the later inner iterations now retract on the manifold instead of adding to an increment. For scale, the same code built with other flags (`-O1`, sanitizers) ends 0.05 mm and 0.08 mrad away, so do not read more than that into the last digits. An independent check: integrating the gyro alone over the recording gives a net yaw of 0.47 to 0.50 rad, which the estimate matches.
 - `test/data/full-house.pbscan` (2219 scans, about 106 s) is a good baseline for loop-closure and drift checks. According to the owner (2026-12-13), the sensor returns to its origin after a long path through the house, so the final pose should be near the origin. The current odometry reference ("Current references (2026-12-28, ...)" under "Build & test") ends 14 mm from the origin, with a final yaw of 0.043 rad. It is not gated by any test yet.
+- `test/data/living-room-camera_2026-12-31_12-35-58.pbscan` (68 s, 43 m, 676 frames) and `full-house-camera_2026-12-31_12-37-17.pbscan` (133 s, 90 m, 1328 frames) return to their start as well (owner, 2026-12-31). No scan, IMU sample or frame is missing in them. Measured on that day with `mslam.jsonc`, first round (mm / mrad) and final RMS (mm): 5.378 / 1.613 and 9.448, 5.530 / 1.584 and 9.794; the final poses are in `AGENTS.md`. With `mslam_pose_graph.jsonc` 101 of 119 and 223 of 260 loops are accepted, and the map pose ends 4.6 and 1.8 mm from the origin. In the second the sensor goes up a staircase (about 72 to 83 s) and down again (111 to 116 s): most of its 105 scans with too little structure are there, and the five that match nothing. The first ends on a scan, 0.4 ms after its last IMU sample, so a live run of the whole file waits `max_imu_wait` at the end (30 s in `SlamRunFolder`).
 - `test/data/rooms.pbscan` (removed in commit 1c0b5d0, history only; 831 scans, 7503 IMU samples) has no ground truth. Do not gate on its final pose. Measured on 2026-11-14:
   - Its first 50 scans and first 50 IMU samples carry timestamps 57 to 59 s older than the rest (stale data, probably buffered and delivered when the recorder connected; the source was not traced). The map is seeded from those scans and scans 10 to 49 register LiDAR-only, so 781 IMU-path and 40 LiDAR-only scans are expected.
   - The owner says only `living_room_garden` loops back. The data nevertheless shows the `rooms` sensor ending close to its starting pose: the last 20 raw scans match 94.7% of the occupied 10 cm voxels of the first live scans (96.3% for scans taken while static, 10.8% for mid-recording scans), and gyro-only integration gives a net rotation of 0.02 to 0.13 rad. The estimate ends 0.117 m from the origin with 0.03 rad net rotation (pose `-0.015196915 -0.116118631 -0.004362015 0.000604909 0.001008117 -0.031340839`; since 2026-11-17, with the corrected `Q` and weight 0.003, `-0.013691906 -0.114092208 -0.000975852 0.002277877 -0.001382644 -0.031582373`, 0.1149 m, first round 10.906 mm / 1.418 mrad). This is not settled with the owner; do not assume either way.

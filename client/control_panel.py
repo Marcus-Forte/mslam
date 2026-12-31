@@ -25,7 +25,7 @@ RUN_RPC_TIMEOUT_SEC = 5.0
 RAW_DATA_LABEL = "Raw sensor data (.pbscan)"
 RAW_DATA_HINT = (
     "Also store the LiDAR, IMU and camera data in the run's folder, as recording.pbscan. dense_cloud then needs only "
-    "that folder. It takes up to about 13 GB per hour."
+    "that folder. It takes up to about 14 GB per hour."
 )
 
 PREFIX_LABEL = "Folder prefix"

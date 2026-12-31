@@ -60,18 +60,20 @@ Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publi
 - The accelerometer reports g, hence `imu_acceleration_scale: 9.80665`.
 
 ## Recordings and correctness gates
-- `test/data/*.pbscan` (Git LFS; Mid360: 9600 points per scan, a scan every 48 ms, IMU about every 5 ms). Mind the spellings `neighboorhood` and `outdside2`. `rooms` was removed; its figures are history.
-- Gate: `living_room_garden` returns to its start, so the final position must be within 0.1 m of the origin. `living-room-with-camera` is a good test case too: the sensor returns very close to the origin (measured by the owner), and mslam ends 3.5 mm from it after 43 m. `full-house` should also end near the origin. Neither of the two has a test of its final position yet. `neighboorhood` tests a long loop closure; its true end pose is not settled.
+- `test/data/*.pbscan` (Git LFS; Mid360: 9600 points per scan, a scan every 48 ms, IMU about every 5 ms). Mind the spellings `neighboorhood` and `outdside2`. `rooms` and `living-room-with-camera` were removed; their figures are history.
+- Gate: `living_room_garden` returns to its start, so the final position must be within 0.1 m of the origin. `neighboorhood` tests a long loop closure; its true end pose is not settled.
+- More closed loops, good test cases too, both with camera frames (the owner brought the sensor back to its start): mslam ends 3.1 mm from the origin on `living-room-camera_2026-12-31_12-35-58` (43 m) and 2.0 mm on `full-house-camera_2026-12-31_12-37-17` (90 m). The second is the harder one: it goes up a staircase and down again. 105 scans have too little structure, most of them there, and five match nothing. `full-house` should also end near the origin. None of these has a test of its final position yet.
 - Judge a change by the final pose, the mean first-round correction and the final RMS against the references below, not only by the integration tests. A large first-round correction means the IMU prediction and the scan disagree in time or frame.
 
 ### Current references
-2026-12-30, dev container aarch64, GCC 16, `bench_slam <config> <recording> 1`. Other recordings, timings, counters, localization and `register_scans` figures: engineering notes, "References and measurements" and the topic's section.
+2026-12-31, dev container aarch64, GCC 16, `bench_slam <config> <recording> 1`. Other recordings, timings, counters, localization and `register_scans` figures: engineering notes, "References and measurements" and the topic's section.
 
 | Recording, config in `test/integration/` | Final pose (x y z roll pitch yaw) |
 |---|---|
 | `living_room_garden`, `mslam.jsonc` | `0.043911793 -0.000542393 -0.000557286 -0.003633519 0.002253967 0.487193604` |
 | same, `mslam_pose_graph.jsonc`, map frame (odom = the row above) | `0.044349088 -0.000016140 0.000086828 -0.003332945 0.002803357 0.487098708` |
-| `living-room-with-camera`, `mslam.jsonc` | `-0.002889099 -0.000912712 0.001727371 0.000773615 0.000845489 -0.010158486` |
+| `living-room-camera_2026-12-31_12-35-58`, `mslam.jsonc` | `0.001088711 0.002731423 0.001089886 0.001201472 -0.004738389 -0.025192459` |
+| `full-house-camera_2026-12-31_12-37-17`, `mslam.jsonc` | `0.000002798 0.001938940 -0.000348205 -0.000345966 -0.000560444 -0.016735299` |
 | `full-house`, `mslam.jsonc` | `0.009174197 0.010559847 -0.000353747 0.000532364 -0.001980584 0.043008861` |
 | `neighboorhood`, `mslam_neighborhood.jsonc`, map frame | `-0.292246639 0.831975234 -0.159476000 0.063362762 0.145434278 1.264165732` |
 

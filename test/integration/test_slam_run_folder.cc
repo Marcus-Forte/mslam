@@ -233,8 +233,8 @@ public:
     options.runner.max_imu_wait = mslam::integration::k_max_imu_wait;
     options.runner.input.overflow = mslam::SensorOverflow::Block;
     // A queue that blocks has to hold the longest burst of scans without an IMU
-    // sample between them (three, after a network stall, in the camera
-    // recording), or the samples the first one waits for never get through.
+    // sample between them (there is one after a network stall), or the samples
+    // the first one waits for never get through.
     options.runner.input.max_queued_scans = 8;
     options.runner.before_scan = [this, localize_at](std::size_t next) {
       if (next == localize_at) {
@@ -455,7 +455,7 @@ TEST_F(SlamRunFolder, ASwitchedLiveRunIsOneFolderWithBothParts) {
 
 TEST_F(SlamRunFolder, TheImagesOfALiveRunAreThoseOfItsReplay) {
   const fs::path with_camera =
-      k_source_dir / "test/data/living-room-with-camera.pbscan";
+      k_source_dir / "test/data/living-room-camera_2026-12-31_12-35-58.pbscan";
   if (!fs::exists(with_camera) || fs::file_size(with_camera) < 1024) {
     GTEST_SKIP() << "Missing recording " << with_camera;
   }

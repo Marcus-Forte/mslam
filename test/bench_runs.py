@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stress-test saving runs with raw data, with the real playback_publisher and mslam (Linux only).
 
-  uv run --project client python test/bench_runs.py --recording /dev/shm/living-room-with-camera.pbscan \\
+  uv run --project client python test/bench_runs.py --recording /dev/shm/living-room-camera_2026-12-31_12-35-58.pbscan \\
       --config config/mslam.jsonc --bin build/gcc --dir /mnt/sd/bench
 
 mslam runs in --dir, a folder on the disk to test that has no "runs" folder yet. Keep the recording off that disk, for

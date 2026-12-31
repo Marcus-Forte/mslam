@@ -31,8 +31,8 @@ ctest --preset gcc-integration                           # replays of the record
   remote sensor server to viewers. The estimator does not use them; a saved run
   keeps one per keyframe, see "Saving a run". With `"remote_scanner": "local"` it
   logs a warning and runs without)
-- `runs_folder` (optional): a client may save the run of a live `mslam` into
-  this folder, see "Saving a run". Without it no client can
+- `runs_folder` (optional): where the runs started in the viewer are saved, see
+  "Saving a run". Without it they are not saved
 - sensor source (local or remote)
 - logging level
 - remote scanner address for live SLAM
@@ -104,8 +104,8 @@ With `r` the translation, a sample becomes `omega_L = R omega_I` and
 `f_L = R f_I - (omega_dot x r + omega_L x (omega_L x r))` (specific force,
 divided by `imu_acceleration_scale` to stay in the sensor's units). `omega_dot`
 is the backward difference of consecutive converted gyro samples; the first
-sample, the first after a reset and one more than 50 ms after the previous have
-none. The gyro is the same everywhere on a rigid body, so the lever arm changes
+sample of a run and one more than 50 ms after the previous have none.
+The gyro is the same everywhere on a rigid body, so the lever arm changes
 only the accelerometer, and the deskew (which reads only the gyro) only sees the
 rotation. A run with the block writes `# imu extrinsic = ...` into its TUM
 header, but only when the IMU is on as well.
@@ -268,7 +268,7 @@ warnings of its header and a warning when its dominant horizontal surface is not
 facing +z), publish it once, wait for the sensor to be still, align the still
 scans to the map, and then register every scan against the frozen map: nothing
 is added to the map or to the pose graph. The trajectory file of a localization
-run (`-t`, `--tum`) says `frame = map (localized against <file>, frozen)` with a
+run (`trajectory.tum`) says `frame = map (localized against <file>, frozen)` with a
 hash of the map file's bytes (FNV-1a 64, not cryptographic).
 
 The optional top-level `localization` block is parsed and validated in every
@@ -334,20 +334,21 @@ pass that path with `-c`. `MSLAM_COMMIT` tells the image its commit, which saved
 runs name: the build does not see `.git`, and without the argument they say
 `unknown`.
 
-To save runs ("Saving a run"), mount a folder for them. `docker stop` kills the
-program after 10 s, and a run is written when it stops, so give it longer. Most of
-that time goes into the surface normals of the map. For each map file, on one
-thread: 12 to 16 s on a Pi 5 or a Jetson Orin Nano for an outdoor map of 1.8 million
-points, 0.3 s for the 150,000 points of `living_room_garden`.
+To keep the runs ("Saving a run"), mount a folder for them. The program runs in
+`/app`, so `"runs_folder": "runs"` is `/app/runs`. `docker stop` during a run saves
+it, but kills the program after 10 s, so give it longer. Most of that time goes into
+the surface normals of the map, on one thread: 12 to 16 s on a Pi 5 or a Jetson Orin
+Nano for an outdoor map of 1.8 million points, 0.3 s for the 150,000 points of
+`living_room_garden`.
 
 ```bash
-docker run -it --rm --stop-timeout 60 -v ./config/:/config/ -v ./runs/:/runs/ \
-    mslam mslam -c /config/mslam.jsonc --save-run /runs/2026-12-25-house
+docker run -it --rm --stop-timeout 120 -v ./config/:/config/ -v ./runs/:/app/runs/ \
+    mslam mslam -c /config/mslam.jsonc
 ```
 
-With the same mount, `"runs_folder": "/runs"` in the configuration lets clients
-save while it runs. Those folders are named after the time, which is UTC in the
-container unless you pass a zone (`-e TZ=America/Fortaleza`).
+The time in the names of the folders is UTC in the container unless you pass a zone
+(`-e TZ=America/Fortaleza`). To start a run at once, without a viewer, add
+`--save-run runs/2026-12-25-house`.
 
 The image is built with the `gcc` preset unless `PRESET` says otherwise, with
 oneTBB (`libtbb12` in the runtime stage), so `slam.num_threads` can use several
@@ -398,6 +399,9 @@ sensors, `config/mslam.jsonc` the SLAM, which reads them at `localhost:50051`.
 Copying again overwrites configs edited on the Pi. For mslam alone on another
 machine, point `remote_scanner` at the Pi and run `docker compose up -d mslam`.
 
+After a start `mslam` waits for Start in the viewer (port 8080). The runs are saved
+in `deployment/runs/` on the Pi.
+
 ## Running playback
 
 Replay a recording by running the replay server (from `msensor`) and pointing
@@ -409,7 +413,13 @@ the SLAM at it as a remote sensor server:
 
 # Terminal 2: run SLAM against the replay server
 ./build/gcc/mslam -c config/mslam.jsonc   # with remote_scanner set to 127.0.0.1:50051
+
+# Terminal 3: the viewer (http://localhost:8080). Press Start there, then Space in terminal 1
+uv run slam_client
 ```
+
+`mslam` waits for Start. To begin at once, without a viewer, add `--save-run
+<new folder>`.
 
 `playback_publisher` arguments:
 
@@ -423,9 +433,9 @@ Playback starts paused unless `--autoplay` is supplied. Use Space to toggle
 play/pause, `r` to rewind and pause, Right Arrow to double the speed, and Left
 Arrow to halve it (down to 0.125x). Speed `0` means unpaced; Left Arrow changes
 that to 64x. Ctrl-C stops the server. The server stays open at end-of-file, and
-SLAM remains running with no incoming scans; press `r` and then Space to replay.
-Keyboard controls require stdin to remain open; use `--autoplay` for
-non-interactive playback.
+the run goes on with no incoming scans. To play it again, press Stop and Start in
+the viewer, then `r` and Space. Keyboard controls require stdin to remain open;
+use `--autoplay` for non-interactive playback.
 
 Set `remote_scanner` to `"local"` in the SLAM configuration to use a local
 Mid360. Its enable flag, SDK config path, and scan accumulation count are read
@@ -435,19 +445,19 @@ relative to that file. The repository's sensor configs are installed alongside
 the SLAM config.
 
 If the gRPC connection drops, the remote client retries while the SLAM loop
-continues running. This lets playback resume after a reset or server restart.
+continues running. This lets playback resume after a server restart.
 
 ### `mslam` options
 
 ```
-mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
-      [--map map.ply] [--initial-pose x,y,z,heading] [--save-map map.ply]
-      [--save-run folder] [-h]
+mslam [-c config.jsonc] [--mode mapping|localization] [--map map.ply]
+      [--initial-pose x,y,z,heading] [--save-run folder] [-h]
 ```
 
+After its launch `mslam` waits for Start, unless `--save-run` is given. Ctrl-C
+(SIGINT/SIGTERM) ends it, and saves the run that is going on.
+
 - `-c, --config <file>` the JSON configuration.
-- `-t, --trajectory <file>` on exit (SIGINT/SIGTERM) write the trajectory in the
-  TUM format (see "Trajectory export (TUM)").
 - `--mode <mapping|localization>` overrides `slam.mode`.
 - `--map <file.ply>` is the map to localize in, or a saved run folder with one
   (its `map.ply`): it overrides `localization.map` and implies `--mode
@@ -456,31 +466,18 @@ mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
 - `--initial-pose <x,y,z,heading>` overrides `localization.initial_pose` (four
   finite numbers, m and rad, in the map frame); an error unless the start is
   localization.
-- `--save-map <file.ply>` on exit (SIGINT/SIGTERM) write the accumulated map
-  (every published increment, what `GetMap` serves) as a binary PLY that
-  `bench_slam`'s `--save-map`, the viewer and `readPlyPointCloud` read. It is
-  allowed in every mode, refused when it names the file `--map` reads, and
-  checked writable before the run (an existing file is not touched until then).
-  With `-t` or `--save-map` the program calls `finish()` first (with the pose
-  graph the last keyframe joins and the loops close), then writes the TUM file,
-  then the map. The PLY header carries `comment mslam <key> = <value>`
-  provenance lines (strategy, frame, `map.resolution`,
-  `map.max_points_per_voxel`, `map.search_radius`, the preprocessor settings, the
-  sensor source and the config); readers that skip unknown header lines ignore
-  them.
-- `--save-run <folder>` on exit (SIGINT/SIGTERM) save the whole run as one new
-  folder: configuration, trajectory, map, keyframes with their images, and what
-  the run was made from (see "Saving a run"). It needs `-c`, because the folder
-  keeps a copy of that file, and refuses a folder that exists before the run
-  starts. `-t` and `--save-map` can be given with it.
+- `--save-run <folder>` start a run at once, without waiting for a viewer, and save
+  it as this new folder when it ends: at Ctrl-C, or at Stop in a viewer. It includes
+  the raw sensor data (see "Saving a run"). It needs `-c`, because the folder keeps
+  a copy of that file, and refuses a folder that exists. Runs started in the viewer
+  afterwards go to `runs_folder`.
 - `-h, --help` the usage text.
 
 The options override the config file whatever their order, and the localization
-block is validated after them. A localization start reads the map before the
-sensors and the server start: an unreadable or empty map is `error: ...` and
-exit code 1. In localization `--save-map` writes what the server published,
-i.e. the loaded map (nothing is added), and `-t` writes the trajectory of
-localization described under "Localization", "States".
+block is validated after them. With a localization configuration the map is read
+once at launch, to check it: an unreadable or empty one is `error: ...` and exit
+code 1. Every Start reads it again. The exit code is also 1 if the last run could
+not be saved.
 
 ## Localization
 
@@ -522,18 +519,20 @@ The same two steps live, with a replay server standing in for the sensor
 ```bash
 # Terminal 1: the replay (or the real sensor server)
 build/gcc/playback_publisher -f test/data/living_room_garden.pbscan -s 1 --autoplay
-# Terminal 2, started first: map. Ctrl-C at the end writes the map (and the trajectory with -t).
-build/gcc/mslam -c config/mslam.jsonc --save-map map.ply
-# Terminal 2 again, after restarting the replay: localize in that map.
-build/gcc/mslam -c config/mslam.jsonc --map map.ply --initial-pose 0,0,0,0
+# Terminal 2, started first: map. Ctrl-C at the end saves the run, with its map.
+build/gcc/mslam -c config/mslam.jsonc --save-run runs/house
+# Terminal 2 again, after restarting the replay: localize in the map of that run.
+build/gcc/mslam -c config/mslam.jsonc --map runs/house --initial-pose 0,0,0,0 \
+    --save-run runs/house-again
 ```
 
-Start `mslam` before the replay and keep the sensor still at the start: the
-initialization needs a still window (the first 3 s of this recording are still).
-Checked 2026-12-14 (dev container, replay at speed 1, `config/mslam.jsonc`): the
-mapping run wrote 143749 points and 1087 trajectory rows for the 1129 scans (a
-live run drops scans); the localization run accepted its first window (matched
-100.0 %, RMS 10.4 mm) and tracked to the end.
+Or leave out `--save-run` and use Start and Stop in the viewer. Start the run
+before the replay and keep the sensor still at the start: the initialization needs
+a still window (the first 3 s of this recording are still). Checked 2026-12-14
+(dev container, replay at speed 1, `config/mslam.jsonc`): the mapping run wrote
+143749 points and 1087 trajectory rows for the 1129 scans (a live run drops
+scans); the localization run accepted its first window (matched 100.0 %, RMS 10.4
+mm) and tracked to the end.
 
 What the file is:
 
@@ -618,9 +617,8 @@ The sensor does not know where it is in the map; you tell it, roughly:
 `mslam` (`mslam -h` prints this):
 
 ```
-mslam [-c config.jsonc] [-t trajectory.tum] [--mode mapping|localization]
-      [--map map.ply] [--initial-pose x,y,z,heading] [--save-map map.ply]
-      [--save-run folder] [-h]
+mslam [-c config.jsonc] [--mode mapping|localization] [--map map.ply]
+      [--initial-pose x,y,z,heading] [--save-run folder] [-h]
 ```
 
 `bench_slam` (the options of a localization run; the full list is in
@@ -633,16 +631,14 @@ bench_slam config.jsonc recording.pbscan [repeats] [--mode mapping|localization]
 ```
 
 - `--map` names the map (a PLY or a saved run folder) and implies `--mode
-  localization` (an error with `--mode mapping`); `--initial-pose` needs a localization start; `--save-map` is allowed
-  in every mode but may not name the file `--map` reads. Each overrides its key of
-  the configuration whatever the order, and the `localization` block is validated
-  afterwards. An unreadable or empty map, or a bad option, is `error: ...` and exit
-  code 1.
+  localization` (an error with `--mode mapping`); `--initial-pose` needs a
+  localization start. Each overrides its key of the configuration whatever the
+  order, and the `localization` block is validated afterwards. An unreadable or
+  empty map, or a bad option, is `error: ...` and exit code 1.
 - `--switch` (`bench_slam` only) switches the mode at given scans of a replay (see
   "Switching at runtime").
-- `-t` / `--tum` write the trajectory in the map frame (see "Trajectory export
-  (TUM)"); `mslam -t` and `--save-map` need the run to be stopped with SIGINT or
-  SIGTERM.
+- `--tum` writes the trajectory in the map frame, as the `trajectory.tum` of a saved
+  run has it (see "Trajectory export (TUM)").
 
 Other tools for localization:
 
@@ -720,11 +716,9 @@ the pose is nowhere near it and the recover gates are never met. The way back is
 pose from outside: `SetPose`.
 
 **WaitingForPose.** Nothing is registered or predicted, scans are ignored, and the
-last good pose stays published. Only `SetPose` (a new hint, the window restarts)
-or `Reset` leave it. A `Reset` leaves localization: it drops the map, starts an
-empty mapping run and bumps the map epoch, so every viewer reloads. To keep the
-map and look for the pose again, use `SetPose`, or restart mslam with the map. As
-for the other modes, it leaves the loop stopped until `Start`.
+last good pose stays published. Only `SetPose` leaves it: a new hint, and the window
+restarts. Stop and Start localize again too, from the configured hint and as a new
+run.
 
 ### Switching at runtime
 
@@ -762,10 +756,13 @@ to localization.
   was `0.043819816 -0.001097408 0.000904783`. A switch to mapping needs a
   Tracking localizer: `400=localization,800=mapping` is refused on this
   recording, because the walk leaves the 400-scan map.
+- The run goes on in the same folder: Stop saves both parts as one run, and `modes`
+  in its `run.json` says which part was localization. The next Start begins in the
+  configured mode again, whatever this run was switched to.
 - A live run equals the synchronous replay bit for bit when the requests are
   applied at the same scans (`SlamLocalizationSwitch`).
-- From the client: `client/tools/set_mode.py` and the viewer's Mode buttons (shown
-  from the start in both modes; see `client/README.md`).
+- From the client: `client/tools/set_mode.py` and the viewer's Mode buttons (there
+  during a run, in both modes; see `client/README.md`).
 
 ### The real-time deadline (MSLAM-REQ-005)
 
@@ -783,15 +780,14 @@ the first tracked scan, and an IMU stall of about 5 s overflows the IMU queue.
 
 ### The `GetMap` limit
 
-`GetMap` sends the whole map in one gRPC message, and the server's message limit is
-64 MiB (`g_max_grpc_message_size`, `SlamServer.cc`): above that the call fails. A
-point takes about 13 bytes (measured on the `living_room_garden` map), so that is
-about 5 million points, and a client with gRPC's default 4 MiB receive limit already
-fails at about 320,000 points. Use `StreamMap`
-(chunks of at most 65536 points by default, 200,000 at most; the viewer does): a
-localization start publishes the loaded map once through it, as chunks of at most 65536
-points. `mslam --save-map` and `bench_slam --save-map` are not subject to the limit
-(they concatenate the published clouds in memory).
+`GetMap` sends the whole map in one gRPC message, and the server's message limit
+is 64 MiB (`g_max_grpc_message_size`, `SlamServer.cc`): above that the call fails.
+A point takes about 13 bytes (measured on the `living_room_garden` map), so that
+is about 5 million points, and a client with gRPC's default 4 MiB receive limit
+already fails at about 320,000 points. Use `StreamMap` (chunks of at most 65536
+points by default, 200,000 at most; the viewer does): a localization start
+publishes the loaded map once through it, as chunks of at most 65536 points. The
+`map.ply` of a saved run and `bench_slam --save-map` are not subject to the limit.
 
 ### Accuracy
 
@@ -884,8 +880,9 @@ There is no ground truth on the real recordings, so what is known is:
 
 ## Recording
 
-`remote_recorder` (from `msensor`) records the LiDAR and IMU streams of a
-sensor server into a `.pbscan` that `playback_publisher` and `bench_slam` can
+A run can keep its raw sensor data in its own folder ("Saving a run"). To record
+without SLAM, `remote_recorder` (from `msensor`) writes the LiDAR and IMU streams of
+a sensor server into a `.pbscan` that `playback_publisher` and `bench_slam` can
 replay:
 
 ```bash
@@ -899,40 +896,49 @@ and in the `pi5` preset).
 
 ## Saving a run
 
-`--save-run <folder>` keeps everything a run made in one new folder, together
-with what it was made from. `bench_slam` saves a replay, `mslam` a live run:
+A run goes from Start to Stop. It is saved as one new folder, together with what it
+was made from. There are three ways to make one:
+
+- **In the viewer** (`client/`): Start makes the folder and shows its name, Stop
+  saves the run into it. See ["Runs of a live `mslam`"](#runs-of-a-live-mslam).
+- **Without a viewer:** `mslam --save-run <folder>` starts at once and saves at Ctrl-C.
+- **From a recording:** `bench_slam --save-run <folder>` saves a replay.
 
 ```bash
+build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house
 build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc \
     test/data/living_room_garden.pbscan 1 --save-run runs/garden
-build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # written when the run stops
 ```
 
 | File | What it holds |
 | --- | --- |
 | `run.json` | How the run was made, see below. Written last. |
 | `config.jsonc` | The configuration file, byte for byte, with the calibration of the camera if it has one. |
-| `trajectory.tum` | One pose per scan: the file `--tum` and `-t` write ("Trajectory export (TUM)"). |
-| `map.ply` | The merged cloud with its surface normals: what `--save-map` writes (to within 1 µm if a pose-graph run ends in localization). |
+| `trajectory.tum` | One pose per scan ("Trajectory export (TUM)"). |
+| `map.ply` | The merged cloud with its surface normals: what `bench_slam --save-map` writes (to within 1 µm if a pose-graph run ends in localization). |
+| `recording.pbscan` | The raw sensor data of a live run, if it was asked for: LiDAR, IMU and, with the camera on, its frames. |
 | `keyframes.csv` | One row per keyframe: `id`, `timestamp_ns` (the scan that opened it), its pose `x,y,z,qx,qy,qz,qw`, and the name and stamp of its image. |
 | `edges.csv` | One row per link between two keyframes: `from`, `to`, `kind` (`odometry` or `loop`), the measured pose of `to` in the frame of `from`, and for a loop the fit that confirmed it (`rms` in m, `matched_fraction`). |
 | `keyframes/0012.ply` | What keyframe 12 saw, thinned, in its own frame. |
 | `images/0012.jpg` | The image of keyframe 12, the camera's JPEG unchanged. |
 
-- **What a run is.** It goes from the start, or the last Reset, to the end. A
-  Reset drops everything before it, and what comes in while processing is stopped
-  is not in it.
-- **Always a new folder.** `--save-run` creates it before the run starts, with its
-  parents, and refuses an existing one, even an empty one. A run without a
-  single pose is not saved: the folder is removed again and the program exits
-  with 1. Only Ctrl-C while `mslam` is still starting can leave an empty folder:
-  delete it. Afterwards no program overwrites a file of a saved run: `-o`, `-t`,
-  `--save-map` and the like refuse it, but may add a file.
+- **Every run starts from nothing:** an empty map or, with a localization
+  configuration, the configured one. There is no pause. A switch between mapping and
+  localization does not end a run ("Switching at runtime").
+- **Always a new folder.** It is made before the run starts, with its parents;
+  `--save-run` refuses an existing one, even an empty one. Afterwards no program
+  overwrites a file of a saved run: `-o`, `--save-map` and the like refuse it, but
+  may add a file.
 - **Complete or not.** `run.json` is written once the other files are on disk.
-  A folder without it was cut short (a full disk, or a second Ctrl-C while `mslam`
-  was saving), and every program that reads runs refuses it.
+  A folder without it was cut short (a full disk, a power cut, or a second Ctrl-C
+  while `mslam` was saving), and every program that reads runs refuses it. If it holds a
+  `recording.pbscan`, the run can be made again:
+  `bench_slam <config> <folder>/recording.pbscan 1 --save-run <new folder>`.
+- **A run without a single pose is not saved,** and its folder is removed again. Only
+  raw data that was stored stays, without a `run.json`: it is a recording like any
+  other.
 - **Not every run has all the files.** The `odometry` strategy makes no
-  keyframes, so its runs have the first four. A localization run has no map of
+  keyframes, so its runs lack those files. A localization run has no map of
   its own: `run.json` names the map it used, with its hash. If it was switched
   to mapping, `map.ply` is the loaded map with what was added.
 - **Images.** A keyframe gets one: of the frames taken while it was open, the one
@@ -944,8 +950,8 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
   the image's stamp. Frames and scans must be stamped by one clock: frames outside
   the run are left out with a warning. A live run also warns if it lost frames
   because it was busy.
-- **The recording stays outside.** `run.json` has its path, as typed, and its
-  hash. Keep it: a replay with the same configuration and build gives the same
+- **The recording of a replay stays outside.** `run.json` has its path, as typed, and
+  its hash. Keep it: a replay with the same configuration and build gives the same
   folder, byte for byte.
 
 `run.json` holds:
@@ -959,7 +965,7 @@ build/gcc/mslam -c config/mslam.jsonc --save-run runs/2026-12-25-house   # writt
 | `modes` | The stretches of mapping and localization, each with the stamp of its first scan. |
 | `loaded_map` | `path` and `hash` of the map the run started in, if any. |
 | `counts` | Poses, map points, keyframes, odometry edges, loop closures, images. |
-| `format_version` | 2. Runs of version 1, whose `map.ply` has no normals, are still read; another version is refused. |
+| `format_version` | 3. Runs of versions 1 (a `map.ply` without normals) and 2 (never a `recording.pbscan`) are still read; another version is refused. |
 
 Reading a run back:
 
@@ -968,15 +974,16 @@ Reading a run back:
   `run_viewer/README.md`.
 - `--map <folder>` (or `localization.map`) localizes in the run's `map.ply`.
 - `dense_cloud <folder> -o dense.ply` makes its dense cloud, from the run's
-  configuration, trajectory and recording; for a live run, give the recording
-  after the folder ("Dense point cloud from a trajectory").
+  configuration, trajectory and raw data. A live run without raw data needs a
+  recording after the folder ("Dense point cloud from a trajectory").
+- `playback_publisher` and `bench_slam` replay its `recording.pbscan`.
 
 `runs/` is in `.gitignore`: runs show rooms, and people if they have images.
 
-### While `mslam` runs
+### Runs of a live `mslam`
 
-With `runs_folder` in its configuration a live `mslam` saves the run whenever a
-client asks, and goes on mapping:
+After its launch `mslam` waits. The viewer shows the raw LiDAR scans meanwhile, and no
+map. The runs go to the folder in the configuration:
 
 ```jsonc
 "runs_folder": "runs",   // relative to the directory mslam is started from; made if it does not exist
@@ -985,38 +992,54 @@ client asks, and goes on mapping:
 Started from the repository root, that is its `runs/`. `mslam` logs the full path at
 the start.
 
-The viewer (`client/`) then has a **Save run** button next to Start, Stop and
-Reset, with one line under it: the folder being saved, saved, or why it failed
-(`client/README.md`). Without the viewer, from `client/`:
+- **Start** makes a folder and begins the run. The folder is named
+  `<prefix>_<local time>`, for example `kitchen_2026-12-25_16-43-55`. The prefix is
+  what you typed under "Folder prefix" in the viewer, or `scan`. Blanks become `-`,
+  and a `/` is refused.
+- **Stop** ends the run, saves it and clears the screen. The next Start waits until
+  the run is saved: less than a second indoors, about 15 s for a large outdoor map on
+  a Pi 5. Wait for "Saved" before you switch the machine off.
+- **Ctrl-C or `docker stop`** during a run saves it like Stop. The program exits with
+  1 if that fails. A second Ctrl-C does not wait.
+- **Raw sensor data (.pbscan)** is a checkbox in the viewer, off by default and free
+  only while no run is going on. With it `dense_cloud` needs nothing but the folder,
+  and the run can be made again. `--save-run` always stores it.
+  - It takes about 3.5 MB per second with the camera, 13 GB per hour (9.4 GB without).
+    There is no limit.
+  - It has every scan that arrived, also those the SLAM had no time for.
+  - The SLAM never waits for the disk. If the disk is too slow, about 18 s are kept in
+    memory, then the oldest samples are lost.
+  - If the disk is full, the recording ends there. The run goes on, but then there is
+    usually no room to save it, and the folder stays without a `run.json`.
+  - If the power fails during a run, the raw data is all that is left of it. About the
+    last second is missing, because `mslam` has the file written to the disk once a
+    second. While other programs keep the disk busy it can be more than ten seconds.
+  - Such a recording may end in the middle of a sample. `bench_slam`, `dense_cloud`,
+    `register_scans` and `playback_publisher` read it up to the last whole one and print a
+    warning with the number of bytes they left out.
+  - What is missing is in the log and, after Stop, in the viewer.
+- **Without `runs_folder`** nothing is saved, and the viewer says so during the run.
+- **At launch** `mslam` refuses a folder it cannot make, a path that begins with
+  `~` (nothing expands it), and a configuration that cannot be saved
+  (`points_per_second` 0 or the LiDAR off).
+- **Memory:** with `"camera": true` a run keeps one image per keyframe until it is
+  saved.
+- **Disk:** the port has no authentication, so whoever reaches it can start runs that
+  fill the disk.
+
+Without the viewer, from `client/`:
 
 ```bash
 uv run python -c '
 import grpc
 from proto_gen import slam_pb2, slam_pb2_grpc
 slam = slam_pb2_grpc.SlamServiceStub(grpc.insecure_channel("127.0.0.1:50052"))
-print(slam.SaveRun(slam_pb2.Empty()).folder)'
+slam.Start(slam_pb2.StartRequest(raw_data=True))
+print(slam.GetStatus(slam_pb2.Empty()).run.folder)'
 ```
 
-- **Name and result.** Each save is a new folder in `runs_folder`, named after the
-  local time: `2026-12-25_16-43-55`. `SaveRun` returns the name at once, and `save`
-  in `GetStatus` tells how it goes: `SAVE_STATE_SAVING`, then `SAVE_STATE_SAVED`, or
-  `SAVE_STATE_FAILED` with the reason, for example that no scan has a pose yet.
-- **What is in it.** The run as if it had been stopped at that moment, but for the
-  loop closures of the newest keyframe: they are looked for when it is complete. The
-  viewer does not show them at that moment either.
-- **The run goes on** as if nobody had saved. A Reset sent after a save waits until
-  the run is copied, so "save, then reset" loses nothing.
-- **One at a time,** whoever asks: the next one is refused until the folder is
-  written.
-- **Ctrl-C during a save:** `mslam` completes it before it ends, and exits with 1 if
-  it fails. A second Ctrl-C does not wait.
-- **At the start** `mslam` refuses a folder it cannot make, a path that begins with
-  `~` (nothing expands it), and a configuration that cannot be saved
-  (`points_per_second` 0 or the LiDAR off).
-- **Memory:** with `"camera": true` it then keeps one image per keyframe from the
-  start, whether anybody saves or not.
-- **Disk:** the port has no authentication, so whoever can reset the run can also
-  save it, as often as they like.
+`Stop` ends the run in the same way. `run` in `GetStatus` tells how it goes:
+`RUN_STATE_SAVING`, then `RUN_STATE_SAVED`, or `RUN_STATE_FAILED` with the reason.
 
 ## Browser viewer
 
@@ -1082,11 +1105,11 @@ doubled (0.36 to 0.72 mm).
 
 Where they show:
 
-- **gRPC:** `GetStatus`, `SlamStatus.trust` (m and rad). Absent until the first
-  registered scan, after a reset, and in localization unless Tracking.
+- **gRPC:** `GetStatus`, `SlamStatus.trust` (m and rad). Absent without a run, until
+  its first registered scan, and in localization unless Tracking.
 - **Viewer:** the Trust row (`client/README.md`).
 - **Log:** a warning when the flag is set and an info line when it clears; one
-  line per scan at debug; at exit `Trust, whole run: ...`.
+  line per scan at debug; at the end of a run `Trust, whole run: ...`.
 - **`bench_slam`:** the `trust:` line (mean and largest sigmas, scans with too
   little structure) and the last columns of `--trajectory`: `position_sigma_mm,
   rotation_sigma_mrad, poorly_constrained`.
@@ -1190,9 +1213,9 @@ its voxel and distance options and the deskew mode it applied):
 
 ```bash
 cmake --build --preset build-gcc --target bench_slam dense_cloud
-# from a saved run of a replay: the folder is all it needs
+# from a saved run: the folder is all it needs
 build/gcc/dense_cloud runs/garden -o dense.ply
-# from a saved live run: the folder and the recording
+# from a live run without raw data: the folder and a recording made beside it
 build/gcc/dense_cloud runs/house house.pbscan -o dense.ply
 ```
 
@@ -1212,12 +1235,14 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
 ```
 
 - **From a run folder** (see "Saving a run") the configuration with its
-  overrides, the trajectory and the recording are the run's. The recording's path
-  is as it was typed, so if it moved, or you are in another directory, give it as
-  second argument. Its hash must be the run's. A live run has no recording to
-  compare with: the argument is required, and a warning says that it was not
-  checked. `-c`, `-t`, `--no-deskew` and `--deskew-translation` are refused with a
-  folder, so the deskew is always that of the run; the other options stay.
+  overrides, the trajectory and the recording are the run's.
+  - A live run has its recording in the folder if its raw data was stored. If not,
+    give one as second argument; a warning says that it was not checked.
+  - The recording of a replay is where it was, by its path as typed. If it moved, or
+    you are in another directory, give it as second argument. Its hash must be the
+    run's.
+  - `-c`, `-t`, `--no-deskew` and `--deskew-translation` are refused with a folder, so
+    the deskew is always that of the run; the other options stay.
 - `-c` is the config of the SLAM run that produced the trajectory, `-t` the
   trajectory and `-o` the output; with the recording they are required. From
   the config the tool takes what the pipeline uses to pair IMU samples with
@@ -1236,8 +1261,8 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
     that timestamp, and a scan takes the row with exactly its header stamp. A
     missing column, a malformed number or a repeated timestamp is an error
     naming the line.
-  - **TUM** (`bench_slam --tum`, `mslam -t`, or another tool's file in the same
-    format, not run through `evo` here): the stamp is the time of the scan's
+  - **TUM** (`bench_slam --tum`, the `trajectory.tum` of a run, or another tool's file
+    in the same format, not run through `evo` here): the stamp is the time of the scan's
     LAST point, so a scan takes the row with exactly its end, else the nearest
     row within `--max-time-diff <ms>` (default 1, so a file whose stamps another
     tool rounded still works). A row serves one scan only (the nearest unused
@@ -1335,8 +1360,9 @@ build/gcc/dense_cloud -c config/mslam.jsonc -t traj.csv -o dense.ply \
 ### Colours from the camera
 
 With `--color` the points get their colour from the camera images, if the
-recording has camera frames (`remote_recorder` records them). The PLY then has
-`red green blue` beside the intensity, and the browser viewer opens it in colour:
+recording has camera frames (the raw data of a run has them if the camera was on,
+and so has a recording of `remote_recorder`). The PLY then has `red green blue`
+beside the intensity, and the browser viewer opens it in colour:
 
 ```bash
 build/gcc/dense_cloud runs/living --color -o color.ply
@@ -1368,16 +1394,15 @@ used are written into the PLY header.
 
 ## Trajectory export (TUM)
 
-`bench_slam --tum <out.tum>` and `mslam -t <out.tum>` write the trajectory of a
-run in the TUM format, one row per scan, in the loop-corrected map frame with
-the pose-graph strategy (the odom frame with the odometry strategy). It is the
-input for rebuilding a dense cloud from the recording offline (`dense_cloud`,
-above), and the `trajectory.tum` of a saved run ("Saving a run"). The format is
-the one `evo`'s TUM reader expects, but the file has not been run through `evo`.
+`bench_slam --tum <out.tum>` and the `trajectory.tum` of a saved run ("Saving a run")
+have the trajectory in the TUM format, one row per scan, in the loop-corrected map
+frame with the pose-graph strategy (the odom frame with the odometry strategy). It is
+the input for rebuilding a dense cloud from the recording offline (`dense_cloud`,
+above). The format is the one `evo`'s TUM reader expects, but the file has not been
+run through `evo`.
 
 ```bash
 build/gcc/test/bench_slam config/mslam.jsonc test/data/living_room_garden.pbscan 1 --tum run.tum
-build/gcc/mslam -c config/mslam.jsonc -t run.tum    # written when the run stops
 ```
 
 - Format: `#` header lines, then `t x y z qx qy qz qw` per line, exactly 8
@@ -1419,18 +1444,12 @@ build/gcc/mslam -c config/mslam.jsonc -t run.tum    # written when the run stops
   says which. With deskew or the IMU off, the pose is a scan average.
 - The export is refused before the run when `preprocessor.points_per_second` is
   0 (the stamp would be the first point's time) or the LiDAR is off.
-- `mslam -t` checks the path and the configuration at start. When the run
-  stops (SIGINT or SIGTERM) it puts both signals back to their default (a
-  second Ctrl-C kills the process), calls `SlamPipeline::finish()` (the open
-  keyframe joins the graph and may close a loop, and viewers get the whole map
-  again) and writes the file. `docker stop` gives the process 10 s before
-  SIGKILL, and a killed process writes nothing. A Reset clears the records, so
-  the file holds the scans since the last one; a Reset requested just before the
-  stop is not applied. The records grow by about 150 bytes per scan (about 12 MB
-  per hour).
+- It is written when the run has ended: `SlamPipeline::finish()` lets the open
+  keyframe join the graph first, which may close a loop. Until then the records take
+  about 150 bytes per scan in memory (about 12 MB per hour).
 - A live run can drop scans, so the file has no row for them. The reference
-  path is to record the sensor (`remote_recorder`, see "Recording") and run
-  `bench_slam --tum` on the recording, which is deterministic.
+  path is to run `bench_slam --tum` on the run's raw data ("Saving a run"), which is
+  deterministic.
 
 ## Continuous integration
 
@@ -1579,20 +1598,6 @@ with the images of the recording if it has any, and prints a line `run: <folder>
 poses=... map_points=... keyframes=... loop_closures=... images=...`. The other
 options stay as they are and can be given with it.
 
-`--save-run-at <scan>=<folder>[,<scan>=<folder>...]` saves the run as it is before
-the given processed scans (1-based, increasing), while the replay goes on (last run
-only). It changes nothing in the run. Each save prints a line `run at <scan>:
-<folder> ...` with the same counts and `copy_ms`, the time the SLAM thread needed
-for it: a thread of its own writes the files. Such a folder is a run like any
-other. It is what the run would have left if it had stopped there, but for the loop
-closures of the newest keyframe, which are looked for only when that one is
-complete.
-
-```bash
-build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc \
-    test/data/living_room_garden.pbscan 1 --save-run-at 400=runs/half,1000=runs/most
-```
-
 `--deskew-translation <on|off>` overrides `preprocessor.deskew_translation`
 (see "Deskew"; the config's own value is on unless the key says `false`,
 whenever `deskew`, `imu` and `points_per_second` allow it, so `off` is what
@@ -1731,6 +1736,21 @@ Other options:
   commit, minimum times, pose), to follow the timings from one change to the
   next.
 
+### Stress-testing saved runs
+
+`test/bench_runs.py` (Linux only) runs the real `mslam` with `playback_publisher` as the
+sensor and compares the raw data of every run with what was played, sample by sample. It
+does so at real speed and above, on a busy disk, on a full one, in many short runs and
+after a kill. Its docstring lists the scenarios, the columns and when it exits with 1.
+
+```bash
+uv run --project client python test/bench_runs.py --config config/mslam.jsonc --bin build/gcc \
+    --recording /dev/shm/living-room-with-camera.pbscan --dir /mnt/sd/bench
+```
+
+`--dir` is a folder on the disk to test. Keep the recording off that disk. Results from a
+Pi 5: `docs/board_benchmarks.md`, "Third benchmark".
+
 ### `bench_coverage`: how much of each scan lies on a map
 
 `bench_coverage` (a diagnostic, not registered with CTest, built by default:
@@ -1823,16 +1843,17 @@ arriving, for example a paused `playback_publisher`), `SENSOR_LINK_DISCONNECTED`
 the last scan and IMU sample (-1 if none yet). The Python viewer shows it as a
 second LED below the connection LED (see `client/README.md`).
 
-It also reports the mode (`mode`: `SLAM_MODE_MAPPING` or
-`SLAM_MODE_LOCALIZATION`; the server learns it from `ISlamOutput::updateMode`,
-which the pipeline calls once at construction in every mode) and the
-estimator: `strategy` (`SLAM_STRATEGY_ODOMETRY` or
-`SLAM_STRATEGY_POSE_GRAPH`) and, for the pose graph, `graph_version` (increases
-with every result of the back end), `keyframes` and `loop_closures` (accepted
-loop edges); all 0 for odometry. The viewer picks `StreamKeyframes` instead of
-`StreamMap` when the strategy is `POSE_GRAPH`, and shows the two counts below
-the LEDs. `trust` says how far the latest pose can be trusted ("Trust in the
-pose").
+It also reports the mode (`mode`: `SLAM_MODE_MAPPING` or `SLAM_MODE_LOCALIZATION`;
+the server learns it from `ISlamOutput::updateMode`, which the pipeline calls once
+at construction in every mode) and the estimator: `strategy`
+(`SLAM_STRATEGY_ODOMETRY` or `SLAM_STRATEGY_POSE_GRAPH`) and, for the pose graph,
+`graph_version` (increases with every result of the back end), `keyframes` and
+`loop_closures` (accepted loop edges); all 0 for odometry. The viewer picks
+`StreamKeyframes` instead of `StreamMap` when the strategy is `POSE_GRAPH`, and
+shows the two counts below the LEDs. It chooses when it connects, so without a run
+`strategy` is already that of the next one; a localization start reports
+`ODOMETRY`, because its map comes through `StreamMap`. `trust` says how far the
+latest pose can be trusted ("Trust in the pose").
 
 With `"camera": true` and a remote sensor server, the server takes one camera
 stream from it, whether or not anybody watches, and serves the frames on its own
@@ -1847,16 +1868,17 @@ received and lost (sequence number gaps), the rate over about 3 s and the image
 size. The relay has its own thread and connection and takes no lock of the SLAM
 thread. Stopping the server cancels camera streams still open after 1 s.
 
-`save` is the last save of the run a client asked for (`SaveRun`, see "Saving a
-run"): its state, the folder's name and, if it failed, why. It is absent when the
-server has no `runs_folder`.
+`run` is the run that is going on, or else the last one ("Saving a run"): its `state`
+(`RUN_STATE_STOPPED`, none yet; `RUNNING`; `SAVING`; `SAVED`; `FAILED`), the name of
+its folder, whether it stores the raw data (`raw_data`), and a `message`: why it is
+not saved, or what is missing in the raw data.
 
 ## Control requests (`SetPose`, `SetMode`) and the localization status
 
 `SlamService` (`grpc/slam.proto`) has these RPCs: `GetMap` and `GetMapIncrements`
 (deprecated), `StreamMap`, `StreamKeyframes`, `GetTransformedScan`,
-`GetPose` (a stream), `Start`, `Stop`, `Reset`, `GetStatus`, `SaveRun` ("Saving a
-run"), and the two below.
+`GetPose` (a stream), `Start` and `Stop` ("Saving a run"), `GetStatus`, and the two
+below, which act on the run that is going on.
 
 - **`SetPose(x, y, [z], heading, position_sigma_m, heading_sigma_rad)`**
   (localization): a new initialization at that hint, from any state; the way out
@@ -1867,41 +1889,39 @@ run"), and the two below.
   (`SlamPipeline::setMode()`); asking for the current mode is a no-op that
   returns OK.
 
-Both return at once with a `request_id`. The ids come from one counter, from 1
-(0 is the start hints: the config's or the command line's), and increase across
-the two RPCs. The SLAM thread applies the request between two scans, also while
-processing is stopped, and does not stop (unlike `Reset`). `SlamRunner` keeps one
-pending slot per kind: the latest request wins, and a replaced one ends as
-`SUPERSEDED` and never runs. When both are pending the mode is applied first, then
-the pose, so a `SetPose` queued with a switch to mapping is refused.
+Both return at once with a `request_id`. The ids come from one counter, from 1 in
+every run (0 is the start hints: the config's or the command line's), and increase
+across the two RPCs. The SLAM thread applies the request between two scans.
+`SlamRunner` keeps one pending slot per kind: the latest request wins, and a
+replaced one ends as `SUPERSEDED` and never runs. When both are pending the mode
+is applied first, then the pose, so a `SetPose` queued with a switch to mapping is
+refused.
 
-Errors of the call itself: `UNAVAILABLE` (no control attached yet: the server
-starts before the SLAM loop does), `INVALID_ARGUMENT` (a non-finite value, a
-negative sigma, an unknown mode), `FAILED_PRECONDITION` (`SetMode` when `imu` or
-`lidar` is off in the config, `SetPose` when the server's current mode is not
-localization), checked in that order. What depends on the state the SLAM thread
-finds when it applies the request is not an error of the call: it ends in the
-status under the request id as `APPLIED`, `NO_OP`, `REFUSED` (with the reason: the
-map is still seeding, nothing published yet, not `Tracking` when leaving
-localization, a `SetPose` after a switch to mapping) or `SUPERSEDED`. `Start`,
-`Stop` and `Reset` still return OK silently when no control is attached.
+Errors of the call itself: `UNAVAILABLE` (no control attached), `INVALID_ARGUMENT`
+(a non-finite value, a negative sigma, an unknown mode), `FAILED_PRECONDITION` (no
+run is going on, `SetMode` when `imu` or `lidar` is off in the config, `SetPose`
+when the server's current mode is not localization), checked in that order. What
+depends on the state the SLAM thread finds when it applies the request is not an
+error of the call: it ends in the status under the request id as `APPLIED`,
+`NO_OP`, `REFUSED` (with the reason: the map is still seeding, nothing published
+yet, not `Tracking` when leaving localization, a `SetPose` after a switch to
+mapping) or `SUPERSEDED`.
 
 `GetStatus` carries the localization status (`SlamStatus.localization`, absent
-from a server that has not published one, an old server; its state is then
-`UNKNOWN`; a localization start and a mapping start both publish it at once, with
-the mode `mapping` and the state `UNKNOWN` in a mapping start, so the viewer's mode
-controls show from the start), which the
-pipeline publishes through `ISlamOutput::updateLocalizationStatus()` once per
-scan in localization and at every change: the `state`; `last_request` and the
-last 8 `recent_requests` with their results; the `episode_request_id`, the id of
-the `SetPose` whose hint the current initialization came from (0 for the start
+without a run; its state is then `UNKNOWN`; a localization start and a mapping
+start both publish it at once, with the mode `mapping` and the state `UNKNOWN` in
+a mapping start, so the viewer shows its mode controls as soon as a run starts),
+which the pipeline publishes through `ISlamOutput::updateLocalizationStatus()`
+once per scan in localization and at every change: the `state`; `last_request` and
+the last 8 `recent_requests` with their results; the `episode_request_id`, the id
+of the `SetPose` whose hint the current initialization came from (0 for the start
 hints), so a client matches "accepted" or "`HIGH_RMS`" to its request; the last
-alignment (reason, matched fraction, RMS, uniqueness, the two information
-values) and the last tracking fit; the frozen map's points and voxels; and the
-counters (windows aligned since the hint, scans in `Lost`, `Lost` runs, the
-longest). `Pose3D` carries `localization_state` and `mode`, stamped from the last
-status (`UNKNOWN` and mapping outside localization); a pose goes out per IMU
-sample and the state changes per scan, so the stamp can lag by one scan.
+alignment (reason, matched fraction, RMS, uniqueness, the two information values)
+and the last tracking fit; the frozen map's points and voxels; and the counters
+(windows aligned since the hint, scans in `Lost`, `Lost` runs, the longest).
+`Pose3D` carries `localization_state` and `mode`, stamped from the last status
+(`UNKNOWN` and mapping outside localization); a pose goes out per IMU sample and
+the state changes per scan, so the stamp can lag by one scan.
 
 **Clients (`client/`).** `client/tools/set_pose.py` and
 `client/tools/set_mode.py` send the two requests and poll `GetStatus` until the
@@ -1944,8 +1964,8 @@ gRPC's default 4 MiB client limit at about 320,000 points) and
   epoch is the server's current one the stream continues from that offset (an
   offset past the end is clamped to the end); otherwise `start_offset` is
   ignored and the stream starts at 0. Epochs are never 0, differ between server
-  processes and change on every SLAM reset.
-- **Reset**: every open stream announces it at once with an empty chunk carrying
+  processes and change when a run ends or its whole map is sent again (a loop closure).
+- **New epoch**: every open stream announces it at once with an empty chunk carrying
   the new epoch and offsets 0, then continues from 0. A client that sees a chunk
   with an epoch other than the one it holds discards its local map.
 
@@ -1977,12 +1997,12 @@ announces its epoch and stays silent. The contract follows `StreamMap`:
   after a client resumes. A slow client may skip intermediate tables but always
   gets the latest. A table never mentions a keyframe the stream has not sent
   yet.
-- The first message of every stream, and again after a reset, is
-  `KeyframeEpoch{epoch}`: the client drops every keyframe it holds when the
-  epoch differs from its own. Epochs are never 0, differ between server
-  processes and change only on a SLAM **reset**. This epoch is **not** the
-  `StreamMap` epoch: that one also changes whenever the pipeline re-sends the
-  point map after an optimization, while the keyframes stay valid.
+- The first message of every stream, and again when the epoch changes, is
+  `KeyframeEpoch{epoch}`: the client drops every keyframe it holds when the epoch
+  differs from its own. Epochs are never 0, differ between server processes and
+  change when a run ends or is switched from localization to mapping. This epoch
+  is **not** the `StreamMap` epoch: that one also changes whenever the pipeline
+  re-sends the point map after an optimization, while the keyframes stay valid.
 - **Resume**: send the `epoch` and the next id you need
   (`KeyframeStreamRequest{epoch, next_keyframe_id}`). If the epoch is the
   server's current one the stream continues from that id (past the end is

@@ -123,33 +123,4 @@ TEST(PoseGraphPublisher, TheBackgroundKeyframesOffsetTheBackEndsIds) {
   EXPECT_EQ(f.output.take(), (Calls{"keyframe 2", "status 1"}));
 }
 
-TEST(PoseGraphPublisher, ResetForgetsWhatWasSent) {
-  PublisherFixture f;
-  f.background = {PublisherFixture::cloud(5)};
-  auto publisher = f.make();
-  publisher.publishBackgroundKeyframes();
-  f.output.take();
-
-  publisher.reset();
-  EXPECT_EQ(publisher.backgroundKeyframes(), 0U);
-  EXPECT_EQ(f.output.take(), (Calls{"status 0"}));
-}
-
-TEST(PoseGraphPublisher, TheOriginKeyframeIsSealedAfterTheAskedNumberOfScans) {
-  PublisherFixture f;
-  auto publisher = f.make();
-  publisher.sealOriginAfter(2);
-
-  f.addScan(publisher);
-  publisher.sealOriginIfDue();
-  EXPECT_EQ(publisher.backend().sealedKeyframes(), 0U);
-  f.addScan(publisher);
-  publisher.sealOriginIfDue();
-  EXPECT_EQ(publisher.backend().sealedKeyframes(), 1U);
-  // Once only.
-  f.addScan(publisher);
-  publisher.sealOriginIfDue();
-  EXPECT_EQ(publisher.backend().sealedKeyframes(), 1U);
-}
-
 } // namespace

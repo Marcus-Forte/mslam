@@ -208,10 +208,10 @@ def test_leaves_everything_but_run_json_to_rerun(run_folder: Path, path: str) ->
 
 
 def test_says_why_it_refuses_a_run(run_folder: Path) -> None:
-    edit_info(run_folder, format_version=3)
+    edit_info(run_folder, format_version=4)
     result = run_program("rerun-importer-mslam", run_folder / "run.json")
     assert (result.returncode, result.stdout) == (1, b"")
-    assert b"format version 3, this program reads 1 and 2" in result.stderr
+    assert b"format version 4, this program reads 1 to 3" in result.stderr
 
 
 def test_a_calibration_that_does_not_fit_is_no_reason_to_refuse_the_run(run_folder: Path) -> None:

@@ -51,6 +51,8 @@ services:
         MSLAM_COMMIT: ${MSLAM_COMMIT:-}
     init: true
     restart: unless-stopped
+    # A run that is going on is saved first, into runs/ next to this file.
+    stop_grace_period: 2m
     network_mode: host
     volumes:
       - "./config/:/config"

@@ -128,18 +128,20 @@ sensors::SensorLink toGRPC(SensorLink link) {
   return sensors::SENSOR_LINK_UNKNOWN;
 }
 
-sensors::SaveState toGRPC(SaveState state) {
+sensors::RunState toGRPC(RunState state) {
   switch (state) {
-  case SaveState::Saving:
-    return sensors::SAVE_STATE_SAVING;
-  case SaveState::Saved:
-    return sensors::SAVE_STATE_SAVED;
-  case SaveState::Failed:
-    return sensors::SAVE_STATE_FAILED;
-  case SaveState::None:
+  case RunState::Running:
+    return sensors::RUN_STATE_RUNNING;
+  case RunState::Saving:
+    return sensors::RUN_STATE_SAVING;
+  case RunState::Saved:
+    return sensors::RUN_STATE_SAVED;
+  case RunState::Failed:
+    return sensors::RUN_STATE_FAILED;
+  case RunState::Stopped:
     break;
   }
-  return sensors::SAVE_STATE_NONE;
+  return sensors::RUN_STATE_STOPPED;
 }
 
 sensors::CameraFeed toGRPC(CameraFeed feed) {
@@ -228,10 +230,11 @@ void fill(sensors::CameraStatus *out, const CameraStatus &status) {
   out->set_height(status.height);
 }
 
-void fill(sensors::SaveStatus *out, const SaveStatus &status) {
+void fill(sensors::RunStatus *out, const RunStatus &status) {
   out->set_state(toGRPC(status.state));
   out->set_folder(status.folder);
-  out->set_error(status.error);
+  out->set_raw_data(status.raw_data);
+  out->set_message(status.message);
 }
 
 void fill(sensors::SlamStatus *out, const GraphStatus &status) {

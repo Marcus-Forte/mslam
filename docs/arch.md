@@ -1,10 +1,10 @@
 # mslam architecture
 
 The main runtime structure: the estimator (`Slam`), the per-scan sequence
-(`SlamPipeline`), the live loop (`SlamRunner`), the map (`IMap`) and the gRPC
-endpoint (`SlamServer`). Then one section per subject: scan data flow, time,
-deskew, IMU fusion, trust, threads, pose graph, trajectory export, saved runs,
-localization, switching.
+(`SlamPipeline`), the live loop (`SlamRunner`), the runs of the live program
+(`LiveRuns`), the map (`IMap`) and the gRPC endpoint (`SlamServer`). Then one
+section per subject: scan data flow, time, deskew, IMU fusion, trust, threads,
+pose graph, trajectory export, live runs, saved runs, localization, switching.
 
 At a high level:
 - `Slam` is the state estimator: `Predict` (IMU dead reckoning) and `Update`
@@ -14,20 +14,22 @@ At a high level:
   preprocess the scan, `Slam::Update`, insert into the map(s) and
   publish to an `ISlamOutput`. The live loop and the offline benchmark
   (`bench_slam`) both call it, so they run the same code.
-- `SlamRunner` is the live loop: it pulls scans and IMU samples from the
-  sensors (`SensorInput`) and feeds the pipeline. It implements `ISlamControl`;
-  start / stop / reset requests may come from any thread and are applied by the
-  loop thread between two scans. Stopping is a flag passed to `run()`;
-  `src/main.cc` owns the signal handlers. In remote mode `src/main.cc` asks the
-  sensor server for an IMU queue of 1000 (the depth of `SensorInput`'s IMU
-  buffer, `SensorInputOptions::max_queued_imus`; about 5 s at 200 Hz, so a link
-  stall shorter than that costs no IMU sample) and a scan queue of 5
+- `SlamRunner` is the live loop of one run: it pulls scans and IMU samples from
+  the sensors (`SensorInput`) and feeds the pipeline, until its `stop()` or the
+  program's end. In remote mode `src/main.cc` asks the sensor server for an IMU
+  queue of 1000 (the depth of `SensorInput`'s IMU buffer,
+  `SensorInputOptions::max_queued_imus`; about 5 s at 200 Hz, so a link stall
+  shorter than that costs no IMU sample) and a scan queue of 5
   (`k_remote_scan_queue`; `SensorInput` itself keeps only the newest scan,
   `max_queued_scans` 1, and the comment in `main.cc` says a deeper queue is
   discarded on arrival, which disagrees with the 5: an open point).
+- `LiveRuns` (library `slam_live`) owns the runs of the live program: it waits for
+  Start, makes the estimator, the pipeline and the runner of each run, and has the
+  run saved at Stop. `src/main.cc` wires it and owns the signal handlers. See "Live
+  runs".
 - `SlamServer` implements `ISlamOutput` (the pipeline publishes pose, scan and
-  map increment to it) and forwards the control RPCs to an `ISlamControl`.
-  Neither the pipeline nor the runner depend on the server. Its two resumable
+  map increment to it) and forwards the control RPCs to an `ISlamControl`, which is
+  `LiveRuns`. The pipeline and `LiveRuns` do not depend on it. Its two resumable
   streams are classes of their own, each with its data, lock and epoch:
   `MapStream` and `KeyframeStream`.
 - `CameraRelay` (config `camera`, remote sensor server only) is an
@@ -35,9 +37,8 @@ At a high level:
   layers: `SlamServer` serves it with msensor's `CameraServiceImpl` on the same
   port and reads its `ICameraStatus` for `GetStatus`. It has its own reader
   thread and connection, one subscription whatever the number of viewers. The
-  SLAM thread takes nothing from it, unless the run can be saved (`--save-run` or
-  `runs_folder`): then `SlamRunner` polls a subscription of its own for the images
-  of the keyframes ("Saved runs").
+  SLAM thread takes nothing from it, unless the run is saved: then `SlamRunner` polls
+  a subscription of its own for the images of the keyframes ("Saved runs").
 - In localization (`slam.mode`, readme "Localization") the pipeline also owns a
   `Localizer`: a state machine with no I/O that holds a `LocalizationMap` (the
   loaded map, frozen) and an `IInitialAligner`, and decides when the estimator may
@@ -46,9 +47,7 @@ At a high level:
 - With the pose-graph strategy the pipeline owns a `PoseGraphPublisher`: the back
   end (`PoseGraphBackend`), the correction it gives to everything published, and
   the record of what the output already has. See "Pose-graph strategy".
-- The library `slam_run` saves a run as one folder: `RunWriter` writes the files,
-  `RunSaver` has them written on a thread of its own, also while the run goes on,
-  `RequestedSaves` makes the folders of the saves clients ask for, and
+- The library `slam_run` saves a run as one folder: `RunWriter` writes the files and
   `RunFolder.hh` reads them back. See "Saved runs".
 - `VoxelHashMap` is the `IMap` implementation. Its points live in one contiguous
   pool, one fixed-size chunk per voxel, behind a `tsl::robin_map`. Beside each
@@ -121,15 +120,17 @@ class PoseGraphBackend {
 class KeyframeImages {
 	one camera frame per keyframe
 }
+class LiveRuns {
+	a run from Start to Stop
+}
 class RunWriter {
 	a run as one folder
 }
-class RunSaver
-class RequestedSaves {
-	saves clients ask for
-}
-class IRunSaving {
+class RawSensorSink {
 	<<interface>>
+}
+class SensorRecording {
+	raw data of a run
 }
 class Localizer {
 	state machine
@@ -156,8 +157,14 @@ class CameraRelay
 
 SlamRunner *-- SensorInput
 SlamRunner --> SlamPipeline : feeds
-ISlamControl <|.. SlamRunner
-SlamRunner ..> RunSaver : save point, between two scans
+SlamRunner --> RawSensorSink : every sample
+ISlamControl <|.. LiveRuns
+LiveRuns *-- SlamRunner : one per run
+LiveRuns *-- SlamPipeline : one per run
+LiveRuns *-- SensorRecording : if asked for
+LiveRuns --> RunWriter : saves the run
+LiveRuns --> ISlamOutput : raw scans between runs
+RawSensorSink <|.. SensorRecording
 SlamPipeline *-- ImuScanSynchronizer
 SlamPipeline *-- Preprocessor
 SlamPipeline *-- TrustMonitor
@@ -166,10 +173,6 @@ SlamPipeline --> IMap : inserts scans (mapping only)
 SlamPipeline o-- PoseGraphPublisher : pose_graph only
 SlamPipeline o-- Localizer : localization only
 SlamPipeline *-- KeyframeImages
-RunSaver ..> SlamPipeline : copies the run
-RunSaver --> RunWriter : on its own thread
-IRunSaving <|.. RequestedSaves
-RequestedSaves *-- RunSaver
 SlamPipeline --> ISlamOutput : publishes
 PoseGraphPublisher *-- PoseGraphBackend
 PoseGraphPublisher --> ISlamOutput : keyframes, map re-sends
@@ -184,8 +187,7 @@ Localizer --> IInitialAligner : first alignment
 IInitialAligner <|.. InitialAligner
 LocalizationMap *-- VoxelHashMap
 ISlamOutput <|.. SlamServer
-SlamServer --> ISlamControl : control RPCs
-SlamServer --> IRunSaving : SaveRun, GetStatus
+SlamServer --> ISlamControl : control RPCs, state of the run
 SlamServer *-- MapStream
 SlamServer *-- KeyframeStream
 SlamServer --> CameraRelay : serves its frames
@@ -347,7 +349,7 @@ without them is an error, and the default of a hand-built
     angles (the only use of that orientation: the deskew integrates its own
     SO(3)). `translate` is true only if the previous registered scan went
     through the IMU path (preintegration or dead reckoning); it is false for
-    the first scan after the seed scans, after a reset, after a LiDAR-only scan
+    the first scan after the seed scans, after a LiDAR-only scan
     (whose `ResetImuPreintegration` zeroes the velocity) and with the IMU off,
     and the scan is then deskewed by rotation only (bias still subtracted).
     `|v|` is limited to `kMaxDeskewSpeed` (20 m/s) and the clamps counted. A
@@ -464,8 +466,8 @@ structure = smallest eigenvalue of H's translation block / m; of its rotation bl
 seeds; localization: Tracking only) to a `TrustMonitor`, which applies the
 3-of-the-last-5 rule, logs, and counts for the run's summary in constant memory.
 The result is a `PoseTrust` (two sigmas and the flag) and goes out through
-`ISlamOutput::updateTrust()`, on the SLAM thread, as a `std::optional`: empty at a
-reset and for every localized scan that does not end in Tracking. `SlamServer`
+`ISlamOutput::updateTrust()`, on the SLAM thread, as a `std::optional`: empty at the
+end of a run and for every localized scan that does not end in Tracking. `SlamServer`
 serves it as `SlamStatus.trust`. User guide: readme, "Trust in the pose".
 
 Until 2026-12-23 there was a larger confidence subsystem: shares and consistency
@@ -480,17 +482,18 @@ The trust numbers stay the scan's.
 
 ## Threads and control
 
-- The SLAM thread runs `SlamRunner::run`. It is the only thread that touches
-  `Slam`, the maps and the pipeline.
-- gRPC handler threads call `SlamServer::Start/Stop/Reset`, which call the
-  runner's `ISlamControl`. `startProcessing`/`stopProcessing` set an atomic
-  flag; `requestReset` stops processing and posts a request that the loop
-  applies before the next scan (`SlamPipeline::reset`, which clears the pose,
-  both maps and the server's accumulated map history). Nothing clears the map
-  or state from another thread.
+- The SLAM thread runs `LiveRuns::run`, and in it the `SlamRunner::run` of each run.
+  It is the only thread that touches `Slam`, the maps, the pipeline and
+  `ISlamOutput`.
+- gRPC handler threads call `SlamServer`'s `Start`, `Stop` and `GetStatus`, which call
+  the `ISlamControl`. `startRun()` makes the folder on the handler's own thread and
+  hands the run to the SLAM thread. So a folder that cannot be made is the
+  answer to the call, and a mount that hangs holds up nobody else. `stopRun()` only
+  sets the state; one that comes while the run is still starting is not lost. The mutex
+  of the state is never held during file work or while the pipeline runs.
 - `SetPose` and `SetMode` (`requestSetPose`, `requestSetMode`) return a request
-  id at once and are applied by the loop between two scans, also while stopped,
-  without stopping. The runner holds one pending slot per kind under a mutex
+  id at once and are applied by the loop between two scans; without a run they are
+  refused. The runner holds one pending slot per kind under a mutex
   (never held while the pipeline runs): the latest request wins, the replaced
   id is reported to the pipeline as superseded, and when both are pending the
   mode is applied first. The pipeline (`applyModeRequest`, `setPose`,
@@ -508,16 +511,12 @@ The trust numbers stay the scan's.
   copies chunk pointers under the mutex (a bounded number at a time) and concatenates and
   writes outside it, and `reset()` bumps the epoch in O(1) so open streams
   announce it; see the readme.
-- A save of the run takes its copy at the loop's save point
-  (`SlamRunnerOptions::save_point`): between two scans, also while stopped. A Reset
-  asked for after a save waits until the copy is taken; nothing else waits for it
-  ("Saved runs").
-- With a camera and a run that can be saved (`--save-run` or `runs_folder`) the
-  loop also takes the queued camera frames, each time round, before the save point
-  (`SlamRunnerOptions::camera`, an msensor `Subscription` that holds 64). It never
-  waits for one, and a slow viewer cannot reach it: every viewer has a subscription
-  of its own. While processing is stopped the frames are dropped, as the scans are.
-  Frames the queue lost are reported when the run ends.
+- The raw sensor data of a run is written by a thread of its own ("Live runs"). The
+  sensor callbacks only put each sample into its queue.
+- With a camera and a run that is saved the loop also takes the queued camera frames,
+  each time round (`SlamRunnerOptions::camera`, an msensor `Subscription` that holds
+  64). It never waits for one, and a slow viewer cannot reach it: every viewer has a
+  subscription of its own. Frames the queue lost are reported when the run ends.
 
 ## Pose-graph strategy
 
@@ -559,7 +558,7 @@ sealed:
   each voxel it owns (the rule of `VoxelHashMap::addScan`) in arrival order, and
   keeps filling its voxels until N while it is open. Sealing freezes its voxels,
   filled or not, and a later keyframe never refills them. Everything published
-  (the keyframe stream, the `StreamMap` re-send, `--save-map`) is this cloud, so
+  (the keyframe stream, the `StreamMap` re-send, `map.ply`) is this cloud, so
   the published map has each voxel owned once and at most N points in it. The
   view stays one centroid per voxel, so loop verification does not depend on N.
 `onScan` returns what this scan added to the open keyframe's owned voxels (one
@@ -575,10 +574,7 @@ is the **origin keyframe**: the pipeline calls `sealOpenKeyframe()` after the
 last seed scan, so keyframe 0 is exactly the seed scans at the identity pose
 (the gauge), in the graph and published before the first registered scan, and the
 next scan opens keyframe 1. The interval trigger is ignored for seed scans, so a
-short `keyframe_max_interval_s` cannot split them. After a reset there are no
-seed scans (see "Reset."), so the pipeline counts `kInitScans` scans and seals
-keyframe 0 then, unless the motion or the interval already sealed it: without
-that a still sensor's map would not be published. The back end gets each scan
+short `keyframe_max_interval_s` cannot split them. The back end gets each scan
 with the time of its last point, the registration time (see "Time convention").
 
 **Loop closure.** When a keyframe is sealed it gets an odometry edge from its
@@ -641,20 +637,22 @@ see one epoch change and then the corrected map. Keyframes queued in the worker
 at that moment are published when their result arrives. `finish()` does a final
 re-send.
 
-**Viewer paths.** Two, chosen by `GetStatus.strategy`:
+**Viewer paths.** Two, chosen by `GetStatus.strategy` when a viewer connects. That can
+be before the first run, so `LiveRuns` publishes the strategy of the next run while
+none is going on:
 - `StreamMap` (every strategy): the re-send above. No client change; a closure
   costs the whole map once.
-- `StreamKeyframes` (pose graph): the pipeline also gives the output each
-  keyframe once (`addKeyframe(id, pose, mini_map)`, the cloud in the keyframe's
-  own frame) and, when `map_version` changed, the pose table
-  (`updateKeyframePoses`). `SlamServer` keeps the pointers and the latest table;
-  a stream sends `KeyframeAdded` per keyframe and `KeyframePoses` when the table
-  changed, so a closure moves nodes and re-sends no points. It has its own epoch,
-  bumped only by `reset()`: the map epoch also changes at every re-send, while
-  the keyframes stay valid. The open keyframe is not in the stream; the viewer's
-  live transformed scan (published in the map frame) covers the gap of up to one
-  keyframe. See the readme for the contract and `client/README.md` for the
-  viewer.
+- `StreamKeyframes` (pose graph): the pipeline also gives the output each keyframe
+  once (`addKeyframe(id, pose, mini_map)`, the cloud in the keyframe's own frame)
+  and, when `map_version` changed, the pose table (`updateKeyframePoses`).
+  `SlamServer` keeps the pointers and the latest table; a stream sends
+  `KeyframeAdded` per keyframe and `KeyframePoses` when the table changed, so a
+  closure moves nodes and re-sends no points. It has its own epoch, bumped by
+  `reset()` at the end of a run and by a switch to mapping: the map epoch also
+  changes at every re-send, while the keyframes stay valid. The open keyframe is
+  not in the stream; the viewer's live transformed scan (published in the map
+  frame) covers the gap of up to one keyframe. See the readme for the contract and
+  `client/README.md` for the viewer.
 
 ## Offline benchmark
 
@@ -662,7 +660,7 @@ re-send.
 `.pbscan` synchronously and drives `SlamPipeline` as fast as possible; see the
 readme for how to run it. `--strategy pose_graph` adds the back end's counters
 and the final pose in both frames. Camera frames are skipped, except with
-`--save-run` and `--save-run-at`.
+`--save-run`.
 
 ## Trajectory export
 
@@ -680,67 +678,71 @@ the published map; a keyframe not in the result yet gets `T_map_odom`), and
 `TumTrajectory.hh` writes and reads the TUM file. Nothing in the estimator reads
 the records, so no pose changes. Readme, "Trajectory export (TUM)".
 
+## Live runs
+
+`LiveRuns::run()` is the SLAM thread of `mslam`. It alternates between two states, and
+only Start, Stop and the end of the program change them.
+
+**Stopped.** There is no estimator and no map. A `SensorInput` with the LiDAR only
+gives the raw scans, which go out at the identity pose without their misses, through
+the same `updateTransformedScan()` as in a run.
+
+**Running.** Each run gets a start map (loaded again for a localization
+configuration), a `Slam`, a `SlamPipeline`, a `SlamRunner` and a subscription to the
+camera of its own. So nothing carries over from the run before, and no class needs a
+way to be reset. Its folder is named `<prefix>_<local time>`, with the prefix that came
+with Start, else `scan`. The mode starts as configured. A switch of the mode happens
+inside the run ("Switching modes") and does not end it.
+
+**The end of a run,** in this order: the status says `SAVING` and the loop returns, so
+no sample comes in any more; `SlamPipeline::finish()` publishes the final map; the
+recording is closed; `RunWriter::save()` writes the other files, `run.json` last;
+`ISlamOutput::reset()` clears every viewer; and only then the status says `SAVED` or
+`FAILED`. So a Start that is accepted finds everything clean. An exception ends the
+run, not the program: `FAILED`, with the reason. The end of the program is a Stop.
+
+**The status** is read, not published: `GetStatus` asks `ISlamControl::runStatus()`.
+A client that asks after its Start has returned therefore always sees the run, with the
+name of its folder.
+
+**Raw data.** `SensorRecording` is a `RawSensorSink`: `SensorInput` gives it every scan
+and IMU sample before the loop's own queue, so it also has the scans that loop drops, and
+the loop gives it the camera frames it takes. It passes them on to msensor's
+`ScanRecorder`, which writes the `recording.pbscan`. That one has a queue and threads of
+its own, so nothing here waits for the disk: a disk that cannot keep up loses the oldest
+samples, and after a write error nothing more is written (msensor's `docs/arch.md`,
+"Recordings"). What is missing is in the log and in the status. Stored data is never
+deleted: if the run cannot be saved, the recording stays in the folder, without a
+`run.json`.
+
+**A power cut** leaves only the raw data of a run, because the other files are written
+at Stop. It costs about the last second of it, because the recorder syncs the file once a
+second. The file may then end within an entry or have a hole of zeros. That is the
+reader's business: msensor's `ScanPlayer` gives every entry before the first damaged one and warns.
+
 ## Saved runs
 
-`--save-run <folder>` keeps a run as one folder (contents: readme, "Saving a
-run"). The library `slam_run` writes and reads it for `bench_slam`, `mslam` and
-`dense_cloud`; it links `slam` and `slam_io`, and neither knows of it.
+A run is saved as one folder (contents: readme, "Saving a run"). The library
+`slam_run` writes and reads it for `bench_slam`, `mslam` and `dense_cloud`; it links
+`slam` and `slam_io`, and neither knows of it.
 
-**Writing.** `RunWriter` creates the folder. `--save-run` does so before the run
-starts, so an existing one is refused before any work is done. `collectRun()` takes
-what is to be saved from the pipeline, all of one moment: `SlamPipeline::snapshot()`
-makes the trajectory, the graph and the map from one and the same result of the back
-end. What it returns owns or shares all of it, so `RunWriter::save()` can run on any
-thread. `--save-map`, `--tum` and `-t` use the same functions (`writeMapFile()`,
+**Writing.** `RunWriter` creates the folder before the run starts, so an existing one
+is refused before any work is done, and removes it again if nothing was put into it.
+`collectRun()` takes what is to be saved from the pipeline after its `finish()`: the
+trajectory, the graph and the map of one and the same result of the back end.
+`bench_slam --save-map` and `--tum` use the same functions (`writeMapFile()`,
 `writeTrajectoryFile()`). `run.json` comes last, once the file system has the
 others: it is there only if they are. After that nothing changes the folder: every
 program that writes a file asks `refuseToOverwriteRunFile()` first.
 
-**While the run goes on.** `RunSaver` saves a run without ending it, one save at a
-time. `request()`, from any thread, gives it the writer of a new folder. The SLAM
-thread calls `poll()` between two scans, which copies the run (pointers, the scan
-records, the points of the open keyframe); a thread of the saver writes it. The
-live loop calls it through its save point, so `slam` does not know `slam_run`.
-Three rules:
-
-- *A save never changes the run.* The pipeline is only read. The open keyframe is
-  copied, not closed: `PoseGraphBackend::snapshot()` appends it, with its odometry
-  edge, to a copy of the latest result. `finish()` would close it and move every
-  keyframe after it.
-- *The SLAM thread waits for nothing.* If the back end still has closed keyframes
-  to work through, `poll()` returns false and the save is taken at a later scan. So
-  a save has the loops of every closed keyframe, and does not depend on how far
-  the worker happened to be.
-- *A save is the run stopped at that scan*, byte for byte, but for the loops of the
-  open keyframe: they are looked for when it closes.
-
-Only a Reset drops data, so only a Reset waits: the loop reads the reset flag,
-then passes the save point, then resets. A save asked for before the Reset is seen
-in that order whatever the timing between the threads.
-
-**Who asks.** `mslam --save-run` saves at the end, after `finish()`, and
-`bench_slam --save-run-at` at given scans of a replay. With `runs_folder` clients ask
-a live `mslam`: `SaveRun` reaches `RequestedSaves` through the interface
-`IRunSaving`, so the server does not know `slam_run`.
-`RequestedSaves` makes the folder, named after the time, and gives its writer to a
-`RunSaver` of its own, whose `poll()` is the loop's save point. The handler returns the
-name without waiting for the copy, and `GetStatus` reads `RunSaver::status()`, which
-never waits either.
-
-Requests are taken only while the loop runs, from `open()` to `close()`: before it no
-scan has a pose, and after it nobody would take the copy. A save still under way at the
-end is completed before the program exits, and one that was not copied yet has the
-finished run. What the command line asked for is written first, and `--save-run` uses a
-`RunSaver` of its own: no client can be in its way.
-
 **Reading.** `openRun()` is the only way in. It reads `format_version` 1 (a
-`map.ply` without normals) and 2, and refuses a folder without `run.json`, of
-another version or with a missing field. `resolveMapFile()` gives the `map.ply` of a
-folder and any other path unchanged; `loadLocalizationMap()` calls it, so `mslam` and
-`bench_slam` take a folder wherever they take a map (`bench_align` and
-`bench_coverage` read a PLY themselves and need the file).
-`loadRunConfiguration()` gives the configuration of the run again, and
-`checkRecording()` compares the hash of the recording.
+`map.ply` without normals), 2 (never a `recording.pbscan`) and 3, and refuses a
+folder without `run.json`, of another version or with a missing field.
+`resolveMapFile()` gives the `map.ply` of a folder and any other path unchanged;
+`loadLocalizationMap()` calls it, so `mslam` and `bench_slam` take a folder
+wherever they take a map (`bench_align` and `bench_coverage` read a PLY themselves
+and need the file). `loadRunConfiguration()` gives the configuration of the run
+again, and `checkRecording()` compares the hash of the recording.
 
 **The configuration** of a run is the text of its file and a list of
 `ConfigOverride` (key, value, where it came from). `parseConfig()` puts the
@@ -750,7 +752,7 @@ parses both again before the run starts and refuses to save a run whose
 configuration would not come back.
 
 **Keyframes.** `SlamPipeline::runGraph()` gives the keyframes and edges of every
-mapping stretch since the last Reset. A switch to localization releases the back
+mapping stretch of the run. A switch to localization releases the back
 end, so its final graph is kept (the clouds are shared, not copied), and the ids of
 the next stretch go on from there. No edge joins two stretches.
 
@@ -789,10 +791,10 @@ Three frames occur.
   is in the LiDAR frame and unchanged; the state velocity is the LiDAR origin's,
   which is what the translation deskew needs. Absent, the samples are not
   touched, so results are bit-identical to the code before the key.
-- **Odom frame**: the frame of the estimator while mapping. `Slam::ResetPose()` puts
-  it at the identity, the first IMU sample's gravity alignment sets roll and pitch
-  (z up), and the seed scans go into the map in the raw sensor frame at the
-  identity. It is the sensor's pose at the start of the session and it drifts.
+- **Odom frame**: the frame of the estimator while mapping. `Slam` starts at the
+  identity, the first IMU sample's gravity alignment sets roll and pitch (z up), and
+  the seed scans go into the map in the raw sensor frame at the identity. It is the
+  sensor's pose at the start of the run and it drifts.
 - **Map frame**: the frame of everything published and recorded: the pose, the
   transformed scan, the map, the keyframes and the TUM rows. `T_map_odom` is the
   correction of the odom frame into it (`PoseGraphPublisher::mapFromOdom()`;
@@ -813,8 +815,7 @@ What moves between frames:
   alignment marked done, and the IMU clock put at `stamp` (the accepting scan's end,
   so the next prediction integrates exactly the interval since). `SetPose` does not
   touch the estimator: the `Localizer` goes back to Initializing with the new
-  hint, and the estimator is reset at the next acceptance (`Reset` calls
-  `ResetPose()`).
+  hint, and the estimator is reset at the next acceptance.
 - **Switch to localization, `Slam::changeFrame(T_map_odom)`.** Only when the pose
   graph has corrected the frame (`corrected()`): the state and `previous_state_`
   (pose and velocity) are re-expressed in the map frame. Biases, the preintegrator
@@ -859,16 +860,16 @@ so this is enforced in the types and not left as a convention.
 
 ### Dispatch and per-scan sequence
 
-`processSyncedScan` starts with `if (localizer_)` and calls `processLocalizedScan`;
-mapping never reaches the localization methods. `reset()` does not dispatch: it is
-the same in every mode (below). `processImu` and `processScan` are low-level entry
-points that bypass the synchronizer and cannot say when the estimator may be
-predicted, so in localization they throw `std::logic_error`; scans come in through
+`processSyncedScan` starts with `if (localizer_)` and calls
+`processLocalizedScan`; mapping never reaches the localization methods.
+`processImu` and `processScan` are low-level entry points that bypass the
+synchronizer and cannot say when the estimator may be predicted, so in
+localization they throw `std::logic_error`; scans come in through
 `processSyncedScan` (the live loop and `bench_slam` do).
 
 The synchronizer's window is always taken. Initializing: `Slam` is not touched (no
 `Predict`); the scan is preprocessed as `processScan` does (rotation-only deskew,
-since no scan was registered since the reset) and given to `Localizer::onScan` with
+since no scan was registered yet) and given to `Localizer::onScan` with
 the window's samples; on `Accepted` the estimator is reset (`Slam::resetTo`) at the
 accepted pose and the end stamp of the accepting scan. The acceptance is
 provisional: the next scan's samples must still be still (`Confirmed`), and only
@@ -883,24 +884,6 @@ published per scan, at the pose of the table in the readme ("States": the prior 
 Initializing, the estimate while Tracking or Lost, the frozen last good pose or the
 prior while waiting), and outside Tracking and Lost the pose is published once per
 scan from `Localizer::output()`.
-
-**Reset.** A reset, in any mode, starts an empty mapping run (owner's decision of
-2026-12-16). In localization `reset()` takes the frozen map back
-(`Localizer::releaseMap()`, the same object as the registration map, as in a switch
-to mapping), drops the `Localizer` and the localization-only state (acceptance
-stamps, episode request id, tracking fit, the map's path and hash), then does what a
-mapping reset does: it clears the synchronizer, the estimator, the map (now
-writable), the records, the background and the mode segments (one Mapping segment),
-starts a fresh pose-graph back end if the strategy needs one (there is none after a
-localization start), and tells the output to `reset()`, so every viewer's map and
-keyframe streams get a new epoch and clear. The output also gets `updateMode(Mapping)`
-and a status. No seed scans are run again (`init_scan_count_` is already
-`kInitScans` after a localization start). With the pose graph the origin keyframe
-is instead sealed after the first `kInitScans` registered scans (see
-"Pose-graph strategy"; a reset during seeding just finishes the seed scans).
-Before this a localization reset kept the frozen map and the epoch, and a user
-whose pose could not recover was left with a map the viewer kept showing;
-`SetPose` is the way to keep the map.
 
 **Deadline (MSLAM-REQ-005).** The requirement is about the per-scan time in
 steady state. In Initializing the synchronous alignment of the window (about 30 ms
@@ -968,7 +951,4 @@ background clouds first, then the back end's. A switch never seeds again.
 
 Small odometry increments are merged into clouds of at most 65536 points when
 they become the background, in order, so the frozen map is built the same and
-the stream does not carry hundreds of one-scan keyframes. `reset()` clears
-everything (the background, the segments, the offset and what is kept for a saved
-run included) in every mode; in localization it also leaves localization, see
-"Reset" above.
+the stream does not carry hundreds of one-scan keyframes.

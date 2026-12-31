@@ -1,14 +1,9 @@
-#include "RunSession.hh"
-
 #include "mslam/slam/SlamServer.hh"
-#include "mslam/slam/run/RequestedSaves.hh"
-#include "mslam/slam/run/RunFolder.hh"
 
 #include <Eigen/Geometry>
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <filesystem>
 #include <functional>
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>
@@ -16,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <spdlog/spdlog.h>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -31,25 +27,46 @@ mslam::PointCloud cloudOf(std::size_t count) {
   return cloud;
 }
 
+// A control with a run going on, unless a test says otherwise.
 class FakeControl final : public mslam::ISlamControl {
 public:
-  void startProcessing() override { ++starts; }
-  void stopProcessing() override { ++stops; }
-  void requestReset() override { ++resets; }
-  std::uint64_t requestSetPose(const mslam::AlignmentHint &hint,
-                               bool has_z_in) override {
+  void startRun(bool raw_data, const std::string &prefix) override {
+    if (refusal) {
+      throw std::runtime_error(*refusal);
+    }
+    starts.push_back(raw_data);
+    prefixes.push_back(prefix);
+  }
+  void stopRun() override { ++stops; }
+  mslam::RunStatus runStatus() const override { return run; }
+  std::optional<std::uint64_t> requestSetPose(const mslam::AlignmentHint &hint,
+                                              bool has_z_in) override {
+    if (!runner) {
+      return std::nullopt;
+    }
     poses.push_back(hint);
     has_z.push_back(has_z_in);
     return next_id++;
   }
-  std::uint64_t requestSetMode(mslam::SlamMode mode) override {
+  std::optional<std::uint64_t> requestSetMode(mslam::SlamMode mode) override {
+    if (!runner) {
+      return std::nullopt;
+    }
     modes.push_back(mode);
     return next_id++;
   }
   std::optional<std::string> modeSwitchUnavailable() const override {
     return unavailable;
   }
-  int starts = 0, stops = 0, resets = 0;
+  mslam::RunStatus run{.state = mslam::RunState::Running,
+                       .folder = {},
+                       .raw_data = false,
+                       .message = {}};
+  bool runner = true; ///< false: the run is still starting
+  std::optional<std::string> refusal;
+  std::vector<bool> starts;
+  std::vector<std::string> prefixes;
+  int stops = 0;
   std::uint64_t next_id = 1;
   std::vector<mslam::AlignmentHint> poses;
   std::vector<bool> has_z;
@@ -97,26 +114,81 @@ TEST_F(SlamServerTest, ResetDropsTheAccumulatedMap) {
   EXPECT_EQ(mapPointCount(), 2);
 }
 
-TEST_F(SlamServerTest, ControlRpcsAreForwardedToTheControl) {
+TEST_F(SlamServerTest, StartAndStopAreForwardedToTheControl) {
+  sensors::StartRequest start;
   sensors::Empty request;
   sensors::Empty response;
-
-  // No control attached: the RPCs are accepted and ignored.
-  EXPECT_TRUE(service().Start(nullptr, &request, &response).ok());
+  EXPECT_EQ(service().Start(nullptr, &start, &response).error_code(),
+            grpc::StatusCode::UNAVAILABLE);
+  EXPECT_EQ(service().Stop(nullptr, &request, &response).error_code(),
+            grpc::StatusCode::UNAVAILABLE);
 
   FakeControl control;
   server_.setControl(&control);
-  EXPECT_TRUE(service().Start(nullptr, &request, &response).ok());
+  EXPECT_TRUE(service().Start(nullptr, &start, &response).ok());
+  start.set_raw_data(true);
+  start.set_prefix("kitchen");
+  EXPECT_TRUE(service().Start(nullptr, &start, &response).ok());
+  EXPECT_EQ(control.starts, (std::vector<bool>{false, true}));
+  EXPECT_EQ(control.prefixes, (std::vector<std::string>{"", "kitchen"}));
   EXPECT_TRUE(service().Stop(nullptr, &request, &response).ok());
-  EXPECT_TRUE(service().Reset(nullptr, &request, &response).ok());
-  EXPECT_EQ(control.starts, 1);
   EXPECT_EQ(control.stops, 1);
-  // The server only asks; the SLAM thread performs the reset.
-  EXPECT_EQ(control.resets, 1);
 
+  control.refusal = "a run is going on";
+  const grpc::Status refused = service().Start(nullptr, &start, &response);
+  EXPECT_EQ(refused.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
+  EXPECT_EQ(refused.error_message(), "a run is going on");
   server_.setControl(nullptr);
-  EXPECT_TRUE(service().Reset(nullptr, &request, &response).ok());
-  EXPECT_EQ(control.resets, 1);
+}
+
+TEST_F(SlamServerTest, StatusHasTheRunOfTheControl) {
+  sensors::Empty request;
+  sensors::SlamStatus response;
+  ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
+  EXPECT_FALSE(response.has_run());
+
+  FakeControl control;
+  server_.setControl(&control);
+  control.run = {.state = mslam::RunState::Saved,
+                 .folder = "2026-12-30_10-00-00",
+                 .raw_data = true,
+                 .message = "3 samples lost"};
+  ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
+  EXPECT_EQ(response.run().state(), sensors::RUN_STATE_SAVED);
+  EXPECT_EQ(response.run().folder(), "2026-12-30_10-00-00");
+  EXPECT_TRUE(response.run().raw_data());
+  EXPECT_EQ(response.run().message(), "3 samples lost");
+
+  const std::pair<mslam::RunState, sensors::RunState> states[] = {
+      {mslam::RunState::Stopped, sensors::RUN_STATE_STOPPED},
+      {mslam::RunState::Running, sensors::RUN_STATE_RUNNING},
+      {mslam::RunState::Saving, sensors::RUN_STATE_SAVING},
+      {mslam::RunState::Failed, sensors::RUN_STATE_FAILED}};
+  for (const auto &[state, wire] : states) {
+    control.run.state = state;
+    ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
+    EXPECT_EQ(response.run().state(), wire);
+  }
+  server_.setControl(nullptr);
+}
+
+// The end of a run: its mode and localization status go, the strategy of the
+// next run stays.
+TEST_F(SlamServerTest, ResetClearsTheModeAndTheLocalizationButNotTheStrategy) {
+  sensors::Empty request;
+  sensors::SlamStatus response;
+  server_.updateGraphStatus({.strategy = mslam::SlamStrategy::PoseGraph});
+  server_.updateMode(mslam::SlamMode::Localization);
+  server_.updateLocalizationStatus({});
+  ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
+  ASSERT_TRUE(response.has_localization());
+
+  server_.reset();
+  response.Clear();
+  ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
+  EXPECT_EQ(response.mode(), sensors::SLAM_MODE_MAPPING);
+  EXPECT_FALSE(response.has_localization());
+  EXPECT_EQ(response.strategy(), sensors::SLAM_STRATEGY_POSE_GRAPH);
 }
 
 // ---------------------------------------------------------------------------
@@ -677,14 +749,10 @@ TEST_F(SlamServerTest, StatusFollowsUpdateMode) {
   sensors::Empty request;
   sensors::SlamStatus response;
   server_.updateMode(mslam::SlamMode::Localization);
-  ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
-  EXPECT_EQ(response.mode(), sensors::SLAM_MODE_LOCALIZATION);
-  // Independent of the graph status and of a reset.
+  // Independent of the graph status.
   server_.updateGraphStatus({});
-  server_.reset();
   ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
   EXPECT_EQ(response.mode(), sensors::SLAM_MODE_LOCALIZATION);
-  EXPECT_EQ(response.strategy(), sensors::SLAM_STRATEGY_ODOMETRY);
   server_.updateMode(mslam::SlamMode::Mapping);
   ASSERT_TRUE(service().GetStatus(nullptr, &request, &response).ok());
   EXPECT_EQ(response.mode(), sensors::SLAM_MODE_MAPPING);
@@ -792,70 +860,6 @@ TEST(SlamServerStatus, ReportsTheModeOverTheWire) {
   EXPECT_EQ(get().mode(), sensors::SLAM_MODE_LOCALIZATION);
   rs.server.updateMode(mslam::SlamMode::Mapping);
   EXPECT_EQ(get().mode(), sensors::SLAM_MODE_MAPPING);
-}
-
-grpc::Status saveRun(RunningServer &rs, sensors::SaveRunReply &reply) {
-  grpc::ClientContext context;
-  context.set_deadline(std::chrono::system_clock::now() + 5s);
-  return rs.stub->SaveRun(&context, sensors::Empty{}, &reply);
-}
-
-sensors::SlamStatus statusOf(RunningServer &rs) {
-  grpc::ClientContext context;
-  context.set_deadline(std::chrono::system_clock::now() + 5s);
-  sensors::SlamStatus status;
-  EXPECT_TRUE(rs.stub->GetStatus(&context, sensors::Empty{}, &status).ok());
-  return status;
-}
-
-TEST(SlamServerSaveRun, IsRefusedWithoutARunsFolder) {
-  RunningServer rs;
-  sensors::SaveRunReply reply;
-  const grpc::Status refused = saveRun(rs, reply);
-  EXPECT_EQ(refused.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
-  EXPECT_NE(refused.error_message().find("runs_folder"), std::string::npos);
-  EXPECT_FALSE(statusOf(rs).has_save());
-}
-
-TEST(SlamServerSaveRun, SavesTheRunIntoTheFolderItNames) {
-  const std::filesystem::path runs =
-      std::filesystem::temp_directory_path() /
-      ("mslam_save_rpc_" + std::to_string(::getpid()));
-  std::filesystem::remove_all(runs);
-  test::Session run;
-  run.feed(3);
-  run.settings.runs_folder = runs.string();
-  const auto saves = std::make_shared<mslam::RequestedSaves>(
-      run.settings, test::k_source, test::k_recording, test::silentLogger());
-  saves->open();
-  RunningServer rs;
-  rs.server.setRunSaving(saves);
-  EXPECT_TRUE(statusOf(rs).has_save());
-  EXPECT_EQ(statusOf(rs).save().state(), sensors::SAVE_STATE_NONE);
-
-  sensors::SaveRunReply reply;
-  ASSERT_TRUE(saveRun(rs, reply).ok());
-  EXPECT_EQ(statusOf(rs).save().state(), sensors::SAVE_STATE_SAVING);
-  EXPECT_EQ(statusOf(rs).save().folder(), reply.folder());
-
-  sensors::SaveRunReply second;
-  const grpc::Status refused = saveRun(rs, second);
-  EXPECT_EQ(refused.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
-  EXPECT_EQ(refused.error_message(),
-            "another save is under way: " + reply.folder());
-
-  EXPECT_TRUE(saves->saver().poll(run.pipeline));
-  saves->saver().wait();
-  EXPECT_EQ(statusOf(rs).save().state(), sensors::SAVE_STATE_SAVED);
-  EXPECT_EQ(statusOf(rs).save().folder(), reply.folder());
-  EXPECT_EQ(mslam::openRun(runs / reply.folder()).counts.poses, 3U);
-
-  saves->close();
-  const grpc::Status ending = saveRun(rs, second);
-  EXPECT_EQ(ending.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
-  EXPECT_EQ(ending.error_message(), "mslam is starting or ending");
-  EXPECT_EQ(statusOf(rs).save().state(), sensors::SAVE_STATE_SAVED);
-  std::filesystem::remove_all(runs);
 }
 
 TEST(SlamServerStatus, IsServedOverTheWire) {
@@ -989,12 +993,30 @@ TEST(SlamServerControl, SetPoseAndSetModeAreUnavailableWithoutAControl) {
   EXPECT_EQ(rs.stub->SetPose(&bad_context, bad, &pose_reply).error_code(),
             grpc::StatusCode::UNAVAILABLE);
   EXPECT_EQ(pose_reply.request_id(), 0U);
+}
 
-  // The existing Start, Stop and Reset stay silent OK (documented, unchanged).
-  sensors::Empty empty;
-  auto &service = static_cast<sensors::SlamService::Service &>(rs.server);
-  EXPECT_TRUE(service.Start(nullptr, &empty, &empty).ok());
-  EXPECT_TRUE(service.Reset(nullptr, &empty, &empty).ok());
+TEST(SlamServerControl, SetPoseAndSetModeNeedARun) {
+  ControlledServer cs;
+  const auto expect_no_run = [&](const grpc::Status &status) {
+    EXPECT_EQ(status.error_code(), grpc::StatusCode::FAILED_PRECONDITION);
+    EXPECT_NE(status.error_message().find("no run"), std::string::npos)
+        << status.error_message();
+  };
+  // Stopped, and mapping as the server is then: the run is what is missing.
+  cs.server.server.updateMode(mslam::SlamMode::Mapping);
+  cs.control.run.state = mslam::RunState::Stopped;
+  cs.control.runner = false;
+  sensors::SetPoseReply pose_reply;
+  sensors::SetModeReply mode_reply;
+  expect_no_run(cs.setPose(poseRequest(), &pose_reply));
+  expect_no_run(cs.setMode(sensors::SLAM_MODE_LOCALIZATION, &mode_reply));
+  // Running, but the loop is not there yet.
+  cs.control.run.state = mslam::RunState::Running;
+  cs.server.server.updateMode(mslam::SlamMode::Localization);
+  expect_no_run(cs.setPose(poseRequest(), &pose_reply));
+  expect_no_run(cs.setMode(sensors::SLAM_MODE_MAPPING, &mode_reply));
+  EXPECT_EQ(pose_reply.request_id(), 0U);
+  EXPECT_EQ(mode_reply.request_id(), 0U);
 }
 
 TEST(SlamServerControl, SetPoseRefusesBadValuesBeforeTheMode) {

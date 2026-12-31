@@ -49,8 +49,8 @@ else()
     test_slam_run_folder.cc)
 endif()
 target_link_libraries(test_slam_run_folder
-  slam slam_io slam_loader slam_run slam_dense maps mslam::config
-  msensor::scan_recorder GTest::gtest_main)
+  slam slam_io slam_loader slam_run slam_live slam_dense maps mslam::config
+  msensor::scan_recorder msensor::conversions msensor::bus GTest::gtest_main)
 target_compile_definitions(test_slam_run_folder
   PRIVATE MSLAM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 

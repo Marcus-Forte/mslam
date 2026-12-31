@@ -266,7 +266,6 @@ public:
   const PointCloud &getPointCloudRepresentation() const override {
     return inner_.getPointCloudRepresentation();
   }
-  void clear() override { inner_.clear(); }
 
 private:
   VoxelHashMap inner_;

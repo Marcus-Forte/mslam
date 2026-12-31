@@ -181,19 +181,4 @@ TEST(KeyframeImages, TheOldestWaitingFrameGoesFirst) {
   EXPECT_EQ(second.use_count(), 2);
 }
 
-TEST(KeyframeImages, ClearForgetsEverything) {
-  Images images;
-  images.addScan(scan(0, 0));
-  images.addFrame(frame(10));
-  const auto waiting = frame(500);
-  images.addFrame(waiting);
-  images.clear();
-  EXPECT_EQ(images.image(0), nullptr);
-  EXPECT_EQ(images.counts().frames, 0U);
-  EXPECT_EQ(waiting.use_count(), 1);
-  images.addFrame(frame(10)); // the old scan is gone: it waits
-  images.addScan(scan(5, 0));
-  EXPECT_EQ(imageMs(images, 0), -1);
-}
-
 } // namespace

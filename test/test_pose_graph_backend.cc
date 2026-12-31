@@ -1,4 +1,3 @@
-#include "GateSink.hh"
 #include "SyntheticScene.hh"
 #include "mslam/slam/PlyIO.hh"
 
@@ -361,23 +360,6 @@ TEST(PoseGraphBackend, SealOpenKeyframeMakesTheSeedScansTheOrigin) {
   EXPECT_TRUE(backend.hasOpenKeyframe());
 }
 
-TEST(PoseGraphBackend, ResetClearsTheGraphAndKeepsTheVersionGrowing) {
-  mslam::PoseGraphBackend backend(driveParameters(false), silentLogger());
-  for (int k = 0; k < 20; ++k) {
-    backend.onScan(k * kScanNs, odomPose(k), odomScan(k));
-  }
-  backend.flush();
-  const auto before = backend.latestResult();
-  ASSERT_GT(before->poses.size(), 0U);
-
-  backend.reset();
-  const auto after = backend.latestResult();
-  EXPECT_TRUE(after->poses.empty());
-  EXPECT_TRUE(after->T_map_odom.matrix().isIdentity());
-  EXPECT_GT(after->graph_version, before->graph_version);
-  EXPECT_FALSE(backend.hasOpenKeyframe());
-}
-
 void expectSameCloud(const PointCloud &a, const PointCloud &b) {
   ASSERT_EQ(a.size(), b.size());
   for (std::size_t i = 0; i < a.size(); ++i) {
@@ -424,90 +406,6 @@ void expectSameResult(const mslam::PoseGraphResult &a,
   EXPECT_EQ(a.stats.optimizations, b.stats.optimizations);
   EXPECT_EQ(a.stats.owned_points, b.stats.owned_points);
   EXPECT_EQ(a.stats.view_points, b.stats.view_points);
-}
-
-TEST(PoseGraphBackend, TheSnapshotIsWhatFinishPublishes) {
-  // One scan (only the gauge), a few keyframes, and, past the loops, a drive
-  // away from the circle so that the last keyframe closes none.
-  constexpr int kAway = kScans + 40;
-  const auto odom = [](int k) {
-    const int on_circle = std::min(k, kScans - 1);
-    return Eigen::Affine3d(
-        pose(0.1 * (k - on_circle), 0.0, 0.0, 0.0, 0.0, 0.0) *
-        odomPose(on_circle));
-  };
-  for (const int scans : {1, 23, kAway}) {
-    SCOPED_TRACE(scans);
-    mslam::PoseGraphBackend backend(driveParameters(true, 3), silentLogger());
-    for (int k = 0; k < scans; ++k) {
-      backend.onScan(k * kScanNs, odom(k), odomScan(std::min(k, kScans - 1)));
-    }
-    const auto before = backend.latestResult();
-    const auto snapshot = backend.snapshot();
-    ASSERT_NE(snapshot, nullptr);
-    EXPECT_EQ(backend.latestResult(), before); // nothing published
-    EXPECT_TRUE(backend.hasOpenKeyframe());
-    EXPECT_EQ(snapshot->poses.size(), before->poses.size() + 1);
-    backend.finish();
-    const auto finished = backend.latestResult();
-    // Else the two may differ.
-    ASSERT_EQ(finished->stats.loop_edges, before->stats.loop_edges);
-    if (scans == kAway) {
-      ASSERT_GT(finished->map_version, 0U);
-    }
-    expectSameResult(*snapshot, *finished);
-    // No keyframe open: the result itself.
-    EXPECT_EQ(backend.snapshot(), finished);
-  }
-}
-
-TEST(PoseGraphBackend, SnapshotsChangeNothing) {
-  for (const bool synchronous : {true, false}) {
-    SCOPED_TRACE(synchronous);
-    mslam::PoseGraphBackend backend(driveParameters(synchronous),
-                                    silentLogger());
-    for (int k = 0; k < kScans; ++k) {
-      backend.onScan(k * kScanNs, odomPose(k), odomScan(k));
-      (void)backend.snapshot();
-    }
-    backend.flush();
-    expectSameResult(*backend.latestResult(), *drive(synchronous));
-  }
-}
-
-TEST(PoseGraphBackend, ThereIsNoSnapshotWhileTheWorkerIsBehind) {
-  const auto sink = std::make_shared<test::GateSink>();
-  mslam::PoseGraphBackend backend(driveParameters(false),
-                                  test::gatedLogger(sink));
-  std::unique_lock hold(sink->gate);
-  int k = 0;
-  while (backend.sealedKeyframes() == 0) {
-    ASSERT_NE(backend.snapshot(), nullptr) << k; // nothing for the worker yet
-    backend.onScan(k * kScanNs, odomPose(k), odomScan(k));
-    ++k;
-  }
-  EXPECT_EQ(backend.snapshot(), nullptr);
-  hold.unlock();
-  backend.flush();
-  const auto snapshot = backend.snapshot();
-  ASSERT_NE(snapshot, nullptr);
-  EXPECT_EQ(snapshot->poses.size(), backend.sealedKeyframes() + 1);
-}
-
-TEST(PoseGraphBackend, TheSnapshotAfterAResetIsEmpty) {
-  mslam::PoseGraphBackend backend(driveParameters(false), silentLogger());
-  for (int k = 0; k < 20; ++k) {
-    backend.onScan(k * kScanNs, odomPose(k), odomScan(k));
-  }
-  backend.reset();
-  const auto empty = backend.snapshot();
-  ASSERT_EQ(empty, backend.latestResult());
-  EXPECT_TRUE(empty->poses.empty());
-  backend.onScan(0, odomPose(0), odomScan(0));
-  const auto snapshot = backend.snapshot();
-  ASSERT_NE(snapshot, nullptr);
-  ASSERT_EQ(snapshot->poses.size(), 1U);
-  EXPECT_TRUE(snapshot->edges.empty());
 }
 
 TEST(PoseGraphBackend, DestructorStopsTheWorkerWithWorkQueued) {

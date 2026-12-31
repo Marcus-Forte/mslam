@@ -88,7 +88,7 @@ def run_folder(tmp_path: Path) -> Path:
         f"0,2,loop,1,0,0,{QUARTER_TURN},0.020000,0.900000\n"
     )
     info = {
-        "format_version": 2,
+        "format_version": 3,
         "mslam_commit": "unknown",
         "strategy": "pose_graph",
         "frame": "map",

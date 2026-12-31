@@ -2,8 +2,8 @@
 
 The sigmas are one standard deviation in the worst direction: how tightly the scan fixes the pose on the map, which is
 taken as exact (readme, "Trust in the pose"). `status.trust` is absent from an older server and while there is no
-registered pose to trust (before the first registered scan, after a reset, in localization unless Tracking); then there
-is no row.
+registered pose to trust (without a run, before the first registered scan, in localization unless Tracking); then
+there is no row.
 
 States:
 

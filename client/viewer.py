@@ -11,8 +11,7 @@ import numpy as np
 from camera_panel import CameraPanel
 from camera_status import CameraFeedInfo
 from connection import ConnectionMonitor
-from control_panel import RunButtons, SaveButton, StatusRows, ViewControls, add_reset_camera_buttons
-from geometry import IDENTITY
+from control_panel import RunControls, StatusRows, ViewControls, add_reset_camera_buttons
 from localization_panel import LocalizationPanel
 from pose_view import PoseView, pose_to_transform
 from proto_gen import slam_pb2_grpc
@@ -47,14 +46,13 @@ class SlamViewerClient:
         self._pose_view = PoseView(
             viser_server, self._scene.world_frame, self._scene.pose_frame, view_controls.follow_mode
         )
-        RunButtons(gui, control_stub, on_reset=self._clear_scan_visuals)
-        # Below them; hidden until the server says it can save. The monitor is made further down.
-        save_button = SaveButton(gui, control_stub, on_accepted=lambda: self._sensor_monitor.report_save())
+        # Off until the server says how its run stands. The monitor is made further down.
+        run_controls = RunControls(gui, control_stub, on_sent=lambda done: self._sensor_monitor.report_run(done))
         # The camera image: from the sensor server with --camera, else relayed by the SLAM server (hidden until it
         # says it has one). Created here because the panel keeps creation order: the image stays in view above the
         # folders that appear later (Set pose).
         self._camera_panel = CameraPanel(viser_server, camera_addr or server_addr, wait_for_feed=camera_addr is None)
-        # Mode switch and set-pose tool, next to the buttons above; hidden until the server reports localization.
+        # Mode switch and set-pose tool, next to the controls above; hidden until the server reports localization.
         self._localization_panel = LocalizationPanel(
             viser_server,
             control_stub,
@@ -77,7 +75,7 @@ class SlamViewerClient:
             on_localization=self._localization_panel.show_status,
             on_camera=show_camera_feed,
             on_trust=rows.show_trust,
-            on_save=save_button.show_status,
+            on_run=run_controls.show_status,
         )
         self._streams = StreamConsumers(
             server_addr,
@@ -114,10 +112,3 @@ class SlamViewerClient:
         self._scene.show_scan(points)
         self._localization_panel.on_scan(points)
         logger.debug("Rendered transformed scan with %d points", len(points))
-
-    def _clear_scan_visuals(self) -> None:
-        # The map clears when the stream announces the new epoch (in every viewer, not only this one).
-        empty = np.empty((0, 3), dtype=np.float32)
-        self._scene.show_scan(empty)
-        self._localization_panel.on_scan(empty)
-        self._pose_view.set_latest(IDENTITY)

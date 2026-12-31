@@ -12,25 +12,10 @@ PoseGraphPublisher::PoseGraphPublisher(const PoseGraphParameters &parameters,
                                        ISlamOutput &output,
                                        const Clouds &background)
     : output_(output), background_(background),
-      backend_(parameters, std::move(logger)) {
-  startOver();
-}
-
-void PoseGraphPublisher::startOver() {
-  applied_result_ = backend_.latestResult();
-  T_map_odom_ = Eigen::Affine3d::Identity();
-  corrected_ = false;
-  sent_ = {};
+      backend_(parameters, std::move(logger)),
+      applied_result_(backend_.latestResult()) {
   sent_.map_version = applied_result_->map_version;
   sent_.poses_map_version = applied_result_->map_version;
-  keyframe_offset_ = 0;
-  origin_seal_countdown_ = 0;
-}
-
-void PoseGraphPublisher::reset() {
-  backend_.reset();
-  startOver();
-  publishStatus();
 }
 
 bool PoseGraphPublisher::applyLatestResult(bool force_resend) {
@@ -134,15 +119,6 @@ void PoseGraphPublisher::publishBackgroundKeyframes() {
     const std::vector<Eigen::Affine3d> table(keyframe_offset_,
                                              Eigen::Affine3d::Identity());
     output_.updateKeyframePoses(applied_result_->graph_version, table);
-  }
-}
-
-void PoseGraphPublisher::sealOriginIfDue() {
-  // The viewers draw only sealed keyframes, so without this the map of a still
-  // sensor would not be published.
-  if (origin_seal_countdown_ > 0 && --origin_seal_countdown_ == 0 &&
-      backend_.sealedKeyframes() == 0) {
-    backend_.sealOpenKeyframe(CloseReason::Seed);
   }
 }
 

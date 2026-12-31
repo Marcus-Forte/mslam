@@ -36,7 +36,7 @@ def read_ply(path):
         count = None
         props = []
         while True:
-            tokens = f.readline().decode("ascii").split()
+            tokens = f.readline().decode("latin-1").split()
             if tokens[:2] == ["element", "vertex"]:
                 count = int(tokens[2])
             elif tokens and tokens[0] == "property":

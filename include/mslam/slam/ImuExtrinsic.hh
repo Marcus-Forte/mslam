@@ -26,7 +26,7 @@ namespace mslam {
  * stays in the sensor's units. omega_dot is the backward difference
  * (omega_k - omega_{k-1}) / dt of the converted gyro, the derivative over the
  * interval Slam::Predict integrates sample k over. It is left out for the first
- * sample, after a reset, and when the stamps are not increasing or more than
+ * sample, and when the stamps are not increasing or more than
  * kMaxDifferenceGapNs apart. The gyro bias is not subtracted (a few mrad/s
  * against rad/s of motion).
  *
@@ -47,9 +47,6 @@ public:
 
   /// The sample in the LiDAR frame; the header is kept.
   msensor::IMUData convert(const msensor::IMUData &sample);
-
-  /// Forgets the previous sample (the next one has no tangential term).
-  void reset();
 
   const Eigen::Matrix3d &rotation() const { return rotation_; }
   const Eigen::Vector3d &translation() const { return translation_; }

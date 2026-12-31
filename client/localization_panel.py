@@ -1,7 +1,7 @@
 """The viewer's localization controls: the mode switch, the mode and state rows, and the set-pose tool.
 
-Everything here is hidden until the status carries a localization part, so a server from before localization looks
-as it did. The requests and their outcomes are `localization_control.py`'s; the geometry of the preview is
+Everything here is hidden while the status carries no localization part: without a run, and against a server from
+before localization. The requests and their outcomes are `localization_control.py`'s; the geometry of the preview is
 `placement.py`'s. This module is the viser glue and has no logic of its own worth a unit test beyond those.
 
 Set-pose tool: tick "Place", click a point in the scene (it lands on the horizontal plane at the sensor's height),
@@ -148,6 +148,12 @@ class LocalizationPanel:
         for handle in (self._mode_row, self._alignment_row, self._mode_buttons, self._pose_folder):
             handle.visible = present
         self._mode_outcome.visible = present
+        if not present:
+            # Request ids start again with the next run: an older request still being followed must stay silent.
+            with self._lock:
+                self._request_token += 1
+                self._mode_outcome.content = ""
+                self._pose_outcome.content = ""
         enabled = present and view.localization
         for handle in (
             self._place_checkbox,
@@ -176,9 +182,11 @@ class LocalizationPanel:
             return token == self._request_token
 
     def _show_outcome(self, row: Any, token: int, text: str, ok: bool | None) -> None:
-        # A newer request owns the rows: an older one finishing late must not overwrite its line.
-        if self._is_current(token):
-            row.content = outcome_html(text, ok)
+        # A newer request owns the rows, and the end of a run empties them: an older request finishing late must not
+        # write. Under the lock, so that it cannot slip in between.
+        with self._lock:
+            if token == self._request_token:
+                row.content = outcome_html(text, ok)
 
     def _run_set_mode(self, token: int, label: str, mode: str) -> None:
         self._follow_request(

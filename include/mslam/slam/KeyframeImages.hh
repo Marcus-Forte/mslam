@@ -51,7 +51,6 @@ public:
   /// Null if keyframe @p keyframe has none.
   std::shared_ptr<const msensor::CameraFrame> image(std::size_t keyframe) const;
   Counts counts() const;
-  void clear();
 
 private:
   struct Waiting {

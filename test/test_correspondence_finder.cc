@@ -42,8 +42,6 @@ public:
     return points_;
   }
 
-  void clear() override { points_.clear(); }
-
 private:
   PointCloud points_;
 };

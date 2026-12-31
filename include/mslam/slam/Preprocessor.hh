@@ -127,8 +127,8 @@ public:
     /// Scans deskewed with their translation.
     std::size_t scans_translated = 0;
     /// Scans deskewed by rotation only because the motion said the velocity
-    /// was not valid (`translate` false): right after the seed scans or a
-    /// reset, after a LiDAR-only scan, with the IMU off.
+    /// was not valid (`translate` false): right after the seed scans, after a
+    /// LiDAR-only scan, with the IMU off.
     std::size_t scans_rotation_only = 0;
     /// Scans whose velocity was above kMaxDeskewSpeed and was limited.
     std::size_t velocity_clamps = 0;

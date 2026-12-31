@@ -1,7 +1,7 @@
 """The localization part of `GetStatus`, for the viewer's status panel.
 
-`SlamStatus.localization` is absent from a server from before localization (and until the pipeline published its
-first status). Then nothing is shown, so an old server looks as before. A new server in the mapping mode shows
+`SlamStatus.localization` is absent without a run, until the run published its first status, and from a server from
+before localization. Then nothing is shown. A new server in the mapping mode shows
 `Mode: mapping` only; in localization it shows the mode and the state (Initializing, Tracking, Lost, Waiting for a
 pose; the last two highlighted), the last alignment and the fit when there is one.
 """

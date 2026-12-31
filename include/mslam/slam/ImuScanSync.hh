@@ -97,9 +97,6 @@ public:
   /// arrived and counts as `scans_uncovered`.
   void take(const Scan &scan, Window &window);
 
-  /// Forgets the queued samples and the sample clock.
-  void clear();
-
   std::size_t queued() const { return queue_.size(); }
   const ImuSyncStats &stats() const { return stats_; }
 
@@ -117,6 +114,8 @@ private:
   ImuSyncStats stats_;
 
   void auditScan(const Scan &scan);
+  /// Forgets the queued samples and the sample clock.
+  void clear();
 };
 
 } // namespace mslam

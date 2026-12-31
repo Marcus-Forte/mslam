@@ -58,7 +58,7 @@ def iter_pbscan(path: str | Path):
 
 
 class PbscanWriter:
-    """msensor `.pbscan`: repeated [uint64 LE size][RecordingEntry bytes] (see ScanRecorder::append)."""
+    """msensor `.pbscan`: repeated [uint64 LE size][RecordingEntry bytes] (see msensor's ScanRecorder)."""
 
     def __init__(self, path: str | Path) -> None:
         self._f = open(path, "wb")

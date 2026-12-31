@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace {
@@ -160,6 +161,12 @@ void SlamServer::resetKeyframes() { keyframes_.clear(); }
 
 void SlamServer::reset() {
   updateTrust(std::nullopt);
+  updateMode(SlamMode::Mapping);
+  {
+    std::lock_guard lock(localization_mutex_);
+    localization_status_.reset();
+  }
+  pose_state_.store(sensors::LOCALIZATION_STATE_UNKNOWN);
   resetKeyframes();
   clearMap();
 }
@@ -244,58 +251,6 @@ void SlamServer::setSensorStatus(std::shared_ptr<const ISensorStatus> source) {
   sensor_status_ = std::move(source);
 }
 
-void SlamServer::setRunSaving(std::shared_ptr<IRunSaving> saving) {
-  const std::lock_guard lock(run_saving_mutex_);
-  run_saving_ = std::move(saving);
-}
-
-std::shared_ptr<IRunSaving> SlamServer::runSaving() const {
-  const std::lock_guard lock(run_saving_mutex_);
-  return run_saving_;
-}
-
-grpc::Status SlamServer::Stop(grpc::ServerContext *, const sensors::Empty *,
-                              sensors::Empty *) {
-  if (auto *control = control_.load()) {
-    control->stopProcessing();
-  }
-  return grpc::Status::OK;
-}
-
-grpc::Status SlamServer::Start(grpc::ServerContext *, const sensors::Empty *,
-                               sensors::Empty *) {
-  if (auto *control = control_.load()) {
-    control->startProcessing();
-  }
-  return grpc::Status::OK;
-}
-
-// The reset itself, including the map history this server keeps, is carried
-// out by the SLAM thread between two scans (it ends in reset() above), so it
-// cannot race with a scan being processed.
-grpc::Status SlamServer::Reset(grpc::ServerContext *, const sensors::Empty *,
-                               sensors::Empty *) {
-  if (auto *control = control_.load()) {
-    control->requestReset();
-  }
-  return grpc::Status::OK;
-}
-
-grpc::Status SlamServer::SaveRun(grpc::ServerContext *, const sensors::Empty *,
-                                 sensors::SaveRunReply *response) {
-  const auto saving = runSaving();
-  if (!saving) {
-    return {grpc::StatusCode::FAILED_PRECONDITION,
-            "this server saves no runs: \"runs_folder\" is not set"};
-  }
-  try {
-    response->set_folder(saving->requestSave());
-  } catch (const std::exception &error) {
-    return {grpc::StatusCode::FAILED_PRECONDITION, error.what()};
-  }
-  return grpc::Status::OK;
-}
-
 void SlamServer::fillSensorAndCamera(sensors::SlamStatus &response) const {
   std::shared_ptr<const ISensorStatus> source;
   {
@@ -336,8 +291,8 @@ grpc::Status SlamServer::GetStatus(grpc::ServerContext *,
   fillSensorAndCamera(*response);
   fillGraphAndTrust(*response);
   fillLocalization(*response);
-  if (const auto saving = runSaving()) {
-    fill(response->mutable_save(), saving->saveStatus());
+  if (const auto *control = control_.load()) {
+    fill(response->mutable_run(), control->runStatus());
   }
   return grpc::Status::OK;
 }
@@ -347,6 +302,11 @@ namespace {
 grpc::Status noControl() {
   return {grpc::StatusCode::UNAVAILABLE,
           "no SLAM loop is attached to the server yet"};
+}
+
+grpc::Status noRun(const std::string &rpc) {
+  return {grpc::StatusCode::FAILED_PRECONDITION,
+          rpc + ": no run is going on (or it is still starting)"};
 }
 
 /// INVALID_ARGUMENT for values no SetPose may carry, else OK.
@@ -381,6 +341,31 @@ AlignmentHint toHint(const sensors::SetPoseRequest &request) {
 
 } // namespace
 
+grpc::Status SlamServer::Stop(grpc::ServerContext *, const sensors::Empty *,
+                              sensors::Empty *) {
+  auto *control = control_.load();
+  if (control == nullptr) {
+    return noControl();
+  }
+  control->stopRun();
+  return grpc::Status::OK;
+}
+
+grpc::Status SlamServer::Start(grpc::ServerContext *,
+                               const sensors::StartRequest *request,
+                               sensors::Empty *) {
+  auto *control = control_.load();
+  if (control == nullptr) {
+    return noControl();
+  }
+  try {
+    control->startRun(request->raw_data(), request->prefix());
+  } catch (const std::exception &error) {
+    return {grpc::StatusCode::FAILED_PRECONDITION, error.what()};
+  }
+  return grpc::Status::OK;
+}
+
 grpc::Status SlamServer::SetPose(grpc::ServerContext *,
                                  const sensors::SetPoseRequest *request,
                                  sensors::SetPoseReply *response) {
@@ -391,13 +376,19 @@ grpc::Status SlamServer::SetPose(grpc::ServerContext *,
   if (const grpc::Status values = checkValues(*request); !values.ok()) {
     return values;
   }
+  if (control->runStatus().state != RunState::Running) {
+    return noRun("SetPose");
+  }
   if (mode_.load() != SlamMode::Localization) {
     return {grpc::StatusCode::FAILED_PRECONDITION,
             "SetPose needs the localization mode; the server is mapping "
             "(SetMode first)"};
   }
-  response->set_request_id(
-      control->requestSetPose(toHint(*request), request->has_z()));
+  const auto id = control->requestSetPose(toHint(*request), request->has_z());
+  if (!id) {
+    return noRun("SetPose");
+  }
+  response->set_request_id(*id);
   return grpc::Status::OK;
 }
 
@@ -415,7 +406,11 @@ grpc::Status SlamServer::SetMode(grpc::ServerContext *,
   if (const auto reason = control->modeSwitchUnavailable()) {
     return {grpc::StatusCode::FAILED_PRECONDITION, "SetMode: " + *reason};
   }
-  response->set_request_id(control->requestSetMode(*mode));
+  const auto id = control->requestSetMode(*mode);
+  if (!id) {
+    return noRun("SetMode");
+  }
+  response->set_request_id(*id);
   return grpc::Status::OK;
 }
 

@@ -48,9 +48,6 @@ public:
   PoseTrust add(std::size_t scan, std::int64_t stamp_ns,
                 const ScanTrust &trust);
 
-  /// Forgets the recent scans and clears the flag; the run's counters stay.
-  void reset();
-
   bool poorlyConstrained() const { return poorly_constrained_; }
 
   /// The run so far, one line: the scans, the mean (of the finite values) and

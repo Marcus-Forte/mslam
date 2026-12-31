@@ -87,14 +87,6 @@ struct LocalizationStart {
   std::unique_ptr<IInitialAligner> aligner;
 };
 
-/// The run so far, all of one moment (SlamPipeline::snapshot()).
-struct RunSnapshot {
-  std::vector<StampedPose> trajectory; ///< one row per scan record
-  RunGraph graph;                      ///< runGraph() with the open keyframe
-  /// The map in the map frame: its clouds in order, shared.
-  std::vector<std::shared_ptr<const PointCloud>> map;
-};
-
 /**
  * @brief The synchronous per-scan SLAM sequence, independent of where the
  * sensor data comes from.
@@ -191,7 +183,7 @@ public:
     return localizer_ ? SlamMode::Localization : SlamMode::Mapping;
   }
   /// The stretches of the run in each mode, in order; the first is the start
-  /// mode. Cleared by reset().
+  /// mode.
   const std::vector<ModeSegment> &modeSegments() const {
     return mode_segments_;
   }
@@ -224,8 +216,8 @@ public:
   void pushFrame(std::shared_ptr<const msensor::CameraFrame> frame) {
     keyframe_images_.addFrame(std::move(frame));
   }
-  /// The frames pushed since the start or the last reset(), matched against the
-  /// scans given to processSyncedScan().
+  /// The frames pushed, matched against the scans given to
+  /// processSyncedScan().
   const KeyframeImages &keyframeImages() const { return keyframe_images_; }
 
   /// True if the IMU stream has reached the end of @p scan, i.e. the scan's
@@ -257,16 +249,6 @@ public:
   void processScan(const Scan &scan,
                    const std::vector<msensor::IMUData> &imu_samples);
 
-  /// Starts the run over, in any mode: the pose, the IMU state, the map, the
-  /// pose-graph back end, the background, the records and the trust are
-  /// cleared and the output is told to reset, so every viewer's streams start a
-  /// new epoch. In localization the Localizer and the frozen map are dropped
-  /// and the pipeline is in mapping with an empty map (to keep the map and look
-  /// for the pose again, use setPose()). No seed scans are run again; with the
-  /// pose graph the origin keyframe is instead sealed after kInitScans scans,
-  /// if the motion has not sealed it before.
-  void reset();
-
   /// End of a recording (pose-graph strategy; a no-op for odometry): seals the
   /// open keyframe, waits for the back end to drain and publishes its final
   /// result, re-sending the map as the keyframe clouds of that result. Call it
@@ -277,16 +259,15 @@ public:
   std::shared_ptr<const PoseGraphResult> backendResult() const {
     return graph_ ? graph_->backend().latestResult() : nullptr;
   }
-  /// The keyframes and edges of the run since the start or the last reset(),
-  /// over all its mapping segments: those of the segments a switch to
-  /// localization ended, then the current back end's latest result. Final
-  /// after finish(). Empty for the odometry strategy. The clouds and images are
-  /// shared.
+  /// The keyframes and edges of the run, over all its mapping segments: those
+  /// of the segments a switch to localization ended, then the current back
+  /// end's latest result. Final after finish(). Empty for the odometry
+  /// strategy. The clouds and images are shared.
   RunGraph runGraph() const;
-  /// What finish() would leave to save, without finishing, changing or waiting
-  /// for anything; it differs from that only when the loop check of the open
-  /// keyframe would find a loop. nullopt while the back end is behind.
-  std::optional<RunSnapshot> snapshot() const;
+  /// The published map, in the map frame: the background, then the clouds of
+  /// the current mapping segment (with a back end, its latest result's). The
+  /// clouds are shared.
+  std::vector<std::shared_ptr<const PointCloud>> mapClouds() const;
   /// Correction of the odom frame into the map frame (identity for odometry).
   const Eigen::Affine3d &mapFromOdom() const;
 
@@ -345,26 +326,24 @@ public:
   /// default-constructed one, rotation only, until then and when it is off).
   const DeskewMotion &lastDeskewMotion() const { return deskew_motion_; }
 
-  /// One record per scan that reached the back-end step since construction or
-  /// the last reset(), seed scans included: the odom pose given to the back
-  /// end and the keyframe the scan went into. With the pose-graph result,
-  /// resolveTrajectory() turns them into map-frame poses (call finish() first
-  /// for the final ones). The records only grow, about 150 bytes per scan.
-  /// Scans dropped before that step (LiDAR off) have none.
+  /// One record per scan that reached the back-end step, seed scans included:
+  /// the odom pose given to the back end and the keyframe the scan went into.
+  /// With the pose-graph result, resolveTrajectory() turns them into map-frame
+  /// poses (call finish() first for the final ones). The records only grow,
+  /// about 150 bytes per scan. Scans dropped before that step (LiDAR off) have
+  /// none.
   const std::vector<ScanRecord> &scanRecords() const { return records_; }
 
   /// The monitor of the trust of the registered scans (Slam::lastTrust() after
   /// each Update; mapping: every scan but the seeds; localization: the scans
-  /// that end in Tracking, not the Initializing window or Lost scans). Its run
-  /// counters cover the whole run, reset() included. Every scan's value goes to
-  /// the output (ISlamOutput::updateTrust).
+  /// that end in Tracking, not the Initializing window or Lost scans). Every
+  /// scan's value goes to the output (ISlamOutput::updateTrust).
   const TrustMonitor &trustMonitor() const { return trust_monitor_; }
 
 private:
   using Clouds = PoseGraphPublisher::Clouds;
 
-  /// What the localization runs leave behind, apart from the Localizer. A
-  /// reset() restores the defaults.
+  /// What the localization runs leave behind, apart from the Localizer.
   struct LocalizationRun {
     std::string map_path; ///< LocalizationStart::map_path and map_hash
     std::string map_hash;
@@ -386,13 +365,6 @@ private:
     /// Points published, to refuse a freeze of nothing.
     std::size_t points = 0;
   };
-
-  /// The map in the map frame: the background, then the current segment's
-  /// clouds, those of @p result with a back end (null: none).
-  Clouds mapClouds(const PoseGraphResult *result) const;
-
-  /// runGraph() with the current back end at @p result (null: none).
-  RunGraph runGraph(const PoseGraphResult *result) const;
 
   /// Tells the keyframe images of @p scan, just processed; @p records: the
   /// records there were before it.
@@ -469,9 +441,8 @@ private:
   /// the Localizer's output().
   void publishLocalizedScan();
   /// Takes the frozen map back from the Localizer (it is the registration map
-  /// already, writable again) and drops the Localizer. @p caller names the
-  /// entry point in the error.
-  void releaseLocalizer(std::string_view caller);
+  /// already, writable again) and drops the Localizer.
+  void releaseLocalizer();
 
   // Runtime switch (SlamPipelineModes.cc).
   ModeChange refuseModeSwitch(SlamMode requested, std::string reason);
@@ -496,11 +467,6 @@ private:
   /// Refreshes status_ and hands it to the output.
   void publishStatus();
 
-  // The parts of reset().
-  void resetEstimator();
-  void resetPoseGraph();
-  void resetHistory();
-
   Slam &slam_;
   SlamConfiguration config_;
   std::shared_ptr<spdlog::logger> logger_;
@@ -515,7 +481,7 @@ private:
   int init_scan_count_ = 0;
   /// The previous registered scan went through the IMU path (preintegration or
   /// dead reckoning), so the state's velocity is an estimate and not the zero
-  /// ResetImuPreintegration() leaves. False after the seed scans, a reset and a
+  /// ResetImuPreintegration() leaves. False after the seed scans and a
   /// LiDAR-only scan.
   bool previous_scan_used_imu_ = false;
   DeskewMotion deskew_motion_;

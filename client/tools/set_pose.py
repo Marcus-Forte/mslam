@@ -9,8 +9,9 @@ The tool prints the request id, then polls `GetStatus` (about 2 Hz) until the st
 refused or superseded (with the reason), or the initialization it started ending accepted (Tracking) or rejected
 (the alignment reason; the server tries `init_attempts` windows first).
 
-Exit status: 0 accepted, 1 rejected, refused, superseded or an error answer of the server (UNAVAILABLE without a SLAM
-loop, INVALID_ARGUMENT, FAILED_PRECONDITION: the mode is not localization), 2 timeout or the server unreachable.
+Exit status: 0 accepted, 1 rejected, refused, superseded or an error answer of the server (UNAVAILABLE without an
+attached control, INVALID_ARGUMENT, FAILED_PRECONDITION: no run is going on, or the mode is not localization),
+2 timeout or the server unreachable.
 """
 
 import argparse

@@ -66,24 +66,11 @@ public:
   /// Number of keyframes the output got for the background.
   std::size_t backgroundKeyframes() const { return keyframe_offset_; }
 
-  /// Resets the back end and forgets what was sent (the background keyframes
-  /// too), and publishes the status.
-  void reset();
-
-  /// Asks for the open keyframe to be sealed after @p scans more calls of
-  /// sealOriginIfDue(), unless the motion or the interval sealed one before.
-  void sealOriginAfter(int scans) { origin_seal_countdown_ = scans; }
-  /// Call once per registered scan, after the back end got it.
-  void sealOriginIfDue();
-
 private:
-  /// The bookkeeping of a new or just reset back end: nothing sent, no
-  /// correction.
-  void startOver();
   void resendMap(const PoseGraphResult &result);
   void publishKeyframes(const PoseGraphResult &result);
 
-  /// What the output holds, all of it forgotten with the back end.
+  /// What the output holds.
   struct Sent {
     /// The map_version of the last re-send.
     std::uint64_t map_version = 0;
@@ -106,8 +93,6 @@ private:
   bool corrected_ = false;
   Sent sent_;
   std::size_t keyframe_offset_ = 0;
-  /// Scans left until the origin keyframe is wanted sealed; 0: none pending.
-  int origin_seal_countdown_ = 0;
 };
 
 } // namespace mslam

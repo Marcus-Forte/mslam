@@ -128,8 +128,8 @@ struct RequestOutcome {
 };
 
 /// A snapshot for the status RPC and the pose stamp, published by the pipeline
-/// once per localization scan and at every change (a request's end, a switch,
-/// a reset). In mapping only the request fields mean anything.
+/// once per localization scan and at every change (a request's end, a switch).
+/// In mapping only the request fields mean anything.
 struct LocalizationStatus {
   /// The most outcomes kept in recent_requests.
   static constexpr std::size_t kRecentRequests = 8;

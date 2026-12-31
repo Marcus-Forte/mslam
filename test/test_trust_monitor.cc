@@ -1,4 +1,4 @@
-// TrustMonitor: the 3-of-5 flag and its two log lines, reset() and the run
+// TrustMonitor: the 3-of-5 flag and its two log lines, and the run
 // summary.
 
 #include "mslam/slam/TrustMonitor.hh"
@@ -103,22 +103,6 @@ TEST(TrustMonitor, TooLittleStructureIsEitherGateOrNoNoiseEstimate) {
   open.add(1, 0, mslam::ScanTrust{});
   open.add(2, 0, mslam::ScanTrust{});
   EXPECT_TRUE(open.add(3, 0, mslam::ScanTrust{}).poorly_constrained);
-}
-
-TEST(TrustMonitor, ResetClearsTheFlagAndKeepsTheCounters) {
-  Monitored m;
-  for (int i = 0; i < 3; ++i) {
-    m.add(poor());
-  }
-  EXPECT_TRUE(m.monitor.poorlyConstrained());
-  m.monitor.reset();
-  EXPECT_FALSE(m.monitor.poorlyConstrained());
-  // The recent scans are forgotten: two more poor ones are not enough.
-  EXPECT_FALSE(m.add(poor()).poorly_constrained);
-  EXPECT_FALSE(m.add(poor()).poorly_constrained);
-  EXPECT_NE(m.monitor.summary().find("n=5 |"), std::string::npos);
-  EXPECT_NE(m.monitor.summary().find("too little structure: 5"),
-            std::string::npos);
 }
 
 TEST(TrustMonitor, SummarizesMeansOfTheFiniteValuesAndMaximaOfAll) {

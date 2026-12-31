@@ -17,7 +17,11 @@ namespace mslam {
 
 /// The `format_version` of run.json this build writes; it reads 1 up to this.
 /// 2: map.ply has normals.
-inline constexpr int kRunFormatVersion = 2;
+/// 3: recording.pbscan, the raw sensor data, may be there.
+inline constexpr int kRunFormatVersion = 3;
+
+/// The raw sensor data of a live run, in its folder when it was stored.
+inline constexpr const char *kRunRecordingFile = "recording.pbscan";
 
 /// What the scans of a run came from.
 struct RunSource {
@@ -50,7 +54,7 @@ struct RunInfo {
   SlamStrategy strategy = SlamStrategy::Odometry;
   bool map_frame = false; ///< the poses' frame: map, else odom
   std::vector<ModeSegment> modes;
-  /// Set when the run started in a loaded map and was not Reset since.
+  /// Set when the run started in a loaded map.
   std::optional<RunMap> loaded_map;
   RunCounts counts;
 };

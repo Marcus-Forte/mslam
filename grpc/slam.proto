@@ -33,8 +33,9 @@ message MapStreamRequest {
 }
 
 message MapStreamChunk {
-	// Identifies one generation of the map. It changes on every SLAM reset and
-	// differs between server processes. Never 0.
+	// Identifies one generation of the map. It changes whenever the server drops
+	// the map (a run ends, or the map is sent again) and differs between server
+	// processes. Never 0.
 	uint64 epoch = 1;
 	// The chunk holds the increments [first_offset, next_offset), in order.
 	uint64 first_offset = 2;
@@ -66,8 +67,9 @@ message KeyframeStreamRequest {
 	uint64 next_keyframe_id = 2;
 }
 
-// First message of a stream, and again whenever the server is reset: the
-// keyframe epoch changed, so the client drops every keyframe it holds.
+// First message of a stream, and again whenever the keyframe epoch changes (a
+// run ended, or a switch from localization to mapping): the client drops every
+// keyframe it holds.
 message KeyframeEpoch {
 	uint64 epoch = 1;
 }
@@ -144,7 +146,7 @@ enum LocalizationState {
 	LOCALIZATION_STATE_TRACKING = 2;
 	// Tracking goes on, but the fit is poor.
 	LOCALIZATION_STATE_LOST = 3;
-	// Gave up; only SetPose or Reset leave it.
+	// Gave up; only SetPose (or a new run) leaves it.
 	LOCALIZATION_STATE_WAITING_FOR_POSE = 4;
 }
 
@@ -198,7 +200,7 @@ message LocalizationStatus {
 	// The SetPose request whose hint the current initialization episode came
 	// from, so a client can match "accepted" or "rejected: high_rms" to its
 	// request; 0 for the start hints (config, command line or default) and for
-	// an episode that began with a reset or a switch from mapping.
+	// an episode that began with a switch from mapping.
 	uint64 episode_request_id = 2;
 	// The latest request to end (request_id 0: none yet), and the last few,
 	// oldest first, so that a poll does not miss a request a newer one
@@ -260,27 +262,38 @@ message CameraStatus {
 	uint32 height = 7;
 }
 
-enum SaveState {
-	// No client asked for a save yet.
-	SAVE_STATE_NONE = 0;
-	// Asked for: waiting for the SLAM thread's copy, or being written.
-	SAVE_STATE_SAVING = 1;
-	SAVE_STATE_SAVED = 2;
-	SAVE_STATE_FAILED = 3;
+enum RunState {
+	// No run since the server started.
+	RUN_STATE_STOPPED = 0;
+	RUN_STATE_RUNNING = 1;
+	// Stopped, and being written into its folder.
+	RUN_STATE_SAVING = 2;
+	// No run; the last one was saved.
+	RUN_STATE_SAVED = 3;
+	// No run; the last one was not saved.
+	RUN_STATE_FAILED = 4;
 }
 
-// The last save a client asked for (SaveRun).
-message SaveStatus {
-	SaveState state = 1;
-	// The name of its folder, without the path.
+// The run that is going on, or else the last one.
+message RunStatus {
+	RunState state = 1;
+	// The name of its folder, without the path; empty when it has none
+	// ("runs_folder" is not set).
 	string folder = 2;
-	// FAILED: why.
-	string error = 3;
+	// Whether it stores the raw sensor data.
+	bool raw_data = 3;
+	// RUNNING without a folder, and FAILED: why it is not saved. SAVED: what is
+	// missing in the folder, else empty.
+	string message = 4;
 }
 
-message SaveRunReply {
-	// The name of the new folder, without the path; the status follows it.
-	string folder = 1;
+message StartRequest {
+	// Also store the raw sensor data (LiDAR, IMU and camera frames) in the run's
+	// folder, as recording.pbscan.
+	bool raw_data = 1;
+	// The run's folder is named <prefix>_<local time>; empty means "scan".
+	// Refused with a "/" or a control character in it.
+	string prefix = 2;
 }
 
 message SlamStatus {
@@ -291,7 +304,10 @@ message SlamStatus {
 	// has arrived yet (or the sensor is not remote).
 	int32 scan_age_ms = 3;
 	int32 imu_age_ms = 4;
-	// Estimator in use (config slam.strategy).
+	// Estimator in use (config slam.strategy): POSE_GRAPH when the run sends
+	// keyframes. Without a run it is what the next one starts with. A
+	// localization start reports ODOMETRY whatever the config says: its map
+	// comes through StreamMap.
 	SlamStrategy strategy = 5;
 	// Pose-graph strategy only (0 otherwise): increases with every new result of
 	// the back end; keyframes in the graph; accepted loop closures.
@@ -308,13 +324,14 @@ message SlamStatus {
 	reserved "confidence", "confidence_window";
 	// Absent from a server from before the camera relay.
 	CameraStatus camera = 13;
-	// Absent while there is no registered pose to trust: until the first
-	// registered scan, after a reset, and in localization unless Tracking. Also
-	// absent from an older server.
+	// Absent while there is no registered pose to trust: without a run, until the
+	// first registered scan, and in localization unless Tracking. Also absent
+	// from an older server.
 	PoseTrust trust = 14;
-	// Absent when the server cannot save a run for a client ("runs_folder" is
-	// not set), and from an older server.
-	SaveStatus save = 15;
+	reserved 15;
+	reserved "save";
+	// Absent from an older server.
+	RunStatus run = 16;
 }
 
 // How far the pose of the latest registered scan can be trusted: how tightly
@@ -351,7 +368,8 @@ message SetPoseRequest {
 
 message SetPoseReply {
 	// Identifies the request in GetStatus (LocalizationStatus.recent_requests
-	// and episode_request_id). Ids increase; the SetMode ones share the counter.
+	// and episode_request_id). Ids increase within a run; the SetMode ones share
+	// the counter.
 	uint64 request_id = 1;
 }
 
@@ -368,8 +386,10 @@ message SetModeReply {
 // sequence numbers and JPEG bytes unchanged, to up to 8 clients, latest wins.
 // Without a relay (CAMERA_FEED_OFF) it answers UNAVAILABLE "Camera not
 // available". No client of this port changes what the SLAM computes: only
-// Start, Stop, Reset, SetPose and SetMode act on it; SaveRun only reads the
-// run.
+// Start, Stop, SetPose and SetMode act on it.
+//
+// Without a run GetTransformedScan carries the raw LiDAR scans at the identity
+// pose, and the map and keyframe streams are empty.
 service SlamService {
 	// Deprecated: use StreamMap. Joins the whole map into one message.
 	rpc GetMap(Empty) returns (PointCloud3);
@@ -385,18 +405,17 @@ service SlamService {
 	rpc StreamKeyframes(KeyframeStreamRequest) returns (stream KeyframeStreamMessage);
 	rpc GetTransformedScan(Empty) returns (stream PointCloud3);
 	rpc GetPose(Empty) returns (stream Pose3D);
+	// Ends the run, which is then saved; GetStatus.run follows it. Without a run
+	// it does nothing.
 	rpc Stop(Empty) returns (Empty);
-	rpc Start(Empty) returns (Empty);
-	rpc Reset(Empty) returns (Empty);
-	// Saves the run so far, while it goes on, into a new folder on the server
-	// (in its "runs_folder"; a client never sends a path). Returns at once with
-	// the folder's name. The SLAM thread copies the run between two scans and
-	// another thread writes it, which GetStatus.save follows. It changes nothing
-	// in the run. A Reset sent after it waits for the copy.
+	// Begins a run with an empty map (or the configured map, in a localization
+	// configuration) and a new folder in the server's "runs_folder" (a client
+	// never sends a path), whose name GetStatus.run has once the call returns.
 	//
-	// FAILED_PRECONDITION, with the reason, when refused: no folder for runs,
-	// another save under way, or the folder cannot be created.
-	rpc SaveRun(Empty) returns (SaveRunReply);
+	// FAILED_PRECONDITION, with the reason, when a run is going on or still
+	// being saved, or the folder cannot be created; UNAVAILABLE when no control
+	// is attached.
+	rpc Start(StartRequest) returns (Empty);
 	// Localization: starts a new initialization at the given hint, from any
 	// state (the way out of Lost and WaitingForPose). Returns at once with a
 	// request id; the SLAM thread applies it between two scans and does not
@@ -404,24 +423,25 @@ service SlamService {
 	// ends SUPERSEDED. Hold the sensor still for the window.
 	//
 	// Errors, returned by the call: INVALID_ARGUMENT for a non-finite value or a
-	// negative sigma; FAILED_PRECONDITION when the server's current mode is not
-	// localization; UNAVAILABLE when no control is attached (the server starts
-	// before the SLAM loop does, retry). What depends on the state the SLAM
-	// thread finds when it applies the request is NOT an error of the call: it
-	// comes through GetStatus under the request id (a SetPose after a pending
-	// SetMode that changed the mode to mapping is REFUSED there). The alignment
-	// itself is judged later still: LocalizationStatus.episode_request_id is the
-	// request id once its hint is the current one, with the alignment fields
-	// holding the verdict (ACCEPTED, HIGH_RMS, ...).
+	// negative sigma; FAILED_PRECONDITION when no run is going on or the
+	// server's current mode is not localization; UNAVAILABLE when no control is
+	// attached. What depends on the state the SLAM thread finds when it applies
+	// the request is NOT an error of the call: it comes through GetStatus under
+	// the request id (a SetPose after a pending SetMode that changed the mode to
+	// mapping is REFUSED there). The alignment itself is judged later still:
+	// LocalizationStatus.episode_request_id is the request id once its hint is
+	// the current one, with the alignment fields holding the verdict (ACCEPTED,
+	// HIGH_RMS, ...).
 	rpc SetPose(SetPoseRequest) returns (SetPoseReply);
 	// Switches the mode between two scans, without stopping processing; asking
 	// for the current mode is a no-op that returns OK. Latest wins, as for
 	// SetPose. Errors, returned by the call: UNAVAILABLE when no control is
 	// attached; INVALID_ARGUMENT for a mode this server does not know;
 	// FAILED_PRECONDITION when the configuration has the IMU or the LiDAR off
-	// (a switch can never succeed then). The refusals that depend on the run
-	// (the map is still seeding, nothing published yet, not Tracking when
-	// leaving localization) come through GetStatus under the request id.
+	// (a switch can never succeed then) or no run is going on. The refusals that
+	// depend on the run (the map is still seeding, nothing published yet, not
+	// Tracking when leaving localization) come through GetStatus under the
+	// request id.
 	rpc SetMode(SetModeRequest) returns (SetModeReply);
 	// One-shot status, cheap enough to poll about once per second.
 	rpc GetStatus(Empty) returns (SlamStatus);

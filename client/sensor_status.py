@@ -16,6 +16,7 @@ States:
 
 import html
 import logging
+import queue
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -28,8 +29,8 @@ from camera_status import CameraFeedInfo, camera_info_from_status
 from led import AMBER, BLUE, GREEN, GREY, RED, led_row_html
 from localization_status import LocalizationView, view_from_status
 from proto_gen import slam_pb2
-from save_status import SaveView
-from save_status import view_from_status as save_view_from_status
+from run_status import RunView
+from run_status import view_from_status as run_view_from_status
 from trust_status import TrustView
 from trust_status import view_from_status as trust_view_from_status
 
@@ -138,7 +139,7 @@ class SensorStatusMonitor:
         on_localization: Callable[[LocalizationView], None] | None = None,
         on_camera: Callable[[CameraFeedInfo], None] | None = None,
         on_trust: Callable[[TrustView], None] | None = None,
-        on_save: Callable[[SaveView], None] | None = None,
+        on_run: Callable[[RunView], None] | None = None,
     ) -> None:
         """`on_graph(info)` (optional) is called from the polling thread when the pose-graph part of the status
         changes, and once at start with the default (odometry) info. `on_localization(view)` (optional) likewise
@@ -146,8 +147,8 @@ class SensorStatusMonitor:
         the default when the SLAM server cannot be reached. `on_camera(info)` (optional) likewise for the camera feed
         (`camera_status.py`): the default (absent) info at start, on changes, and again when the SLAM server cannot be
         reached. `on_trust(view)` (optional) likewise for the trust part (`trust_status.py`), which changes with every
-        registered scan, so about once per poll while the server runs. `on_save(view)` (optional) likewise for the save
-        part (`save_status.py`), and once more after `report_save()`."""
+        registered scan, so about once per poll while the server runs. `on_run(view)` (optional) likewise for the run
+        part (`run_status.py`), and once more after `report_run()`."""
         self._stub = stub
         self._poll_interval = poll_interval
         self._rpc_timeout = rpc_timeout
@@ -156,9 +157,9 @@ class SensorStatusMonitor:
         self._localization = _Watched(LocalizationView(), on_localization)
         self._camera = _Watched(CameraFeedInfo(), on_camera)
         self._trust = _Watched(TrustView(), on_trust)
-        self._save = _Watched(SaveView(), on_save)
-        self._save_report_wanted = threading.Event()
-        self._parts = (self._sensor, self._graph, self._localization, self._camera, self._trust, self._save)
+        self._run = _Watched(RunView(), on_run)
+        self._run_reports: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        self._parts = (self._sensor, self._graph, self._localization, self._camera, self._trust, self._run)
         self._thread: threading.Thread | None = None
 
     def poll_once(self) -> tuple[SensorState, str]:
@@ -170,7 +171,7 @@ class SensorStatusMonitor:
             self._localization.latest = LocalizationView()
             self._camera.latest = CameraFeedInfo()
             self._trust.latest = TrustView()
-            self._save.latest = SaveView()
+            self._run.latest = RunView()
             if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
                 return SensorState.SERVER_TOO_OLD, ""
             return SensorState.SERVER_UNREACHABLE, ""
@@ -178,14 +179,14 @@ class SensorStatusMonitor:
         self._localization.latest = view_from_status(status)
         self._camera.latest = camera_info_from_status(status)
         self._trust.latest = trust_view_from_status(status)
-        self._save.latest = save_view_from_status(status)
+        self._run.latest = run_view_from_status(status)
         return state_from_status(status), status.sensor_address
 
-    def report_save(self) -> None:
-        """Report the save part after the next poll even if it is unchanged (any thread). For a viewer that just had
-        a save accepted and shows it as under way: the save may end before a poll sees it, with the same folder name
-        and error as the one before (a failed folder is removed and names have 1 s resolution)."""
-        self._save_report_wanted.set()
+    def report_run(self, then: Callable[[], None]) -> None:
+        """Report the run part after the next poll even if it is unchanged, then call `then` (from the polling thread;
+        this from any thread). For a viewer whose request was just accepted and that waits for a status from after it:
+        the run part may read the same as before (a run that cannot be saved can end as the last one did)."""
+        self._run_reports.put(then)
 
     def start(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:
         """Start polling; `wait(seconds)` sleeps and returns True when the viewer shuts down."""
@@ -197,14 +198,14 @@ class SensorStatusMonitor:
     def _loop(self, should_stop: Callable[[], bool], wait: Callable[[float], bool]) -> None:
         while not should_stop():
             # Taken before the call: an answer already under way may be from before the request.
-            report_save = self._save_report_wanted.is_set()
-            if report_save:
-                self._save_report_wanted.clear()
+            then = None if self._run_reports.empty() else self._run_reports.get()
             self._sensor.latest = self.poll_once()
             if self._sensor.changed:
                 self._log(*self._sensor.latest)
             for part in self._parts:
-                part.publish(force=report_save and part is self._save)
+                part.publish(force=then is not None and part is self._run)
+            if then is not None:
+                then()
             if wait(self._poll_interval):
                 return
 

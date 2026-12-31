@@ -254,7 +254,7 @@ class SetPoseOutcomeTest(unittest.TestCase):
         self.assertIs(outcome.result, Result.SUPERSEDED)
         self.assertIn("request 9", outcome.reason)
 
-    def test_applied_and_then_a_reset_or_a_switch_ended_the_episode(self) -> None:
+    def test_applied_and_then_a_switch_ended_the_episode(self) -> None:
         applied = [make_outcome(7, SET_POSE, APPLIED)]
         _, outcome = run_pose(FakeStub([make_status(episode=0, recent=applied)]))
         self.assertIs(outcome.result, Result.SUPERSEDED)

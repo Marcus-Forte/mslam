@@ -162,14 +162,17 @@ class ViewerWiringTest(unittest.TestCase):
             gui = server.return_value.gui
             order = mock.Mock()
             order.attach_mock(gui.add_button, "button")
+            order.attach_mock(gui.add_checkbox, "checkbox")
             order.attach_mock(gui.add_folder, "folder")
             order.attach_mock(panel, "camera")
             client = viewer.SlamViewerClient("127.0.0.1:1", viser_port=0, point_size=0.03, camera_addr="host:5")
         self.addCleanup(client._grpc_channel.close)
         self.addCleanup(client._connection_monitor._channel.close)
-        names = [f"{name} {args[0]}" for name, args, _ in order.mock_calls if name in ("button", "folder", "camera")]
+        kinds = ("button", "checkbox", "folder", "camera")
+        names = [f"{name} {args[0]}" for name, args, _ in order.mock_calls if name in kinds]
         camera = next(index for index, name in enumerate(names) if name.startswith("camera"))
-        self.assertEqual(names[camera - 2 : camera], ["button Reset", "button Save run"])
+        controls = ["button Start", "button Stop", "checkbox Raw sensor data (.pbscan)"]
+        self.assertEqual(names[camera - 3 : camera], controls)
         self.assertLess(camera, names.index("folder Set pose"))
 
     def test_command_line(self) -> None:

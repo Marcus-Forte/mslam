@@ -96,17 +96,18 @@ TEST(PointToPlaneRegistration, IsReusableAcrossAlignCalls) {
   mslam::transformCloud(first.inverse(), scan_a);
   const auto state_a = registration.Align(mslam::SlamState{}, map, scan_a);
 
-  // A second registration against a changed map must not see the normals stored
+  // A second registration against another map must not see the normals stored
   // from the first one.
-  map.clear();
+  mslam::VoxelHashMap other_map(0.1F, 5);
   mslam::PointCloud shifted_room = test::sampleRoom(400.0F, 1);
   mslam::transformCloud(mslam::toAffine(0.0, 0.0, 0.0, 0, 0, 0.0),
                         shifted_room);
-  map.addScan(shifted_room);
+  other_map.addScan(shifted_room);
   mslam::PointCloud scan_b = test::sampleRoom(150.0F, 2, 2.5F);
   const Eigen::Affine3d second = mslam::toAffine(-0.03, 0.02, 0.0, 0, 0, -0.01);
   mslam::transformCloud(second.inverse(), scan_b);
-  const auto state_b = registration.Align(mslam::SlamState{}, map, scan_b);
+  const auto state_b =
+      registration.Align(mslam::SlamState{}, other_map, scan_b);
 
   EXPECT_NEAR(state_a.position.x(), 0.04, 5e-3);
   EXPECT_NEAR(state_b.position.x(), -0.03, 5e-3);

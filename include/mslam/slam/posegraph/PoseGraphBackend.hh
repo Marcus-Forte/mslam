@@ -37,7 +37,7 @@ struct PoseGraphStats {
 /// One consistent snapshot of the back end, immutable once published.
 struct PoseGraphResult {
   /// Increases with every published change (a new keyframe or an
-  /// optimization). Not reset by reset(): it only grows.
+  /// optimization).
   std::uint64_t graph_version = 0;
   /// Increases only when an optimization moved the existing keyframes, i.e.
   /// when a map built from earlier results is stale.
@@ -69,7 +69,7 @@ struct PoseGraphResult {
 /// The pose-graph back end: keyframes and mini maps from the odom-frame scans,
 /// odometry and loop edges, optimization when a loop closes.
 ///
-/// Threading: onScan(), flush() and reset() belong to one caller thread (the
+/// Threading: onScan() and flush() belong to one caller thread (the
 /// SLAM thread); latestResult() may be called from any thread. With
 /// `synchronous` the whole back end runs inside onScan(); otherwise sealed
 /// keyframes go through a queue to one worker thread that closes loops,
@@ -116,20 +116,8 @@ public:
   /// (the result only holds the processed ones). Caller thread only.
   std::size_t sealedKeyframes() const { return sealed_count_; }
 
-  /// Drops everything (queued work, graph, open mini map) and publishes an
-  /// empty result with a higher graph_version.
-  void reset();
-
   /// Never null.
   std::shared_ptr<const PoseGraphResult> latestResult() const;
-
-  /// The result finish() would publish if the loop check of the open keyframe
-  /// found nothing, without closing it or waiting for the worker: the latest
-  /// result with that keyframe appended (the latest itself when none is open).
-  /// The counts of loop candidates do not include that check. Null while the
-  /// worker is behind, i.e. the latest result does not hold every sealed
-  /// keyframe. Caller thread only.
-  std::shared_ptr<const PoseGraphResult> snapshot() const;
 
   /// The open (unsealed) keyframe, for publishing the newest points: its odom
   /// pose and its mini map in its own frame. Caller thread only.
@@ -143,14 +131,6 @@ private:
   void submit(SealedKeyframe sealed);
   /// One sealed keyframe: into the graph, loops, optimization, publication.
   void process(SealedKeyframe sealed);
-  /// The keyframe after keyframe @p from: its odometry edge and its pose.
-  struct Chained {
-    PoseEdge edge;
-    Eigen::Affine3d pose;
-  };
-  Chained chain(std::size_t from, const Eigen::Affine3d &from_pose,
-                const Eigen::Affine3d &from_odom,
-                const Eigen::Affine3d &to_odom) const;
   /// Appends the keyframe (taking the clouds of @p sealed) and, after the
   /// first one, its odometry edge; counts both in stats_.
   void addKeyframe(SealedKeyframe &sealed);

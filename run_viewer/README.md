@@ -1,6 +1,6 @@
 # Run viewer
 
-Opens a run saved with `--save-run` (readme, "Saving a run") in the
+Opens a saved run, from `--save-run` or from Stop (readme, "Saving a run"), in the
 [Rerun](https://rerun.io) viewer: map, trajectory, keyframes with their clouds
 and images, and loop closures, on one timeline. It is a Rerun importer, a small
 program that Rerun calls for the files it opens; the viewer itself is Rerun's.
@@ -59,6 +59,7 @@ Timelines (the menu next to the play button): `run_time` counts from the first
 scan, `stamp` is the time in the run's files, and `keyframe` steps from one
 keyframe to the next.
 
+- The raw sensor data of a run (`recording.pbscan`) is not shown.
 - An `odometry` run has no keyframes. A localization run has no map of its own:
   `run.json` names the one it used, which is not loaded.
 - An image appears with its keyframe, at the keyframe's stamp. It was taken a

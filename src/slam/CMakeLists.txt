@@ -89,9 +89,7 @@ target_include_directories(slam_dense PUBLIC ${CMAKE_SOURCE_DIR}/include)
 # A run saved as one folder: the writer and the readers. It needs both `slam`
 # (the pipeline) and `slam_io` (the PLY writer).
 add_library(slam_run
-run/RequestedSaves.cc
 run/RunFolder.cc
-run/RunSaver.cc
 run/RunWriter.cc)
 target_link_libraries(slam_run
   PUBLIC slam slam_io mslam::config
@@ -107,3 +105,13 @@ target_link_libraries(slam_loader
   PUBLIC slam slam_io
   PRIVATE slam_run)
 target_include_directories(slam_loader PUBLIC ${CMAKE_SOURCE_DIR}/include)
+
+# The live program's runs: the loop of each, its raw data and its save. It is
+# apart from slam_run, which slam_loader (the start map) links.
+add_library(slam_live
+live/LiveRuns.cc
+live/SensorRecording.cc)
+target_link_libraries(slam_live
+  PUBLIC slam slam_io slam_run msensor::scan_recorder
+  PRIVATE slam_loader maps)
+target_include_directories(slam_live PUBLIC ${CMAKE_SOURCE_DIR}/include)

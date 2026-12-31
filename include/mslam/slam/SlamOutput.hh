@@ -5,6 +5,7 @@
 #include "mslam/config/Configuration.hh"
 #include "mslam/slam/LocalizationStatus.hh"
 #include "mslam/slam/PoseTrust.hh"
+#include "mslam/slam/RunStatus.hh"
 
 #include <Eigen/Geometry>
 #include <cstddef>
@@ -51,8 +52,9 @@ public:
     updateMapIncrement(PointCloud(*increment));
   }
 
-  /// The pose-graph back end published a new result. Never called in the
-  /// odometry strategy. The default ignores it.
+  /// The pose-graph back end published a new result; also called without a
+  /// run, with the strategy of the next one. Never called by an odometry run.
+  /// The default ignores it.
   virtual void updateGraphStatus(const GraphStatus &) {}
 
   /// The mode the pipeline runs in. Called once at construction, in every mode
@@ -62,7 +64,7 @@ public:
 
   /// The localization status (see LocalizationStatus): once per scan in
   /// localization, and whenever something changes (a control request ended, a
-  /// mode switch, a reset), also in mapping, where only the request fields mean
+  /// mode switch), also in mapping, where only the request fields mean
   /// something. A small copy; keep the call cheap. The default ignores it.
   virtual void updateLocalizationStatus(const LocalizationStatus & /*status*/) {
   }
@@ -70,11 +72,11 @@ public:
   /// The trust in the pose (readme, "Trust in the pose"): once per registered
   /// mapping scan (every scan but the seeds); in localization the value of a
   /// scan that ends in Tracking, and nullopt whenever the state is not
-  /// Tracking. nullopt at a reset.
+  /// Tracking.
   virtual void updateTrust(const std::optional<PoseTrust> & /*trust*/) {}
 
-  /// The SLAM state was reset: anything accumulated from earlier increments
-  /// (map and keyframes) is stale.
+  /// What was published before (map, keyframes, mode, localization status and
+  /// trust) is stale: a run has ended.
   virtual void reset() = 0;
 
   /// Only the accumulated map is stale: the pose-graph back end is about to
@@ -108,39 +110,39 @@ public:
   }
 };
 
-/// Control of a running SLAM loop, callable from any thread (the gRPC
-/// server's handlers). Requests are applied by the SLAM thread between two
-/// scans.
+/// Control of the live program's runs, callable from any thread (the gRPC
+/// server's handlers).
 ///
 /// requestSetPose() and requestSetMode() return at once with a request id (one
-/// monotonic counter, from 1; 0 is the start hints) and never block on the
-/// SLAM thread. What a request came to is told later, through
+/// counter per run, from 1; 0 is the start hints), or nullopt without a run,
+/// and never block on the SLAM thread, which applies them between two scans.
+/// What a request came to is told later, through
 /// ISlamOutput::updateLocalizationStatus(), by id: applied, a no-op, refused
 /// (with the reason) or superseded. The latest request of a kind wins: a newer
 /// one replaces a pending one, which ends as superseded and never runs.
-/// Neither stops processing, unlike requestReset().
 class ISlamControl {
 public:
   virtual ~ISlamControl() = default;
 
-  virtual void startProcessing() = 0;
-  virtual void stopProcessing() = 0;
-
-  /// Stops processing, then clears the pose, IMU state and map before the
-  /// next scan is handled.
-  virtual void requestReset() = 0;
+  /// Begins a run. @p raw_data: store the raw sensor data with it. @p prefix:
+  /// the start of the name of the run's folder, empty for the default.
+  /// \throws std::runtime_error with the reason if refused.
+  virtual void startRun(bool raw_data, const std::string &prefix) = 0;
+  /// Ends the run, which is then saved. Nothing to do without one.
+  virtual void stopRun() = 0;
+  virtual RunStatus runStatus() const = 0;
 
   /// Asks for a new initialization at @p hint (localization only; the
   /// pipeline refuses it in mapping, through the status). @p has_z false:
   /// the z of the hint is ignored and the pose's current z is used, taken when
   /// the request is applied. The caller has checked @p hint is finite with
   /// sigmas >= 0 (isValidHint()).
-  virtual std::uint64_t requestSetPose(const AlignmentHint &hint,
-                                       bool has_z) = 0;
+  virtual std::optional<std::uint64_t> requestSetPose(const AlignmentHint &hint,
+                                                      bool has_z) = 0;
 
   /// Asks for a switch to @p mode (SlamPipeline::setMode()); asking for the
   /// mode the pipeline is in is a no-op.
-  virtual std::uint64_t requestSetMode(SlamMode mode) = 0;
+  virtual std::optional<std::uint64_t> requestSetMode(SlamMode mode) = 0;
 
   /// Why requestSetMode() can never succeed with this configuration (the IMU
   /// or the LiDAR is off), or nullopt. Constant for the life of the control;

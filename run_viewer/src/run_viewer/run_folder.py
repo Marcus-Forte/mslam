@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-FORMAT_VERSIONS = (1, 2)  # 2: map.ply has normals
+FORMAT_VERSIONS = (1, 2, 3)  # 2: map.ply has normals; 3: recording.pbscan may be there
 
 _OWNER_VOXEL_M = 0.1  # of map_keyframes()
 
@@ -91,7 +91,7 @@ def read_info(run_json: Path) -> dict | None:
     if not isinstance(info, dict) or "format_version" not in info or "mslam_commit" not in info:
         return None
     if info["format_version"] not in FORMAT_VERSIONS:
-        known = " and ".join(str(version) for version in FORMAT_VERSIONS)
+        known = f"{FORMAT_VERSIONS[0]} to {FORMAT_VERSIONS[-1]}"
         raise RunError(f"{run_json}: format version {info['format_version']}, this program reads {known}")
     return info
 

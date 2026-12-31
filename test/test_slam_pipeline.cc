@@ -76,6 +76,9 @@ public:
     }
     ++scans_;
     events_.push_back(Event::Scan);
+    if (on_scan) {
+      on_scan();
+    }
   }
   using mslam::ISlamOutput::updateMapIncrement;
   void updateMapIncrement(mslam::PointCloud increment) override {
@@ -185,6 +188,9 @@ public:
   }
 
   std::mutex mutex_;
+  /// Run on the publishing thread after a scan, with the lock held. Set it
+  /// before the first scan.
+  std::function<void()> on_scan;
   mslam::Pose3D last_pose_ = mslam::Pose3D::Zero();
   std::size_t last_scan_size_ = 0;
   std::size_t last_increment_size_ = 0;
@@ -250,12 +256,11 @@ TEST(SlamPipeline, AMappingStartTellsTheOutputItsModeExactlyOnce) {
   Fixture f;
   ASSERT_EQ(f.output.modes_.size(), 1U);
   EXPECT_EQ(f.output.modes_.front(), mslam::SlamMode::Mapping);
-  // Scans and a reset do not repeat it.
+  // Scans do not repeat it.
   const auto scan = roomScan();
   for (int i = 0; i < mslam::SlamPipeline::kInitScans + 2; ++i) {
     f.pipeline.processScan(scan, {});
   }
-  f.pipeline.reset();
   EXPECT_EQ(f.output.modes_.size(), 1U);
 }
 
@@ -311,8 +316,7 @@ TEST(SlamPipeline, ScanAfterInitIsRegisteredAndStaysAtTheOrigin) {
   EXPECT_GT(f.output.last_scan_size_, 100U);
 }
 
-// One updateTrust() per registered scan, none for the seed scans; a reset
-// takes the trust away.
+// One updateTrust() per registered scan, none for the seed scans.
 TEST(SlamPipeline, PublishesTheTrustOfEveryRegisteredScan) {
   Fixture f;
   for (int i = 0; i < mslam::SlamPipeline::kInitScans; ++i) {
@@ -332,11 +336,6 @@ TEST(SlamPipeline, PublishesTheTrustOfEveryRegisteredScan) {
     EXPECT_TRUE(std::isfinite(trust->rotation_sigma_rad));
     EXPECT_FALSE(trust->poorly_constrained);
   }
-
-  f.pipeline.reset();
-  ASSERT_EQ(f.output.trust_.size(), static_cast<std::size_t>(kRegistered) + 1);
-  EXPECT_FALSE(f.output.trust_.back().has_value());
-  // The run's counters stay.
   EXPECT_EQ(f.pipeline.trustMonitor().summary().rfind("n=8 |", 0), 0U);
 }
 
@@ -354,22 +353,6 @@ TEST(SlamPipeline, ImuSamplesArePredictedAndPublishThePose) {
   f.pipeline.processImu(imu);
   EXPECT_EQ(f.output.pose_updates_, 2);
   EXPECT_GE(f.pipeline.timings().predict.count(), 0);
-}
-
-TEST(SlamPipeline, ResetClearsMapPoseAndNotifiesTheOutput) {
-  Fixture f;
-  const auto scan = roomScan();
-  for (int i = 0; i < mslam::SlamPipeline::kInitScans + 2; ++i) {
-    f.pipeline.processScan(scan, {});
-  }
-  ASSERT_GT(f.map->size(), 0U);
-
-  f.pipeline.reset();
-
-  EXPECT_EQ(f.map->size(), 0U);
-  EXPECT_EQ(f.output.resets_, 1);
-  EXPECT_EQ(f.output.last_pose_, mslam::Pose3D::Zero());
-  EXPECT_EQ(f.slam.getPose(), mslam::Pose3D::Zero());
 }
 
 // ---------------------------------------------------------------------------
@@ -608,11 +591,6 @@ TEST(SlamPipeline,
     }
   }
   EXPECT_EQ(added, result->poses.size());
-
-  // reset() starts the keyframe ids over.
-  f.pipeline.reset();
-  EXPECT_EQ(f.output.resets_, 1);
-  feed(f, mslam::SlamPipeline::kInitScans + 12);
 }
 
 // Distinct voxels of a set of clouds, at `voxel` metres.
@@ -741,23 +719,6 @@ TEST(SlamPipeline, TheOriginKeyframeIsPublishedOnceWithTheWorkerToo) {
   EXPECT_TRUE(result->poses[0].matrix().isIdentity(0.0));
 }
 
-TEST(SlamPipeline, ResetAlsoResetsTheBackEnd) {
-  Fixture f(poseGraphConfig());
-  feed(f, mslam::SlamPipeline::kInitScans + 20);
-  const auto before = f.pipeline.backendResult();
-  ASSERT_GT(before->poses.size(), 1U);
-  ASSERT_FALSE(f.pipeline.mapFromOdom().matrix().isIdentity(0.0));
-
-  f.pipeline.reset();
-
-  const auto after = f.pipeline.backendResult();
-  EXPECT_TRUE(after->poses.empty());
-  EXPECT_GT(after->graph_version, before->graph_version);
-  EXPECT_TRUE(f.pipeline.mapFromOdom().matrix().isIdentity(0.0));
-  EXPECT_EQ(f.output.last_graph_status_.keyframes, 0U);
-  EXPECT_EQ(f.output.last_pose_, mslam::Pose3D::Zero());
-}
-
 // Without the interval trigger (the default) nothing but the sensor moving
 // would seal the first keyframe after a reset: the viewers draw only sealed
 // keyframes, so a still sensor showed no map at all.
@@ -765,86 +726,6 @@ mslam::SlamConfiguration stillPoseGraphConfig() {
   auto config = poseGraphConfig();
   config.pose_graph.keyframe_max_interval_s = 0.0;
   return config;
-}
-
-TEST(SlamPipeline, AfterAResetAStillSensorGetsANewOriginKeyframe) {
-  constexpr int kInit = mslam::SlamPipeline::kInitScans;
-  Fixture f(stillPoseGraphConfig());
-  feed(f, kInit + 3);
-  f.pipeline.reset();
-  f.output.keyframe_ids_.clear();
-  f.output.keyframe_clouds_.clear();
-
-  const int first = kInit + 3;
-  feed(f, kInit, first);
-  // Sealed by the last of these scans, published by the next one.
-  ASSERT_EQ(f.pipeline.backendResult()->poses.size(), 1U);
-  EXPECT_TRUE(f.output.keyframe_ids_.empty());
-  feed(f, 1, first + kInit);
-  ASSERT_EQ(f.output.keyframe_ids_, std::vector<std::uint64_t>{0});
-  EXPECT_FALSE(f.output.keyframe_clouds_[0]->empty());
-  EXPECT_EQ(f.output.last_graph_status_.keyframes, 1U);
-  // The scan that completed the origin keyframe is still in it.
-  const auto &records = f.pipeline.scanRecords();
-  ASSERT_EQ(records.size(), static_cast<std::size_t>(kInit) + 1);
-  EXPECT_EQ(records[kInit - 1].keyframe_id, 0);
-  EXPECT_EQ(records[kInit].keyframe_id, 1);
-
-  // Once: standing still adds no other keyframe.
-  feed(f, 3 * kInit, first + kInit + 1);
-  EXPECT_EQ(f.output.keyframe_ids_, std::vector<std::uint64_t>{0});
-  EXPECT_EQ(f.pipeline.backendResult()->poses.size(), 1U);
-}
-
-TEST(SlamPipeline, AfterAResetTheOriginKeyframeComesFromTheWorkerToo) {
-  constexpr int kInit = mslam::SlamPipeline::kInitScans;
-  auto config = stillPoseGraphConfig();
-  config.pose_graph.synchronous = false;
-  Fixture f(config);
-  feed(f, kInit + 3);
-  f.pipeline.reset(); // drains the worker
-  f.output.keyframe_ids_.clear();
-  f.output.keyframe_clouds_.clear();
-
-  const int first = kInit + 3;
-  feed(f, 2 * kInit, first);
-  f.pipeline.finish();
-  const auto result = f.pipeline.backendResult();
-  // The new origin and the keyframe finish() sealed, each published once.
-  ASSERT_EQ(result->poses.size(), 2U);
-  ASSERT_EQ(f.output.keyframe_ids_, (std::vector<std::uint64_t>{0, 1}));
-  EXPECT_FALSE(f.output.keyframe_clouds_[0]->empty());
-  EXPECT_EQ(result->stamps_ns[0], roomScan(first).header.timestamp);
-  EXPECT_EQ(result->stamps_ns[1], roomScan(first + kInit).header.timestamp);
-}
-
-TEST(SlamPipeline, AResetWhileSeedingSealsTheOriginKeyframeOnlyOnce) {
-  constexpr int kInit = mslam::SlamPipeline::kInitScans;
-  Fixture f(stillPoseGraphConfig());
-  feed(f, 4);
-  f.pipeline.reset();
-  // The remaining seed scans, whose last one seals keyframe 0 ...
-  feed(f, kInit - 4, 4);
-  ASSERT_EQ(f.pipeline.backendResult()->poses.size(), 1U);
-  // ... and nothing is sealed again, kInitScans after the reset or later.
-  feed(f, 3 * kInit, kInit);
-  EXPECT_EQ(f.pipeline.backendResult()->poses.size(), 1U);
-  EXPECT_EQ(f.output.keyframe_ids_, std::vector<std::uint64_t>{0});
-}
-
-TEST(SlamPipeline, AfterAResetThePoseGraphLeavesTheOdometryPoseAlone) {
-  constexpr int kInit = mslam::SlamPipeline::kInitScans;
-  Fixture odometry;
-  Fixture graph(stillPoseGraphConfig());
-  feed(odometry, kInit + 3);
-  feed(graph, kInit + 3);
-  odometry.pipeline.reset();
-  graph.pipeline.reset();
-  for (int i = kInit + 3; i < 4 * kInit; ++i) {
-    feed(odometry, 1, i);
-    feed(graph, 1, i);
-    ASSERT_TRUE(odometry.slam.getPose() == graph.slam.getPose()) << i;
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -972,24 +853,6 @@ TEST(SlamPipelineRecords,
   const auto rows = mslam::resolveTrajectory(records, result.get());
   EXPECT_EQ(rows.back().pose.matrix(),
             (result->T_map_odom * records.back().T_odom_scan).matrix());
-}
-
-TEST(SlamPipelineRecords, ResetClearsTheRecords) {
-  for (const bool pose_graph : {false, true}) {
-    SCOPED_TRACE(pose_graph);
-    Fixture f(pose_graph ? poseGraphConfig() : testConfig());
-    feed(f, mslam::SlamPipeline::kInitScans + 12);
-    ASSERT_EQ(f.pipeline.scanRecords().size(), 22U);
-
-    f.pipeline.reset();
-    EXPECT_TRUE(f.pipeline.scanRecords().empty());
-
-    // No seed scans after a reset: the first scan opens keyframe 0.
-    feed(f, 2, 100);
-    ASSERT_EQ(f.pipeline.scanRecords().size(), 2U);
-    EXPECT_FALSE(f.pipeline.scanRecords()[0].seed);
-    EXPECT_EQ(f.pipeline.scanRecords()[0].keyframe_id, pose_graph ? 0 : -1);
-  }
 }
 
 TEST(SlamPipelineRecords, WithoutTheLidarOnlyTheSeedScansAreRecorded) {
@@ -1124,9 +987,8 @@ msensor::IMUData wobblingImu(std::uint64_t timestamp_ns, int k) {
 }
 
 // With imu_extrinsic the pipeline converts each pushed sample exactly as an
-// ImuToLidar of the same extrinsic does, and a reset forgets the previous
-// sample (the first one after it has no tangential term). Without the key,
-// the samples are not converted.
+// ImuToLidar of the same extrinsic does. Without the key, the samples are not
+// converted.
 TEST(SlamPipelineImuExtrinsic, ConvertsEverySampleAsImuToLidarDoes) {
   mslam::ImuExtrinsic extrinsic;
   extrinsic.translation = {0.05, -0.02, 0.1};
@@ -1163,12 +1025,7 @@ TEST(SlamPipelineImuExtrinsic, ConvertsEverySampleAsImuToLidarDoes) {
     }
   };
   constexpr int kInit = mslam::SlamPipeline::kInitScans;
-  run(0, kInit + 4);
-  converted_inside.pipeline.reset();
-  converted_outside.pipeline.reset();
-  raw.pipeline.reset();
-  converter.reset();
-  run(kInit + 4, kInit + 8);
+  run(0, kInit + 8);
 
   EXPECT_GE(converted_inside.slam.registrationStats().imu_scans, 4U);
   EXPECT_FALSE(converted_inside.slam.getPose() == raw.slam.getPose());
@@ -1311,7 +1168,7 @@ TEST(SlamPipelineDeskew, TheMotionIsTheStatesBodyFrameVelocityAndGyroBias) {
   EXPECT_EQ(f.slam.registrationStats().lidar_only_scans, 0U);
 }
 
-TEST(SlamPipelineDeskew, ItDoesNotTranslateAfterAResetOrALidarOnlyScan) {
+TEST(SlamPipelineDeskew, ItDoesNotTranslateAfterALidarOnlyScan) {
   Fixture f(translatingConfig());
   LowLevelDriver driver(f);
   for (int i = 0; i < mslam::SlamPipeline::kInitScans; ++i) {
@@ -1331,14 +1188,6 @@ TEST(SlamPipelineDeskew, ItDoesNotTranslateAfterAResetOrALidarOnlyScan) {
   EXPECT_FALSE(f.pipeline.lastDeskewMotion().translate);
   EXPECT_EQ(f.slam.registrationStats().lidar_only_scans, 1U);
   // ... and the one after it does again.
-  driver.scan(next++);
-  EXPECT_TRUE(f.pipeline.lastDeskewMotion().translate);
-
-  // A reset forgets the velocity as well.
-  f.pipeline.reset();
-  driver.first_with_imu = next;
-  driver.scan(next++);
-  EXPECT_FALSE(f.pipeline.lastDeskewMotion().translate);
   driver.scan(next++);
   EXPECT_TRUE(f.pipeline.lastDeskewMotion().translate);
 }
@@ -1565,7 +1414,6 @@ TEST_F(RunnerFixture, ProcessesScansAndStopsWhenAsked) {
   for (int i = 1; i <= 3; ++i) {
     feedAndWait(i);
   }
-  EXPECT_TRUE(runner->isRunning());
   EXPECT_GT(f.map->size(), 0U);
 
   stop.store(true);
@@ -1574,67 +1422,45 @@ TEST_F(RunnerFixture, ProcessesScansAndStopsWhenAsked) {
   EXPECT_FALSE(sensors->hasScanCallback());
 }
 
-TEST_F(RunnerFixture, ResetIsAppliedByTheLoopBetweenScans) {
+TEST_F(RunnerFixture, StopEndsTheLoop) {
   feedAndWait(1);
-  feedAndWait(2);
-  ASSERT_GT(f.map->size(), 0U);
-
-  runner->requestReset();
-  ASSERT_TRUE(f.output.waitFor(
-      [](const RecordingOutput &o) { return o.resets_ == 1; }));
-
-  // The loop is stopped after a reset, and the state is cleared.
-  EXPECT_FALSE(runner->isRunning());
-  EXPECT_EQ(f.map->size(), 0U);
-  EXPECT_EQ(f.output.last_pose_, mslam::Pose3D::Zero());
-
-  // Scans are ignored while stopped...
-  sensors->pushScan(roomScan());
-  std::this_thread::sleep_for(100ms);
-  EXPECT_EQ(f.output.scans_, 2);
-
-  // ...and processing resumes on start.
-  runner->startProcessing();
-  ASSERT_TRUE(
-      f.output.waitFor([](const RecordingOutput &o) { return o.scans_ >= 3; }));
-  EXPECT_GT(f.map->size(), 0U);
+  runner->stop();
+  thread.join();
+  EXPECT_FALSE(sensors->hasScanCallback());
 }
 
-TEST_F(RunnerFixture, StopAndStartControlProcessing) {
-  feedAndWait(1);
-  runner->stopProcessing();
-  EXPECT_FALSE(runner->isRunning());
-  sensors->pushScan(roomScan());
-  std::this_thread::sleep_for(100ms);
-  EXPECT_EQ(f.output.scans_, 1);
-  runner->startProcessing();
-  ASSERT_TRUE(
-      f.output.waitFor([](const RecordingOutput &o) { return o.scans_ >= 2; }));
+TEST(SlamRunner, StopBeforeRunEndsItAtOnce) {
+  Fixture f;
+  auto sensors = std::make_shared<FakeSensors>();
+  mslam::SlamRunner runner(f.pipeline, sensors, sensors, f.config,
+                           silentLogger());
+  runner.stop();
+  const std::atomic<bool> stop{false};
+  runner.run(stop);
+  EXPECT_EQ(runner.processedScans(), 0U);
 }
 
-// Concurrent reset requests while scans are being processed must neither
-// crash nor deadlock; the interesting check is under a thread sanitizer.
-TEST_F(RunnerFixture, ResetRequestsRaceFreelyWithScanProcessing) {
-  std::atomic<bool> feeding{true};
-  std::thread feeder([&] {
-    while (feeding.load()) {
-      sensors->pushScan(roomScan());
-      std::this_thread::sleep_for(1ms);
-    }
-  });
-  for (int i = 0; i < 20; ++i) {
-    runner->requestReset();
-    std::this_thread::sleep_for(3ms);
-    runner->startProcessing();
-    std::this_thread::sleep_for(3ms);
+struct CountingSink final : mslam::RawSensorSink {
+  void record(const mslam::Scan &) override { ++scans; }
+  void record(const msensor::IMUData &) override { ++imus; }
+  void record(const msensor::CameraFrame &) override { ++frames; }
+  std::atomic<int> scans{0};
+  std::atomic<int> imus{0};
+  std::atomic<int> frames{0};
+};
+
+// The raw data goes to the sink before the queues, which may drop it.
+TEST(SensorInput, TheSinkGetsEverySampleAlsoTheReplacedOnes) {
+  auto sensors = std::make_shared<FakeSensors>();
+  CountingSink sink;
+  mslam::SensorInput input(sensors, sensors, true, true, {.sink = &sink});
+  for (int i = 0; i < 3; ++i) {
+    sensors->pushScan(timedRoomScan(i));
   }
-  feeding.store(false);
-  feeder.join();
-  runner->requestReset();
-  ASSERT_TRUE(f.output.waitFor(
-      [](const RecordingOutput &o) { return o.resets_ >= 1; }));
-  // After the last reset is applied the state is empty.
-  EXPECT_FALSE(runner->isRunning());
+  sensors->pushImu(stationaryImu(kScanBaseNs));
+  EXPECT_EQ(input.droppedScans(), 2U);
+  EXPECT_EQ(sink.scans, 3);
+  EXPECT_EQ(sink.imus, 1);
 }
 
 // Scans the sensor input had to replace are counted, so the runner can log
@@ -2038,9 +1864,6 @@ TEST(SlamPipelineLocalization, PublishesTheTrustOfTrackingScansOnly) {
   EXPECT_FALSE(f.output.trust_.back().has_value());
   f.feed(fed++, 5.0F);
   EXPECT_EQ(values(), 3);
-  EXPECT_FALSE(f.output.trust_.back().has_value());
-
-  f.pipeline->reset();
   EXPECT_FALSE(f.output.trust_.back().has_value());
 }
 
@@ -2802,56 +2625,6 @@ TEST(SlamPipelineSwitch, BothDirectionsInSequence) {
   }
 }
 
-TEST(SlamPipelineSwitch, AResetAfterSwitchesBehavesPerMode) {
-  // Localization after a switch: a reset leaves it, with the map and the
-  // background dropped and the output told.
-  {
-    LocalizationFixture f(switchConfig(mslam::SlamStrategy::Odometry), false);
-    f.sampling = true;
-    for (int i = 0; i < kSeeds + 6; ++i) {
-      f.feed(i);
-    }
-    ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Localization).switched());
-    f.feed(kSeeds + 6);
-    ASSERT_FALSE(f.pipeline->backgroundClouds().empty());
-    f.pipeline->reset();
-    EXPECT_EQ(f.output.resets_, 1);
-    EXPECT_EQ(f.pipeline->localizer(), nullptr);
-    EXPECT_EQ(f.pipeline->mode(), mslam::SlamMode::Mapping);
-    EXPECT_EQ(f.output.modes_.back(), mslam::SlamMode::Mapping);
-    EXPECT_TRUE(f.pipeline->scanRecords().empty());
-    EXPECT_EQ(f.pipeline->backgroundKeyframes(), 0U);
-    EXPECT_TRUE(f.pipeline->backgroundClouds().empty());
-    // (The switch gave the Slam a new map object; f.fine is the old one.)
-    ASSERT_EQ(f.pipeline->modeSegments().size(), 1U);
-    EXPECT_EQ(f.pipeline->modeSegments()[0].mode, mslam::SlamMode::Mapping);
-    // The map is empty and writable: nothing published to freeze.
-    EXPECT_TRUE(f.pipeline->setMode(mslam::SlamMode::Localization).refused());
-  }
-  // Mapping after a switch back: everything goes, the background with it.
-  {
-    LocalizationFixture f(switchConfig(mslam::SlamStrategy::PoseGraph));
-    startTracking(f);
-    ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Mapping).switched());
-    f.sampling = true;
-    f.seed_base = 100;
-    for (int i = 7; i < 20; ++i) {
-      f.feed(i);
-    }
-    ASSERT_GT(f.pipeline->backgroundKeyframes(), 0U);
-    f.pipeline->reset();
-    EXPECT_EQ(f.output.resets_, 1);
-    EXPECT_EQ(f.pipeline->backgroundKeyframes(), 0U);
-    EXPECT_TRUE(f.pipeline->backgroundClouds().empty());
-    EXPECT_TRUE(f.pipeline->scanRecords().empty());
-    EXPECT_EQ(mapPoints(*f.fine), 0U);
-    ASSERT_EQ(f.pipeline->modeSegments().size(), 1U);
-    EXPECT_EQ(f.pipeline->modeSegments()[0].mode, mslam::SlamMode::Mapping);
-    // Nothing published to freeze: refused.
-    EXPECT_TRUE(f.pipeline->setMode(mslam::SlamMode::Localization).refused());
-  }
-}
-
 // --- control requests: setPose, the request outcomes and the status
 // -----------
 
@@ -3100,174 +2873,6 @@ TEST(SlamPipelineStatus, OneCallPerLocalizationScanAndOnePerChange) {
   const auto before = f.output.statuses_.size();
   f.pipeline->setPose(hintAt(0.0, 0.0), true, 5);
   EXPECT_EQ(f.output.statuses_.size(), before + 1);
-  // A reset: one more, back in mapping with no episode.
-  f.pipeline->reset();
-  ASSERT_EQ(f.output.statuses_.size(), before + 2);
-  EXPECT_EQ(f.output.statuses_.back().mode, mslam::SlamMode::Mapping);
-  EXPECT_EQ(f.output.statuses_.back().episode_request_id, 0U);
-  EXPECT_FALSE(f.output.statuses_.back().has_alignment);
-  EXPECT_FALSE(f.output.statuses_.back().has_tracking_fit);
-  EXPECT_EQ(f.output.statuses_.back().map_points, 0U);
-  // The request history survives a reset.
-  EXPECT_EQ(f.output.statuses_.back().last_request.id, 5U);
-}
-
-// --- a reset, in localization too, starts an empty mapping run ---------------
-
-TEST(SlamPipelineReset, InLocalizationItReturnsToAnEmptyMappingRun) {
-  LocalizationFixture f;
-  f.script->results.push_back(accepted(smallPose()));
-  for (int i = 0; i < 6; ++i) {
-    f.feed(i);
-  }
-  ASSERT_EQ(f.state(), mslam::LocalizationState::Tracking);
-  ASSERT_FALSE(f.pipeline->scanRecords().empty());
-  ASSERT_GT(mapPoints(*f.fine), 0U);
-  ASSERT_EQ(f.pipeline->localizationMapPath(), "room.ply");
-  const auto statuses = f.output.statuses_.size();
-  const int poses = f.output.pose_updates_;
-
-  f.pipeline->reset();
-  EXPECT_EQ(f.output.resets_, 1);
-  EXPECT_EQ(f.output.clear_maps_, 0); // reset() covers the map
-  ASSERT_FALSE(f.output.modes_.empty());
-  EXPECT_EQ(f.output.modes_.back(), mslam::SlamMode::Mapping);
-  EXPECT_EQ(f.pipeline->mode(), mslam::SlamMode::Mapping);
-  EXPECT_EQ(f.pipeline->localizer(), nullptr);
-  EXPECT_EQ(mapPoints(*f.fine), 0U);
-  EXPECT_TRUE(f.pipeline->scanRecords().empty());
-  EXPECT_TRUE(f.pipeline->backgroundClouds().empty());
-  EXPECT_EQ(f.pipeline->backgroundKeyframes(), 0U);
-  ASSERT_EQ(f.pipeline->modeSegments().size(), 1U);
-  EXPECT_EQ(f.pipeline->modeSegments()[0].mode, mslam::SlamMode::Mapping);
-  EXPECT_FALSE(f.pipeline->lastScanTracked());
-  EXPECT_FALSE(f.pipeline->localizationAcceptedScan());
-  EXPECT_FALSE(f.pipeline->localizationConfirmedScan());
-  EXPECT_TRUE(f.pipeline->localizationMapPath().empty());
-  EXPECT_TRUE(f.pipeline->localizationMapHash().empty());
-  EXPECT_EQ(f.output.pose_updates_, poses + 1);
-  EXPECT_EQ(f.slam->state().velocity, Eigen::Vector3d::Zero());
-  EXPECT_TRUE(
-      f.slam->getTransform().isApprox(Eigen::Affine3d::Identity(), 0.0));
-  ASSERT_EQ(f.output.statuses_.size(), statuses + 1);
-  EXPECT_EQ(f.output.statuses_.back().mode, mslam::SlamMode::Mapping);
-  EXPECT_EQ(f.output.statuses_.back().map_points, 0U);
-  // Nothing published since: nothing to freeze.
-  EXPECT_TRUE(f.pipeline->setMode(mslam::SlamMode::Localization).refused());
-
-  // Scans map again (the map is writable), and the new map can be frozen.
-  f.sampling = true;
-  f.seed_base = 300;
-  const int increments = f.output.increments_;
-  for (int i = 6; i < 20; ++i) {
-    f.feed(i);
-  }
-  EXPECT_GT(f.output.increments_, increments);
-  EXPECT_GT(mapPoints(*f.fine), 0U);
-  EXPECT_FALSE(f.pipeline->scanRecords().empty());
-  EXPECT_EQ(f.output.resets_, 1);
-  ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Localization).switched());
-  EXPECT_EQ(f.output.modes_.back(), mslam::SlamMode::Localization);
-}
-
-TEST(SlamPipelineReset, FromEveryLocalizationStateItLeavesLocalization) {
-  for (const auto state :
-       {mslam::LocalizationState::Initializing,
-        mslam::LocalizationState::Tracking, mslam::LocalizationState::Lost,
-        mslam::LocalizationState::WaitingForPose}) {
-    SCOPED_TRACE(std::string(mslam::toString(state)));
-    LocalizationFixture f;
-    const int fed = reachState(f, state);
-    f.pipeline->setPose(hintAt(0.0, 0.0), true, 5);
-
-    f.pipeline->reset();
-    EXPECT_EQ(f.output.resets_, 1);
-    EXPECT_EQ(f.pipeline->localizer(), nullptr);
-    EXPECT_EQ(f.output.modes_.back(), mslam::SlamMode::Mapping);
-    EXPECT_EQ(mapPoints(*f.fine), 0U);
-    EXPECT_TRUE(f.pipeline->scanRecords().empty());
-    EXPECT_TRUE(f.pipeline->localizationMapPath().empty());
-    EXPECT_EQ(f.output.statuses_.back().mode, mslam::SlamMode::Mapping);
-    EXPECT_EQ(f.output.statuses_.back().episode_request_id, 0U);
-    // The request history survives.
-    EXPECT_EQ(f.output.statuses_.back().last_request.id, 5U);
-
-    // The pipeline goes on mapping.
-    f.sampling = true;
-    f.seed_base = 500;
-    for (int i = fed; i < fed + 4; ++i) {
-      f.feed(i);
-    }
-    EXPECT_GT(mapPoints(*f.fine), 0U);
-    EXPECT_EQ(f.pipeline->mode(), mslam::SlamMode::Mapping);
-  }
-}
-
-TEST(SlamPipelineReset, AfterAPoseGraphLocalizationStartItMakesTheBackEnd) {
-  LocalizationFixture f(switchConfig(mslam::SlamStrategy::PoseGraph));
-  startTracking(f);
-  ASSERT_EQ(f.pipeline->backendResult(), nullptr); // none while localizing
-  ASSERT_EQ(f.output.graph_status_updates_, 0);
-
-  f.pipeline->reset();
-  EXPECT_EQ(f.output.resets_, 1);
-  ASSERT_NE(f.pipeline->backendResult(), nullptr);
-  EXPECT_EQ(f.output.graph_status_updates_, 1);
-  EXPECT_EQ(f.output.last_graph_status_.strategy,
-            mslam::SlamStrategy::PoseGraph);
-  EXPECT_TRUE(f.pipeline->mapFromOdom().matrix().isIdentity(0.0));
-
-  // Keyframes start at 0: nothing of the background, no seed keyframe.
-  f.sampling = true;
-  f.seed_base = 700;
-  for (int i = 7; i < 30; ++i) {
-    f.feed(i);
-  }
-  f.pipeline->finish();
-  ASSERT_FALSE(f.output.keyframe_ids_.empty());
-  EXPECT_EQ(f.output.keyframe_ids_.front(), 0U);
-  EXPECT_EQ(f.pipeline->backgroundKeyframes(), 0U);
-}
-
-TEST(SlamPipelineReset, AStillSensorGetsAnOriginKeyframeAfterAResetFromIt) {
-  auto config = switchConfig(mslam::SlamStrategy::PoseGraph);
-  config.pose_graph.keyframe_max_interval_s = 0.0;
-  LocalizationFixture f(config);
-  startTracking(f);
-  f.pipeline->reset();
-
-  f.sampling = true;
-  f.seed_base = 700;
-  for (int i = 7; i < 7 + kSeeds + 1; ++i) {
-    f.feed(i);
-  }
-  ASSERT_EQ(f.output.keyframe_ids_, std::vector<std::uint64_t>{0});
-  EXPECT_FALSE(f.output.keyframe_clouds_[0]->empty());
-}
-
-TEST(SlamPipelineReset, AModeSwitchForgetsThePendingOriginKeyframe) {
-  auto config = switchConfig(mslam::SlamStrategy::PoseGraph);
-  config.pose_graph.keyframe_max_interval_s = 0.0;
-  LocalizationFixture f(config, /*localized_start=*/false);
-  f.sampling = true;
-  int index = 0;
-  for (; index < kSeeds + 3; ++index) {
-    f.feed(index);
-  }
-  f.pipeline->reset();
-  for (const int end = index + 4; index < end; ++index) {
-    f.feed(index);
-  }
-  ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Localization).switched());
-  f.feed(index++);
-  ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Mapping).switched());
-
-  // The new back end has the background only: nothing of its own is sealed,
-  // standing still.
-  for (const int end = index + 2 * kSeeds; index < end; ++index) {
-    f.feed(index);
-  }
-  EXPECT_TRUE(f.pipeline->backendResult()->poses.empty());
 }
 
 // A viewer that asks before any request must find a status: the mapping start
@@ -3289,13 +2894,11 @@ TEST(SlamPipelineStatus,
      AMappingStartPublishesOneStatusWithTheOdometryStrategy) {
   Fixture f;
   expectOneMappingStatusAtStart(f.output);
-  // Scans do not repeat it, and a reset in mapping keeps it as it is.
+  // Scans do not repeat it.
   const auto scan = roomScan();
   for (int i = 0; i < mslam::SlamPipeline::kInitScans + 2; ++i) {
     f.pipeline.processScan(scan, {});
   }
-  EXPECT_EQ(f.output.statuses_.size(), 1U);
-  f.pipeline.reset();
   EXPECT_EQ(f.output.statuses_.size(), 1U);
 }
 
@@ -3459,33 +3062,6 @@ TEST(SlamRunnerRequests, IdsComeFromOneCounterAndAreReturnedAtOnce) {
   EXPECT_EQ(c, 3U);
 }
 
-TEST(SlamRunnerRequests, TheModeSwitchIsUnavailableWithoutTheImuOrTheLidar) {
-  {
-    Fixture f(imuConfig());
-    auto sensor_ptr = std::make_shared<FakeSensors>();
-    mslam::SlamRunner runner(f.pipeline, sensor_ptr, sensor_ptr, f.config,
-                             silentLogger());
-    EXPECT_FALSE(runner.modeSwitchUnavailable());
-  }
-  {
-    Fixture f(testConfig()); // no IMU
-    auto sensor_ptr = std::make_shared<FakeSensors>();
-    mslam::SlamRunner runner(f.pipeline, sensor_ptr, sensor_ptr, f.config,
-                             silentLogger());
-    ASSERT_TRUE(runner.modeSwitchUnavailable());
-    EXPECT_NE(runner.modeSwitchUnavailable()->find("IMU"), std::string::npos);
-  }
-  {
-    auto config = imuConfig();
-    config.with_lidar = false;
-    Fixture f(config);
-    auto sensor_ptr = std::make_shared<FakeSensors>();
-    mslam::SlamRunner runner(f.pipeline, sensor_ptr, sensor_ptr, f.config,
-                             silentLogger());
-    EXPECT_TRUE(runner.modeSwitchUnavailable());
-  }
-}
-
 TEST(SlamRunnerRequests, TheLatestOfAKindWinsAndTheOthersAreSuperseded) {
   std::vector<std::uint64_t> pose_ids;
   std::size_t calls = 0;
@@ -3595,36 +3171,15 @@ TEST(SlamRunnerRequests, ARequestMadeInTheSeamIsAppliedBeforeThatScan) {
 TEST(SlamRunnerRequests, ARequestIsAppliedWithoutStoppingProcessing) {
   LocalizedRunner r;
   r.feed(0);
-  ASSERT_TRUE(r.runner->isRunning());
   const auto id = r.runner->requestSetPose(hintAt(1.0, 2.0), true);
   const auto status = r.statusOf(id);
   ASSERT_TRUE(status);
   EXPECT_EQ(status->last_request.result, mslam::RequestResult::Applied);
-  EXPECT_TRUE(r.runner->isRunning());
   // The loop goes on with the next scan.
   r.feed(1);
   EXPECT_EQ(r.runner->processedScans(), 2U);
   r.join();
   EXPECT_EQ(r.lf.pipeline->localizer()->hints()[0].pose.x, 1.0);
-}
-
-TEST(SlamRunnerRequests, ARequestIsAppliedWhileProcessingIsStopped) {
-  LocalizedRunner r;
-  r.feed(0);
-  r.runner->stopProcessing();
-  ASSERT_FALSE(r.runner->isRunning());
-  const auto pose_id = r.runner->requestSetPose(hintAt(3.0, 0.0), true);
-  const auto mode_id = r.runner->requestSetMode(mslam::SlamMode::Localization);
-  ASSERT_TRUE(r.statusOf(pose_id));
-  const auto mode_status = r.statusOf(mode_id);
-  ASSERT_TRUE(mode_status);
-  EXPECT_EQ(mode_status->last_request.result, mslam::RequestResult::NoOp);
-  // Still stopped: applying a request neither started nor stopped anything, and
-  // no scan was taken meanwhile.
-  EXPECT_FALSE(r.runner->isRunning());
-  EXPECT_EQ(r.runner->processedScans(), 1U);
-  r.join();
-  EXPECT_EQ(r.lf.pipeline->localizer()->hints()[0].pose.x, 3.0);
 }
 
 TEST(SlamRunnerRequests, ARequestRacesFreelyWithScanProcessing) {
@@ -3720,294 +3275,70 @@ TEST(SlamPipelineRunGraph, KeepsTheKeyframesOfEveryMappingSegment) {
   expectGraphFitsTheRows(*f.pipeline);
   const auto tum = mslam::describeTumExport(f.config, "", *f.pipeline);
   EXPECT_EQ(tum.keyframes, both.keyframes.size());
-
-  f.pipeline->reset();
-  EXPECT_TRUE(f.pipeline->runGraph().keyframes.empty());
-  EXPECT_TRUE(f.pipeline->runGraph().edges.empty());
 }
 
-TEST(SlamPipelineRunGraph, AResetOfALocalizationStartNamesNoMap) {
-  for (const bool switched : {false, true}) {
-    SCOPED_TRACE(switched ? "after a switch to mapping" : "while localizing");
-    LocalizationFixture f(switchConfig(mslam::SlamStrategy::Odometry));
-    startTracking(f);
-
-    const auto before =
-        mslam::collectRun(*f.pipeline, f.config,
-                          {.path = "c.jsonc", .text = {}, .overrides = {}}, {})
-            .value();
-    ASSERT_TRUE(before.info.loaded_map);
-    EXPECT_EQ(before.info.loaded_map->path, "room.ply");
-    EXPECT_TRUE(before.info.map_frame);
-    EXPECT_FALSE(before.has_map); // no mapping segment
-
-    if (switched) {
-      ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Mapping).switched());
-    }
-    f.pipeline->reset();
-    f.sampling = true;
-    f.seed_base = 900;
-    f.feed(7);
-    const auto run =
-        mslam::collectRun(*f.pipeline, f.config,
-                          {.path = "c.jsonc", .text = {}, .overrides = {}}, {})
-            .value();
-    EXPECT_FALSE(run.info.loaded_map);
-    EXPECT_FALSE(run.info.map_frame);
-    EXPECT_TRUE(run.has_map);
-    std::string header;
-    for (const auto &line : mslam::tumHeaderLines(run.tum)) {
-      header += line + '\n';
-    }
-    EXPECT_NE(header.find("# frame = odom"), std::string::npos) << header;
-    EXPECT_EQ(header.find("room.ply"), std::string::npos) << header;
-    EXPECT_EQ(std::count(run.map_comments.begin(), run.map_comments.end(),
-                         "mslam frame = odom"),
-              1);
-  }
+TEST(SlamPipelineRunGraph, ALocalizationStartNamesItsMap) {
+  LocalizationFixture f(switchConfig(mslam::SlamStrategy::Odometry));
+  startTracking(f);
+  f.pipeline->finish();
+  const auto run =
+      mslam::collectRun(*f.pipeline, f.config,
+                        {.path = "c.jsonc", .text = {}, .overrides = {}}, {});
+  ASSERT_TRUE(run.info.loaded_map);
+  EXPECT_EQ(run.info.loaded_map->path, "room.ply");
+  EXPECT_TRUE(run.info.map_frame);
+  EXPECT_FALSE(run.has_map); // no mapping segment
 }
 
-// --- The run so far ---------------------------------------------------------
+// --- The published map -------------------------------------------------------
 
 std::shared_ptr<const msensor::CameraFrame> frameInScan(int index);
 
-void expectSamePoints(
-    const std::vector<std::shared_ptr<const mslam::PointCloud>> &snapshot,
-    std::span<const mslam::PointCloud> published) {
-  mslam::PointCloud a;
-  mslam::PointCloud b;
-  for (const auto &cloud : snapshot) {
-    a.insert(a.end(), cloud->begin(), cloud->end());
+// mapClouds() holds the points of the map the output holds, in its order.
+void expectMapCloudsArePublished(const LocalizationFixture &f) {
+  mslam::PointCloud map;
+  for (const auto &cloud : f.pipeline->mapClouds()) {
+    map.insert(map.end(), cloud->begin(), cloud->end());
   }
-  for (const auto &cloud : published) {
-    b.insert(b.end(), cloud.begin(), cloud.end());
+  mslam::PointCloud published;
+  for (const auto &cloud : std::span(f.output.increment_clouds_)
+                               .subspan(f.output.increments_at_last_clear_)) {
+    published.insert(published.end(), cloud.begin(), cloud.end());
   }
-  ASSERT_EQ(a.size(), b.size());
-  ASSERT_FALSE(a.empty());
-  for (std::size_t i = 0; i < a.size(); ++i) {
-    ASSERT_TRUE(a[i].x == b[i].x && a[i].y == b[i].y && a[i].z == b[i].z) << i;
-  }
-}
-
-std::span<const mslam::PointCloud> publishedMap(const RecordingOutput &output) {
-  return std::span(output.increment_clouds_)
-      .subspan(output.increments_at_last_clear_);
-}
-
-// snapshot() is what finish() leaves: the rows, the graph and, unless
-// @p map_is_published is false, the map the output holds then.
-void expectSnapshotIsTheFinishedRun(LocalizationFixture &f,
-                                    bool map_is_published = true) {
-  const auto snapshot = f.pipeline->snapshot();
-  ASSERT_TRUE(snapshot);
-  const std::size_t loops = f.pipeline->backendResult()
-                                ? f.pipeline->backendResult()->stats.loop_edges
-                                : 0;
-  f.pipeline->finish();
-  const auto result = f.pipeline->backendResult();
-  // Else the two may differ.
-  ASSERT_EQ(result ? result->stats.loop_edges : 0, loops);
-  if (map_is_published) {
-    expectSamePoints(snapshot->map, publishedMap(f.output));
-  }
-
-  const auto rows =
-      mslam::resolveTrajectory(f.pipeline->scanRecords(), result.get());
-  ASSERT_EQ(snapshot->trajectory.size(), rows.size());
-  for (std::size_t i = 0; i < rows.size(); ++i) {
-    EXPECT_EQ(snapshot->trajectory[i].stamp_ns, rows[i].stamp_ns) << i;
-    EXPECT_TRUE(snapshot->trajectory[i].pose.matrix() == rows[i].pose.matrix())
+  ASSERT_EQ(map.size(), published.size());
+  ASSERT_FALSE(map.empty());
+  for (std::size_t i = 0; i < map.size(); ++i) {
+    ASSERT_TRUE(map[i].x == published[i].x && map[i].y == published[i].y &&
+                map[i].z == published[i].z)
         << i;
   }
-  const mslam::RunGraph graph = f.pipeline->runGraph();
-  ASSERT_EQ(snapshot->graph.keyframes.size(), graph.keyframes.size());
-  for (std::size_t k = 0; k < graph.keyframes.size(); ++k) {
-    const auto &a = snapshot->graph.keyframes[k];
-    const auto &b = graph.keyframes[k];
-    EXPECT_EQ(a.stamp_ns, b.stamp_ns) << k;
-    EXPECT_TRUE(a.pose.matrix() == b.pose.matrix()) << k;
-    EXPECT_EQ(a.view->size(), b.view->size()) << k;
-    EXPECT_EQ(a.image, b.image) << k;
-  }
-  ASSERT_EQ(snapshot->graph.edges.size(), graph.edges.size());
-  for (std::size_t e = 0; e < graph.edges.size(); ++e) {
-    EXPECT_EQ(snapshot->graph.edges[e].from, graph.edges[e].from) << e;
-    EXPECT_EQ(snapshot->graph.edges[e].to, graph.edges[e].to) << e;
-  }
 }
 
-TEST(SlamPipelineSnapshot, IsTheFinishedRunInEveryState) {
+TEST(SlamPipelineMapClouds, AreThePublishedMap) {
   for (const auto strategy :
        {mslam::SlamStrategy::Odometry, mslam::SlamStrategy::PoseGraph}) {
     SCOPED_TRACE(toString(strategy));
-    const bool pose_graph = strategy == mslam::SlamStrategy::PoseGraph;
     auto config = switchConfig(strategy);
     config.pose_graph.keyframe_max_interval_s = 0.5;
-    // In a still room every keyframe would close a loop, the open one too.
-    config.pose_graph.loop_min_separation = 1000;
     LocalizationFixture f(config, false);
     f.sampling = true;
     int index = 0;
     const auto run = [&](int count) {
-      for (int i = 0; i < count; ++i, ++index) {
-        f.pipeline->pushFrame(frameInScan(index));
-        f.feed(index);
+      for (int i = 0; i < count; ++i) {
+        f.feed(index++);
       }
     };
-    const auto check = [&](const char *state) {
-      SCOPED_TRACE(state);
-      expectSnapshotIsTheFinishedRun(f);
-    };
-    run(5);
-    check("seeding");
     run(kSeeds + 20);
-    check("mapping");
-
-    run(3);
+    expectMapCloudsArePublished(f);
     ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Localization).switched());
     run(4);
-    {
-      SCOPED_TRACE("localizing after a switch");
-      // With the pose graph the switch did not send the frozen map again.
-      expectSnapshotIsTheFinishedRun(f, !pose_graph);
-      EXPECT_EQ(f.pipeline->snapshot()->map, f.pipeline->backgroundClouds());
-    }
-
+    EXPECT_EQ(f.pipeline->mapClouds(), f.pipeline->backgroundClouds());
     ASSERT_TRUE(f.pipeline->setMode(mslam::SlamMode::Mapping).switched());
     f.seed_base = 200;
     run(12);
-    check("mapping again");
-
-    f.pipeline->reset();
-    EXPECT_TRUE(f.pipeline->snapshot()->trajectory.empty());
-    EXPECT_TRUE(f.pipeline->snapshot()->graph.keyframes.empty());
-    EXPECT_TRUE(f.pipeline->snapshot()->map.empty());
-    run(12);
-    check("after a reset");
+    f.pipeline->finish();
+    expectMapCloudsArePublished(f);
   }
-}
-
-TEST(SlamPipelineSnapshot, ALocalizationStartHasTheLoadedMap) {
-  for (const auto strategy :
-       {mslam::SlamStrategy::Odometry, mslam::SlamStrategy::PoseGraph}) {
-    SCOPED_TRACE(toString(strategy));
-    auto config = switchConfig(strategy);
-    LocalizationFixture f(config);
-    startTracking(f);
-    expectSnapshotIsTheFinishedRun(f);
-  }
-}
-
-// --- Saves in the live loop -------------------------------------------------
-
-// The live loop with a save point the test holds: it wants a save once `wanted`
-// is set, takes it when `behind` is clear, and notes what there was to take.
-struct SaveLoop {
-  SaveLoop() {
-    mslam::SlamRunnerOptions options;
-    options.before_scan = [this](std::size_t next) {
-      if (next == ask_before) {
-        wanted = true;
-      }
-    };
-    options.save_point = [this](const mslam::SlamPipeline &pipeline) {
-      const bool taken = !wanted || !behind;
-      if (wanted && taken) {
-        wanted = false;
-        taken_records = pipeline.scanRecords().size();
-      }
-      if (save_then_reset.exchange(false)) {
-        wanted = true;
-        runner->requestReset();
-      }
-      return taken;
-    };
-    sensors = std::make_shared<FakeSensors>();
-    runner = std::make_unique<mslam::SlamRunner>(f.pipeline, sensors, sensors,
-                                                 f.config, silentLogger(),
-                                                 std::move(options));
-    thread = std::thread([this] { runner->run(stop); });
-    while (!sensors->hasScanCallback()) {
-      std::this_thread::sleep_for(1ms);
-    }
-  }
-  ~SaveLoop() {
-    stop.store(true);
-    thread.join();
-  }
-  void feed(int expected_scans) {
-    sensors->pushScan(roomScan());
-    ASSERT_TRUE(f.output.waitFor(
-        [&](const RecordingOutput &o) { return o.scans_ >= expected_scans; }));
-  }
-
-  Fixture f;
-  std::size_t ask_before = 0; ///< set before the first scan
-  std::atomic<bool> wanted{false};
-  std::atomic<bool> behind{false};
-  std::atomic<std::size_t> taken_records{1000}; ///< none taken yet
-  /// Asks for a save, then a Reset, inside the next call.
-  std::atomic<bool> save_then_reset{false};
-  std::shared_ptr<FakeSensors> sensors;
-  std::unique_ptr<mslam::SlamRunner> runner;
-  std::atomic<bool> stop{false};
-  std::thread thread;
-};
-
-TEST(SlamRunnerRequests, ASaveAskedForInTheSeamIsTakenBeforeThatScan) {
-  SaveLoop loop;
-  loop.ask_before = 3;
-  for (int i = 1; i <= 4; ++i) {
-    loop.feed(i);
-  }
-  EXPECT_EQ(loop.taken_records, 2U);
-}
-
-TEST(SlamRunnerRequests, AResetWaitsForTheSaveBeforeIt) {
-  for (const bool stopped : {false, true}) {
-    SCOPED_TRACE(stopped);
-    SaveLoop loop;
-    loop.feed(1);
-    loop.feed(2);
-    loop.behind = true;
-    loop.wanted = true;
-    loop.runner->requestReset();
-    const auto id = loop.runner->requestSetPose(hintAt(0.0, 0.0), true);
-    if (!stopped) {
-      loop.runner->startProcessing();
-    }
-    loop.sensors->pushScan(roomScan());
-    std::this_thread::sleep_for(100ms);
-    {
-      std::lock_guard lock(loop.f.output.mutex_);
-      EXPECT_EQ(loop.f.output.resets_, 0);
-      EXPECT_EQ(loop.f.output.scans_, 2);
-      for (const auto &status : loop.f.output.statuses_) {
-        EXPECT_NE(status.last_request.id, id);
-      }
-    }
-    loop.behind = false;
-    ASSERT_TRUE(loop.f.output.waitFor([&](const RecordingOutput &o) {
-      return o.resets_ == 1 && !o.statuses_.empty() &&
-             o.statuses_.back().last_request.id == id &&
-             o.scans_ == (stopped ? 2 : 3);
-    }));
-    EXPECT_EQ(loop.taken_records, 2U); // the run before the Reset
-  }
-}
-
-// Save, then Reset, both asked for while the loop is inside the save point,
-// which had nothing to take: the Reset waits for the next pass.
-TEST(SlamRunnerRequests, AResetAskedForAfterASaveNeverOvertakesIt) {
-  SaveLoop loop;
-  loop.feed(1);
-  loop.feed(2);
-  loop.runner->stopProcessing();
-  std::this_thread::sleep_for(30ms); // past the last scan's save points
-  loop.save_then_reset = true;
-  ASSERT_TRUE(loop.f.output.waitFor(
-      [](const RecordingOutput &o) { return o.resets_ == 1; }));
-  EXPECT_EQ(loop.taken_records, 2U);
 }
 
 // --- Camera frames -----------------------------------------------------------
@@ -4082,22 +3413,6 @@ TEST(SlamPipelineImages, FramesBecomeTheImagesOfTheirKeyframesAndMoveNothing) {
     EXPECT_EQ(keyframe.image, nullptr);
   }
   expectSamePoses();
-
-  f.pipeline->reset();
-  plain.pipeline->reset();
-  EXPECT_EQ(f.pipeline->keyframeImages().counts().frames, 0U);
-  for (int i = 0; i < 12; ++i, ++index) {
-    f.feed(index);
-    plain.feed(index);
-  }
-  f.pipeline->finish();
-  plain.pipeline->finish();
-  const mslam::RunGraph after = f.pipeline->runGraph();
-  ASSERT_FALSE(after.keyframes.empty());
-  for (const auto &keyframe : after.keyframes) {
-    EXPECT_EQ(keyframe.image, nullptr);
-  }
-  expectSamePoses();
 }
 
 TEST(SlamPipelineImages, TheFrameOfAStillScanIsPreferred) {
@@ -4129,14 +3444,11 @@ mslam::SlamConfiguration cameraConfig() {
 
 // The live loop with a camera topic.
 struct CameraLoop {
-  explicit CameraLoop(
-      std::function<void(std::size_t)> before_scan = nullptr,
-      std::function<bool(const mslam::SlamPipeline &)> save_point = nullptr) {
+  explicit CameraLoop(std::function<void(std::size_t)> before_scan = nullptr) {
     mslam::SlamRunnerOptions options;
     options.camera = camera.subscribe(64);
     subscription = options.camera;
     options.before_scan = std::move(before_scan);
-    options.save_point = std::move(save_point);
     options.max_imu_wait = 10s;
     sensors = std::make_shared<FakeSensors>();
     runner = std::make_unique<mslam::SlamRunner>(f.pipeline, sensors, sensors,
@@ -4223,64 +3535,13 @@ TEST(SlamRunnerImages, AreThoseOfTheSynchronousReplay) {
   }
 }
 
-// No Reset here: it would forget the frames by itself.
-TEST(SlamRunnerImages, FramesTakenWhileStoppedNeverGetIn) {
-  CameraLoop live;
-  live.runner->stopProcessing();
-  std::this_thread::sleep_for(30ms);
-  // Stamps inside the scans that follow.
-  for (int i = 0; i < 3; ++i) {
-    live.publish(i);
-  }
-  ASSERT_TRUE(live.waitForTaken());
-  live.runner->startProcessing();
-  for (int i = 0; i < 3; ++i) {
-    live.pushImuThrough(i);
-    live.sensors->pushScan(timedRoomScan(i));
-    ASSERT_TRUE(live.f.output.waitFor(
-        [i](const RecordingOutput &o) { return o.scans_ == i + 1; }));
-  }
-  live.join();
-  EXPECT_EQ(live.f.pipeline.keyframeImages().counts().frames, 0U);
-}
-
-TEST(SlamRunnerImages, ASaveHasTheFramesThatArrivedBeforeIt) {
-  CameraLoop *loop = nullptr;
-  std::atomic<bool> published{false};
-  std::atomic<std::size_t> seen{0};
-  CameraLoop live(
-      [&](std::size_t) {
-        loop->publish(0);
-        published = true;
-      },
-      [&](const mslam::SlamPipeline &pipeline) {
-        if (published.exchange(false)) {
-          seen = pipeline.keyframeImages().counts().frames;
-        }
-        return true;
-      });
-  loop = &live;
-  live.pushImuThrough(0);
-  live.sensors->pushScan(timedRoomScan(0));
-  ASSERT_TRUE(live.f.output.waitFor(
-      [](const RecordingOutput &o) { return o.scans_ == 1; }));
-  EXPECT_EQ(seen, 1U);
-}
-
 TEST(SlamRunnerImages, FramesQueuedAtTheEndAreTaken) {
-  CameraLoop *loop = nullptr;
-  std::atomic<bool> last{false};
-  // Published at the scan's save point, after the loop's last take before the
-  // scan, and the loop ends after it.
-  CameraLoop live([&last](std::size_t) { last = true; },
-                  [&](const mslam::SlamPipeline &) {
-                    if (last.exchange(false)) {
-                      loop->publish(0);
-                      loop->stop.store(true);
-                    }
-                    return true;
-                  });
-  loop = &live;
+  CameraLoop live;
+  // Published while the loop is in the scan, and the loop ends after it.
+  live.f.output.on_scan = [&live] {
+    live.publish(0);
+    live.runner->stop();
+  };
   live.pushImuThrough(0);
   live.sensors->pushScan(timedRoomScan(0));
   live.thread.join();

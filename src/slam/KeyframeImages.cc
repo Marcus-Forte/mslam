@@ -80,6 +80,4 @@ KeyframeImages::Counts KeyframeImages::counts() const {
   return counts;
 }
 
-void KeyframeImages::clear() { *this = {}; }
-
 } // namespace mslam

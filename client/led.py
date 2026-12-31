@@ -22,7 +22,11 @@ def led_row_html(color: str, text_html: str) -> str:
     )
 
 
+def line_html(text: str, color: str) -> str:
+    """One line of `text` in `color`."""
+    return f'<div style="font-size:0.85em;color:{color};padding:0 0.5em">{html.escape(text)}</div>'
+
+
 def outcome_html(text: str, ok: bool | None) -> str:
     """The outcome of a request: green for success, red for a failure, grey while pending (`ok` None)."""
-    color = {True: GREEN, False: RED, None: GREY}[ok]
-    return f'<div style="font-size:0.85em;color:{color};padding:0 0.5em">{html.escape(text)}</div>'
+    return line_html(text, {True: GREEN, False: RED, None: GREY}[ok])

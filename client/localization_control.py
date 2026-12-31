@@ -40,7 +40,7 @@ class Result(Enum):
     APPLIED = "applied"  # SetMode switched
     NO_OP = "no-op"  # SetMode: already in that mode
     REFUSED = "refused"  # the SLAM thread refused it, with a reason
-    SUPERSEDED = "superseded"  # a newer request (or a reset, a switch) took its place
+    SUPERSEDED = "superseded"  # a newer request (or a mode switch) took its place
     TIMEOUT = "timeout"  # no outcome within the time given
     ERROR = "error"  # the call itself failed (gRPC status), or the status could not be read
 
@@ -124,7 +124,7 @@ def state_name(value: int) -> str:
 
 
 SERVER_NOT_READY_DETAILS = "no SLAM loop is attached"
-"""The server's own UNAVAILABLE (SlamServer.cc, `noControl`): the server answered, its SLAM loop is not up yet. Any
+"""The server's own UNAVAILABLE (SlamServer.cc, `noControl`): the server answered, but no control is attached to it. Any
 other UNAVAILABLE is gRPC failing to reach the server."""
 
 
@@ -223,7 +223,7 @@ def evaluate(status: Any, kind: RequestKind, request_id: int) -> Outcome | Progr
             request_id,
             f"its initialization was replaced (episode of request {loc.episode_request_id})"
             if loc.episode_request_id
-            else "its initialization was replaced (a reset or a mode switch)",
+            else "its initialization was replaced (a mode switch)",
         )
     if loc.state == slam_pb2.LOCALIZATION_STATE_WAITING_FOR_POSE:
         reason = alignment_reason_name(loc.alignment_reason)

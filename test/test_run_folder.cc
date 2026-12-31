@@ -10,6 +10,7 @@
 
 #include "mslam/slam/MapProvenance.hh"
 #include "mslam/slam/PlyIO.hh"
+#include "mslam/slam/dense/DenseCloudInputs.hh"
 #include "mslam/slam/run/RunFolder.hh"
 #include "mslam/slam/run/RunWriter.hh"
 #include "mslam/utils/BuildInfo.hh"
@@ -370,16 +371,19 @@ TEST_F(RunFolderTest, ReadersRefuseWhatIsNotACompleteRun) {
   expectRefused("run.json");
 
   std::string other = json;
-  const auto version = other.find("\"format_version\" : 2");
+  const auto version = other.find("\"format_version\" : 3");
   ASSERT_NE(version, std::string::npos) << other;
-  other.replace(version, 20, "\"format_version\" : 3");
+  other.replace(version, 20, "\"format_version\" : 4");
   writeFile(folder / "run.json", other);
-  expectRefused("format version 3, this build reads 1 to 2");
+  expectRefused("format version 4, this build reads 1 to 3");
 
-  // A run of the earlier format is still read.
-  other.replace(version, 20, "\"format_version\" : 1");
-  writeFile(folder / "run.json", other);
-  EXPECT_NO_THROW(mslam::openRun(folder));
+  // Runs of the earlier formats are still read.
+  for (const char *earlier :
+       {"\"format_version\" : 1", "\"format_version\" : 2"}) {
+    other.replace(version, 20, earlier);
+    writeFile(folder / "run.json", other);
+    EXPECT_NO_THROW(mslam::openRun(folder)) << earlier;
+  }
 
   other = json;
   const auto key = other.find("\"strategy\"");
@@ -419,24 +423,62 @@ TEST_F(RunFolderTest, OnlyTheRunsRecordingPasses) {
   EXPECT_FALSE(mslam::checkRecording(info, recording));
 }
 
-TEST(BenchOptions, SavesAreFoldersAtIncreasingScans) {
-  const auto saves = mslam::bench::parseSaves("5=a,400=runs/b=c");
-  ASSERT_TRUE(saves);
-  ASSERT_EQ(saves->size(), 2U);
-  EXPECT_EQ((*saves)[0].scan, 5U);
-  EXPECT_EQ((*saves)[0].folder, "a");
-  EXPECT_EQ((*saves)[1].scan, 400U);
-  EXPECT_EQ((*saves)[1].folder, "runs/b=c");
-  for (const char *bad :
-       {"", "5", "5=", "0=a", "x=a", "=a", "5=a,5=b", "6=a,5=b", "5=a,,6=b"}) {
-    EXPECT_FALSE(mslam::bench::parseSaves(bad)) << bad;
+// The reason of a write that fails, as on a full disk: /dev/full takes no byte.
+// One file of each writer: bytes, trajectory and PLY.
+TEST_F(RunFolderTest, AFailedWriteSaysWhy) {
+  for (const char *file : {"config.jsonc", "trajectory.tum", "map.ply"}) {
+    SCOPED_TRACE(file);
+    mslam::RunWriter writer(dir_ / file);
+    fs::create_symlink("/dev/full", writer.folder() / file);
+    EXPECT_EQ(errorOf([&] { writer.save(runData()); }),
+              "writing " + (writer.folder() / file).string() +
+                  " failed: No space left on device");
   }
-  // --switch shares the syntax.
+}
+
+// dense_cloud: the recording of a run folder.
+TEST_F(RunFolderTest, TheRecordingGivenElseTheFoldersOwn) {
+  mslam::RunData run = runData();
+  run.info.overrides.clear();
+  run.info.loaded_map.reset();
+  run.config_text =
+      readFile(std::string(MSLAM_SOURCE_DIR) + "/test/integration/mslam.jsonc");
+  run.info.source = {.live = true, .name = "host:1", .hash = {}};
+  const fs::path folder = save(run);
+  const fs::path given = dir_ / "given.pbscan";
+  writeFile(given, "scans");
+  const auto load = [&](std::optional<std::string> recording) {
+    mslam::DenseCloudArguments arguments;
+    arguments.run_folder = folder.string();
+    arguments.recording_path = std::move(recording);
+    mslam::loadDenseCloudInputs(arguments);
+    return *arguments.recording_path;
+  };
+
+  EXPECT_EQ(errorOf([&] { load(std::nullopt); }),
+            "the run's raw data was not stored: give its recording after the "
+            "run folder");
+  EXPECT_EQ(load(given.string()), given.string());
+
+  const fs::path own = folder / mslam::kRunRecordingFile;
+  writeFile(own, "raw");
+  EXPECT_EQ(load(std::nullopt), own.string());
+  EXPECT_EQ(load(given.string()), given.string());
+}
+
+TEST(BenchOptions, SwitchesAreModesAtIncreasingScans) {
   const auto switches = mslam::bench::parseSwitches("4=localization,9=mapping");
   ASSERT_TRUE(switches);
+  ASSERT_EQ(switches->size(), 2U);
+  EXPECT_EQ((*switches)[0].scan, 4U);
+  EXPECT_EQ((*switches)[0].mode, mslam::SlamMode::Localization);
   EXPECT_EQ((*switches)[1].scan, 9U);
   EXPECT_EQ((*switches)[1].mode, mslam::SlamMode::Mapping);
-  EXPECT_FALSE(mslam::bench::parseSwitches("4=flying"));
+  for (const char *bad :
+       {"4=flying", "", "5", "5=", "0=mapping", "x=mapping",
+        "5=mapping,5=localization", "6=mapping,5=localization"}) {
+    EXPECT_FALSE(mslam::bench::parseSwitches(bad)) << bad;
+  }
 }
 
 TEST(BuildInfo, IsACommitOrUnknown) {

@@ -41,8 +41,6 @@ public:
     return points_;
   }
 
-  void clear() override { points_.clear(); }
-
 private:
   mslam::PointCloud points_;
 };
@@ -434,8 +432,7 @@ TEST(Slam, UpdateLogsTimingAtInfoLevel) {
   EXPECT_NE(out.str().find("Slam::Update elapsed"), std::string::npos);
 }
 
-// Constructs a Slam on `map` and returns what it logged at warn level. The
-// constructor's other warnings (ResetPose) are filtered out by the caller.
+// Constructs a Slam on `map` and returns what it logged at warn level.
 std::string
 constructAndCaptureWarnings(const mslam::SlamConfiguration &config,
                             const std::shared_ptr<mslam::IMap> &map) {
@@ -572,7 +569,6 @@ public:
   const mslam::PointCloud &getPointCloudRepresentation() const override {
     return room_.getPointCloudRepresentation();
   }
-  void clear() override { room_.clear(); }
 
 private:
   mslam::VoxelHashMap room_;
@@ -657,15 +653,17 @@ TEST(SlamResetTo, KeepsTheBiasesAndRestartsThePreintegratorWithThem) {
   EXPECT_EQ(pre.delta_p, Eigen::Vector3d::Zero());
 }
 
-// ResetPose() zeroes the state's biases but not previous_state_'s (a separate,
-// known issue, Step 4d); resetTo() must follow the state's biases and not
-// those stale ones.
+// A LiDAR-only scan leaves zero biases in the state but not in
+// previous_state_ (a separate, known issue, Step 4d); resetTo() must follow the
+// state's biases and not those stale ones.
 TEST(SlamResetTo, FollowsTheStatesBiasesNotAStalePreviousState) {
   auto map = std::make_shared<SwitchableRoomMap>();
   auto slam = makeWarmSlam(map);
   ASSERT_GT(slam->state().gyro_bias.norm(), 0.0);
 
-  slam->ResetPose();
+  // No IMU since the last scan: LiDAR-only.
+  slam->Update(roomSeenFrom(k_tilted_pose));
+  ASSERT_EQ(slam->state().gyro_bias, Eigen::Vector3d::Zero());
   slam->resetTo(k_other_pose);
 
   EXPECT_EQ(slam->state().gyro_bias, Eigen::Vector3d::Zero());
@@ -676,7 +674,7 @@ TEST(SlamResetTo, FollowsTheStatesBiasesNotAStalePreviousState) {
 }
 
 TEST(SlamResetTo, TheNextImuSampleDoesNotOverwriteRollAndPitch) {
-  // The accelerometer of a sensor that ResetPose() left alone aligns on its
+  // The accelerometer of a sensor that was not reset to a pose aligns on its
   // first sample and overwrites roll and pitch.
   const Eigen::Vector3d elsewhere(k_gravity_mps2, 0.0, 0.0);
   {

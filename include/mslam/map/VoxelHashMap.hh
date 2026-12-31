@@ -57,8 +57,6 @@ public:
   const PointCloud &getPointCloudRepresentation() const override;
   /// \throws std::logic_error while frozen.
   void prune(const Point &center, float max_range, size_t max_voxels) override;
-  /// \throws std::logic_error while frozen.
-  void clear() override;
 
   /// Whether the voxel that contains @p point holds any point: one hash
   /// lookup, no neighbourhood search. Safe for concurrent readers.
@@ -71,7 +69,7 @@ public:
   /// \throws std::invalid_argument if outside [0, kMaxAdjacentVoxels].
   void setNumAdjacentVoxelSearch(int adjacent_voxels);
 
-  /// Makes the map read-only: addScan(), prune(), clear() and
+  /// Makes the map read-only: addScan(), prune() and
   /// setNumAdjacentVoxelSearch() throw std::logic_error until unfreeze().
   /// Not safe to call while another thread uses the map (like every non-const
   /// method).

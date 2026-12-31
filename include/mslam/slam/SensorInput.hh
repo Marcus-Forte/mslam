@@ -3,6 +3,7 @@
 #include "msensor/interface/IImu.hh"
 #include "msensor/interface/ILidar.hh"
 #include "mslam/common/Points.hh"
+#include "mslam/slam/RawSensorSink.hh"
 #include "mslam/slam/SensorQueue.hh"
 
 #include <cstddef>
@@ -11,11 +12,14 @@
 
 namespace mslam {
 
-/// Queue depths and overflow policy of a SensorInput.
+/// How a SensorInput takes its samples.
 struct SensorInputOptions {
   std::size_t max_queued_scans = 1;
   std::size_t max_queued_imus = 1000;
   SensorOverflow overflow = SensorOverflow::DropOldest;
+  /// Given every scan and IMU sample before it is queued, those the queue drops
+  /// included. Must outlive the SensorInput. Null: none.
+  RawSensorSink *sink = nullptr;
 };
 
 /**

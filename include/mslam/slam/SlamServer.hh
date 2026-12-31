@@ -2,7 +2,6 @@
 
 #include "mslam/common/Points.hh"
 #include "mslam/common/State.hh"
-#include "mslam/slam/RunSaving.hh"
 #include "mslam/slam/SensorStatus.hh"
 #include "mslam/slam/SlamOutput.hh"
 #include "mslam/slam/server/KeyframeStream.hh"
@@ -30,11 +29,10 @@ namespace mslam {
 class CameraRelay;
 
 /// gRPC front end: streams the SLAM output (as the pipeline's ISlamOutput) to
-/// clients and forwards their start / stop / reset requests to an
-/// ISlamControl. The same port serves sensors.CameraService with the frames of
-/// the camera relay. Its streams share nothing with the SLAM thread; the one
-/// thing shared is the subscription of subscribeCamera(), if the owner takes
-/// one.
+/// clients and forwards their requests to an ISlamControl. The same port serves
+/// sensors.CameraService with the frames of the camera relay. Its streams share
+/// nothing with the SLAM thread; the one thing shared is the subscription of
+/// subscribeCamera(), if the owner takes one.
 class SlamServer : public sensors::SlamService::Service, public ISlamOutput {
 public:
   /// `camera` is the source of the camera stream and of GetStatus.camera;
@@ -51,18 +49,15 @@ public:
   void start();
   void stop();
 
-  /// The control the Start / Stop / Reset RPCs act on (not owned; must outlive
-  /// the server or be cleared with nullptr before it is destroyed).
+  /// The control the Start / Stop / SetPose / SetMode RPCs act on, and what
+  /// GetStatus.run reads (not owned; must outlive the server's handlers or be
+  /// cleared with nullptr before it is destroyed).
   void setControl(ISlamControl *control);
 
   /// Where the GetStatus RPC reads the sensor link from. Shared, so a request
   /// in flight never outlives it; nullptr detaches (GetStatus then reports
   /// SENSOR_LINK_UNKNOWN).
   void setSensorStatus(std::shared_ptr<const ISensorStatus> source);
-
-  /// What the SaveRun RPC asks and GetStatus.save reads. Shared, as above;
-  /// without it SaveRun is refused and the status has no `save`.
-  void setRunSaving(std::shared_ptr<IRunSaving> saving);
 
   /// A subscription of its own to the camera's frames, holding the newest
   /// @p capacity; null without a camera. Its owner polls it: a mutex held for
@@ -76,17 +71,18 @@ public:
   /// Keeps the pointer: O(1) on the SLAM thread whatever the cloud's size.
   void updateMapIncrement(std::shared_ptr<const PointCloud> increment) override;
   void updateGraphStatus(const GraphStatus &status) override;
-  /// Thread-safe: GetStatus reports it. Not reset by reset().
+  /// Thread-safe: GetStatus reports it.
   void updateMode(SlamMode mode) override;
   /// Thread-safe: GetStatus reports it, and the poses are stamped with its
-  /// state. Not reset by reset() (the pipeline publishes a fresh one).
+  /// state.
   void updateLocalizationStatus(const LocalizationStatus &status) override;
   /// Thread-safe: GetStatus reports it (SlamStatus.trust, absent for
-  /// nullopt). Cleared by reset().
+  /// nullopt).
   void updateTrust(const std::optional<PoseTrust> &trust) override;
   void updateTransformedScan(PointCloud scan) override;
-  /// Full reset: drops the map (see clearMap()) and the keyframes, and starts
-  /// a new keyframe epoch (open StreamKeyframes streams announce it).
+  /// Full reset: drops the map (see clearMap()), the keyframes (a new keyframe
+  /// epoch: open StreamKeyframes streams announce it), the mode (mapping
+  /// again), the localization status and the trust. The graph status stays.
   void reset() override;
   /// Drops the accumulated map history and the latest increment, and starts a
   /// new map epoch (open StreamMap streams announce it). The keyframes stay.
@@ -137,14 +133,8 @@ private:
   grpc::Status Stop(grpc::ServerContext *, const sensors::Empty *,
                     sensors::Empty *response) override;
 
-  grpc::Status Start(grpc::ServerContext *, const sensors::Empty *,
+  grpc::Status Start(grpc::ServerContext *, const sensors::StartRequest *,
                      sensors::Empty *response) override;
-
-  grpc::Status Reset(grpc::ServerContext *, const sensors::Empty *,
-                     sensors::Empty *response) override;
-  grpc::Status SaveRun(grpc::ServerContext *context,
-                       const sensors::Empty *request,
-                       sensors::SaveRunReply *response) override;
 
   grpc::Status GetStatus(grpc::ServerContext *, const sensors::Empty *,
                          sensors::SlamStatus *response) override;
@@ -157,9 +147,6 @@ private:
 
   grpc::Status SetMode(grpc::ServerContext *, const sensors::SetModeRequest *,
                        sensors::SetModeReply *response) override;
-
-  /// What setRunSaving() set; the RPCs call it outside the lock.
-  std::shared_ptr<IRunSaving> runSaving() const;
 
   // The parts of GetStatus, one lock at a time.
   void fillSensorAndCamera(sensors::SlamStatus &response) const;
@@ -181,8 +168,6 @@ private:
   std::atomic<ISlamControl *> control_{nullptr};
   mutable std::mutex sensor_status_mutex_;
   std::shared_ptr<const ISensorStatus> sensor_status_;
-  mutable std::mutex run_saving_mutex_;
-  std::shared_ptr<IRunSaving> run_saving_;
 
   // What the streams serve. Each owns its lock.
   MapStream map_;            // StreamMap and GetMap

@@ -6,8 +6,9 @@ The switch happens between two scans and processing goes on. Asking for the curr
 SLAM thread cannot do is refused with the reason in the status (the map is still seeding, nothing was published yet,
 or, leaving localization, the sensor is not Tracking).
 
-Exit status: 0 applied or no-op, 1 refused, superseded or an error answer of the server (UNAVAILABLE without a SLAM
-loop, FAILED_PRECONDITION: the IMU or the LiDAR is off in the config), 2 timeout or the server unreachable.
+Exit status: 0 applied or no-op, 1 refused, superseded or an error answer of the server (UNAVAILABLE without an
+attached control, FAILED_PRECONDITION: no run is going on, or the IMU or the LiDAR is off in the config), 2 timeout or
+the server unreachable.
 """
 
 import argparse

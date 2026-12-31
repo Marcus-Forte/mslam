@@ -95,17 +95,24 @@ Trajectory loadRunTrajectory(const DenseCloudArguments &arguments,
 }
 
 /// The inputs a run folder stands for, put into @p arguments, and the run's
-/// configuration. The recording is checked against the run's hash.
+/// configuration. A recording given wins over the folder's own, and is checked
+/// against the run's hash.
 SlamConfiguration openRunFolder(DenseCloudArguments &arguments) {
   const std::filesystem::path folder = *arguments.run_folder;
   const RunInfo info = openRun(folder);
   auto config = loadRunConfiguration(folder, info);
   arguments.config_path = (folder / "config.jsonc").string();
   arguments.trajectory_path = (folder / "trajectory.tum").string();
-  if (!arguments.recording_path) {
+  const std::filesystem::path own = folder / kRunRecordingFile;
+  const bool use_own =
+      !arguments.recording_path && std::filesystem::is_regular_file(own);
+  if (use_own) {
+    arguments.recording_path = own.string();
+  } else if (!arguments.recording_path) {
     if (info.source.live) {
-      throw std::runtime_error("the run was live: give its recording after "
-                               "the run folder");
+      throw std::runtime_error(
+          "the run's raw data was not stored: give its recording after the "
+          "run folder");
     }
     if (!std::filesystem::is_regular_file(info.source.name)) {
       throw std::runtime_error("recording not found: " + info.source.name +
@@ -115,7 +122,7 @@ SlamConfiguration openRunFolder(DenseCloudArguments &arguments) {
     arguments.recording_path = info.source.name;
   }
   checkInputs(arguments);
-  if (!checkRecording(info, *arguments.recording_path)) {
+  if (!use_own && !checkRecording(info, *arguments.recording_path)) {
     std::fprintf(stderr,
                  "warning: the run was live, so %s is not checked against it\n",
                  arguments.recording_path->c_str());

@@ -217,7 +217,7 @@ DeskewMotion SlamPipeline::makeDeskewMotion() const {
     motion.gyro_bias = state.gyro_bias;
     motion.velocity_end_body = velocity_body;
     // A velocity is only an estimate after a scan registered with the IMU;
-    // before that (seed scans, reset) or after a LiDAR-only scan it is zero by
+    // before that (seed scans) or after a LiDAR-only scan it is zero by
     // construction, not measured.
     motion.translate = previous_scan_used_imu_;
   }
@@ -329,12 +329,6 @@ void SlamPipeline::processScan(
   publishTrust(timings_.scans, scanEndNs(scan));
   publishPose();
   mapScan(scan);
-
-  // After mapScan(): this scan is still in the keyframe it was recorded in.
-  if (graph_) {
-    const StageTimer timer(timings_.backend);
-    graph_->sealOriginIfDue();
-  }
 }
 
 void SlamPipeline::initScan(const Scan &scan) {
@@ -478,12 +472,8 @@ void SlamPipeline::finish() {
 }
 
 RunGraph SlamPipeline::runGraph() const {
-  return runGraph(backendResult().get());
-}
-
-RunGraph SlamPipeline::runGraph(const PoseGraphResult *result) const {
   RunGraph graph = finished_graph_;
-  if (result != nullptr) {
+  if (const auto result = backendResult()) {
     appendGraph(graph, *result);
   }
   for (std::size_t i = 0; i < graph.keyframes.size(); ++i) {
@@ -492,88 +482,12 @@ RunGraph SlamPipeline::runGraph(const PoseGraphResult *result) const {
   return graph;
 }
 
-std::optional<RunSnapshot> SlamPipeline::snapshot() const {
-  // One result for all three: the worker may publish another in between.
-  std::shared_ptr<const PoseGraphResult> result;
-  if (graph_) {
-    result = graph_->backend().snapshot();
-    if (!result) {
-      return std::nullopt;
-    }
-  }
-  return RunSnapshot{.trajectory = resolveTrajectory(records_, result.get()),
-                     .graph = runGraph(result.get()),
-                     .map = mapClouds(result.get())};
-}
-
-SlamPipeline::Clouds
-SlamPipeline::mapClouds(const PoseGraphResult *result) const {
+SlamPipeline::Clouds SlamPipeline::mapClouds() const {
+  const auto result = backendResult();
   Clouds clouds = background_;
-  const Clouds &segment =
-      result != nullptr ? result->map_clouds : segment_.increments;
+  const Clouds &segment = result ? result->map_clouds : segment_.increments;
   clouds.insert(clouds.end(), segment.begin(), segment.end());
   return clouds;
-}
-
-// --- Reset -----------------------------------------------------------------
-
-void SlamPipeline::reset() {
-  const bool was_localizing = localizer_ != nullptr;
-  if (was_localizing) {
-    // The released map is cleared below: it is the mapping run's empty map.
-    releaseLocalizer("reset");
-  }
-  // The map is gone, also after a switch back to mapping: a saved run must not
-  // name it.
-  localization_ = {};
-  resetEstimator();
-  resetPoseGraph();
-  resetHistory();
-  trust_monitor_.reset();
-  output_.updateTrust(std::nullopt);
-  output_.reset();
-  if (was_localizing) {
-    output_.updateMode(SlamMode::Mapping);
-    publishStatus();
-  }
-  publishPose();
-  logger_->info("SLAM reset{}: pose, map and scan records cleared",
-                was_localizing ? " (back to mapping, the map is dropped)" : "");
-}
-
-void SlamPipeline::resetEstimator() {
-  sync_.clear();
-  if (imu_to_lidar_) {
-    imu_to_lidar_->reset();
-  }
-  previous_scan_used_imu_ = false;
-  slam_.ResetPose();
-  map_->clear();
-}
-
-void SlamPipeline::resetPoseGraph() {
-  if (graph_) {
-    graph_->reset();
-  } else if (config_.strategy == SlamStrategy::PoseGraph) {
-    // Came from a localization start: no back end was ever made.
-    startBackend();
-    graph_->publishStatus();
-  }
-  // No seed scans run again, so nothing else would seal the origin keyframe.
-  if (graph_) {
-    graph_->sealOriginAfter(kInitScans);
-  }
-}
-
-void SlamPipeline::resetHistory() {
-  records_.clear();
-  // The map is gone, the background with it, and the run starts over in
-  // mapping (from localization too; no seed scans, see init_scan_count_).
-  background_.clear();
-  segment_ = {};
-  finished_graph_ = {};
-  keyframe_images_.clear();
-  mode_segments_.assign(1, ModeSegment{SlamMode::Mapping, std::nullopt});
 }
 
 // --- Localization ----------------------------------------------------------
@@ -598,10 +512,10 @@ void SlamPipeline::processLocalizedScan(const Scan &scan) {
 
 bool SlamPipeline::initializeLocalized(const Scan &scan, std::uint64_t end_ns) {
   // Initializing (the window takes the preprocessed scan; rotation-only
-  // deskew, since no scan was registered since the last reset), the first
-  // scan after an acceptance (its samples decide whether the sensor stayed
-  // still; the cloud is unused) or WaitingForPose (ignored). The estimator is
-  // not touched: no Predict.
+  // deskew, since no velocity is known there), the first scan after an
+  // acceptance (its samples decide whether the sensor stayed still; the cloud
+  // is unused) or WaitingForPose (ignored). The estimator is not touched: no
+  // Predict.
   static const PointCloud kNoPoints;
   const bool initializing =
       localizer_->state() == LocalizationState::Initializing;
@@ -662,7 +576,7 @@ void SlamPipeline::preprocessLocalized(const Scan &scan) {
   // Initializing (and the scans ignored while waiting) deskew rotation-only,
   // whatever previous_scan_used_imu_ says: no velocity is known there, the
   // estimator was not predicted since its reset. The flag is false after
-  // reset() and an acceptance, but not after setPose(): the last tracked scan
+  // an acceptance, but not after setPose(): the last tracked scan
   // left it true, and without this guard the new window would be sheared by a
   // stale velocity (SlamPipelineLocalization.
   // ASetPoseFromTrackingDeskewsTheNextWindowRotationOnly).
@@ -682,11 +596,11 @@ void SlamPipeline::publishLocalizedScan() {
   output_.updateTransformedScan(std::move(filtered_scan_.points));
 }
 
-void SlamPipeline::releaseLocalizer(std::string_view caller) {
+void SlamPipeline::releaseLocalizer() {
   const std::shared_ptr<VoxelHashMap> released = localizer_->releaseMap();
   if (static_cast<const IMap *>(released.get()) != map_.get()) {
-    throw std::logic_error("SlamPipeline::" + std::string(caller) +
-                           ": the registration map is not the frozen map");
+    throw std::logic_error(
+        "SlamPipeline::setMode: the registration map is not the frozen map");
   }
   localizer_.reset();
   last_scan_tracked_ = false;

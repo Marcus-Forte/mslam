@@ -930,8 +930,10 @@ build/gcc/test/bench_slam test/integration/mslam_pose_graph.jsonc \
   overwrites a file of a saved run: `-o`, `--save-map` and the like refuse it, but
   may add a file.
 - **Complete or not.** `run.json` is written once the other files are on disk.
-  A folder without it was cut short (a full disk, or a second Ctrl-C while `mslam`
-  was saving), and every program that reads runs refuses it.
+  A folder without it was cut short (a full disk, a power cut, or a second Ctrl-C
+  while `mslam` was saving), and every program that reads runs refuses it. If it holds a
+  `recording.pbscan`, the run can be made again:
+  `bench_slam <config> <folder>/recording.pbscan 1 --save-run <new folder>`.
 - **A run without a single pose is not saved,** and its folder is removed again. Only
   raw data that was stored stays, without a `run.json`: it is a recording like any
   other.
@@ -996,7 +998,7 @@ the start.
   and a `/` is refused.
 - **Stop** ends the run, saves it and clears the screen. The next Start waits until
   the run is saved: less than a second indoors, about 15 s for a large outdoor map on
-  a Pi 5.
+  a Pi 5. Wait for "Saved" before you switch the machine off.
 - **Ctrl-C or `docker stop`** during a run saves it like Stop. The program exits with
   1 if that fails. A second Ctrl-C does not wait.
 - **Raw sensor data (.pbscan)** is a checkbox in the viewer, off by default and free
@@ -1007,9 +1009,14 @@ the start.
   - It has every scan that arrived, also those the SLAM had no time for.
   - The SLAM never waits for the disk. If the disk is too slow, about 18 s are kept in
     memory, then the oldest samples are lost.
-  - If the disk is full, the recording ends there and can still be read. The run goes on,
-    but then there is usually no room to save it: the folder stays without a `run.json`,
-    and `bench_slam --save-run` makes the run again from its `recording.pbscan`.
+  - If the disk is full, the recording ends there. The run goes on, but then there is
+    usually no room to save it, and the folder stays without a `run.json`.
+  - If the power fails during a run, the raw data is all that is left of it. About the
+    last second is missing, because `mslam` has the file written to the disk once a
+    second. While other programs keep the disk busy it can be more than ten seconds.
+  - Such a recording may end in the middle of a sample. `bench_slam`, `dense_cloud`,
+    `register_scans` and `playback_publisher` read it up to the last whole one and print a
+    warning with the number of bytes they left out.
   - What is missing is in the log and, after Stop, in the viewer.
 - **Without `runs_folder`** nothing is saved, and the viewer says so during the run.
 - **At launch** `mslam` refuses a folder it cannot make, a path that begins with

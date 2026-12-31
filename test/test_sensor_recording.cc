@@ -11,13 +11,11 @@
 #include <spdlog/sinks/ostream_sink.h>
 
 #include <array>
-#include <csignal>
 #include <fcntl.h>
 #include <filesystem>
 #include <memory>
 #include <sstream>
 #include <string>
-#include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -31,12 +29,11 @@ std::shared_ptr<spdlog::logger> silentLogger() {
   return std::make_shared<spdlog::logger>("silent");
 }
 
-std::shared_ptr<const mslam::Scan> scan(std::uint64_t stamp,
-                                        std::size_t points = 100) {
-  auto out = std::make_shared<mslam::Scan>();
-  out->header.timestamp = stamp;
+mslam::Scan scan(std::uint64_t stamp, std::size_t points = 100) {
+  mslam::Scan out;
+  out.header.timestamp = stamp;
   for (std::size_t i = 0; i < points; ++i) {
-    out->points.emplace_back(static_cast<float>(i), 1.0F, 2.0F, 3.0F);
+    out.points.emplace_back(static_cast<float>(i), 1.0F, 2.0F, 3.0F);
   }
   return out;
 }
@@ -48,14 +45,14 @@ msensor::IMUData imu(std::uint64_t stamp) {
   return out;
 }
 
-std::shared_ptr<const msensor::CameraFrame> frame(std::uint64_t stamp) {
-  auto out = std::make_shared<msensor::CameraFrame>();
-  out->header.timestamp = stamp;
-  out->jpeg = {1, 2, 3};
+msensor::CameraFrame frame(std::uint64_t stamp) {
+  msensor::CameraFrame out{};
+  out.header.timestamp = stamp;
+  out.jpeg = {1, 2, 3};
   return out;
 }
 
-// The entries of a recording; next() throws on a truncated one.
+// The entries of a recording, up to its last whole one.
 std::vector<std::string> entries(const fs::path &path) {
   msensor::ScanPlayer player{path};
   std::vector<std::string> out;
@@ -91,13 +88,13 @@ TEST_F(SensorRecordingTest, HoldsEverySampleInTheOrderGiven) {
 
   std::vector<std::string> expected(4);
   sensors::RecordingEntry entry;
-  msensor::toProtobuf(*scan(10), *entry.mutable_scan());
+  msensor::toProtobuf(scan(10), *entry.mutable_scan());
   expected[0] = entry.SerializeAsString();
   msensor::toProtobuf(imu(11), *entry.mutable_imu());
   expected[1] = entry.SerializeAsString();
-  msensor::toProtobuf(*frame(12), *entry.mutable_camera());
+  msensor::toProtobuf(frame(12), *entry.mutable_camera());
   expected[2] = entry.SerializeAsString();
-  msensor::toProtobuf(*scan(20), *entry.mutable_scan());
+  msensor::toProtobuf(scan(20), *entry.mutable_scan());
   expected[3] = entry.SerializeAsString();
   EXPECT_EQ(entries(file_), expected);
 }
@@ -122,17 +119,18 @@ TEST_F(SensorRecordingTest, ThrowsIfTheFileCannotBeCreated) {
 }
 
 // A pipe that nothing reads holds the writer up, as a disk that hangs would.
-TEST_F(SensorRecordingTest, RecordNeverWaitsAndTheLostSamplesAreCounted) {
+TEST_F(SensorRecordingTest, TheLostSamplesAreToldAndLogged) {
   ASSERT_EQ(::mkfifo(file_.c_str(), 0600), 0);
   const int reader = ::open(file_.c_str(), O_RDONLY | O_NONBLOCK);
   ASSERT_GE(reader, 0);
   std::ostringstream log;
   const auto logger = std::make_shared<spdlog::logger>(
       "log", std::make_shared<spdlog::sinks::ostream_sink_mt>(log));
-  mslam::SensorRecording recording(file_, logger, /*queue_depth=*/4);
-  // Far more than the pipe holds; a record() that waited would hang here.
-  for (int i = 0; i < 100; ++i) {
-    recording.record(scan(static_cast<std::uint64_t>(i), 20'000));
+  mslam::SensorRecording recording(file_, logger);
+  // Far more than the pipe and the queue hold; a record() that waited for the
+  // disk would hang here.
+  for (int i = 0; i < 10'000; ++i) {
+    recording.record(imu(static_cast<std::uint64_t>(i)));
   }
 
   ASSERT_EQ(::fcntl(reader, F_SETFL, 0), 0);
@@ -144,37 +142,24 @@ TEST_F(SensorRecordingTest, RecordNeverWaitsAndTheLostSamplesAreCounted) {
   const std::string missing = recording.finish();
   drain.join();
   ::close(reader);
-  EXPECT_NE(missing.find("samples of the raw data were lost"),
+  EXPECT_NE(missing.find(" samples of the raw data were lost because the disk "
+                         "was too slow"),
             std::string::npos)
       << missing;
   EXPECT_NE(log.str().find("[warning] " + missing), std::string::npos)
       << log.str();
 }
 
-// As a full disk: the write fails within an entry.
-TEST_F(SensorRecordingTest, AfterAWriteErrorTheFileEndsAtAWholeEntry) {
-  rlimit before{};
-  ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &before), 0);
-  const auto handler = std::signal(SIGXFSZ, SIG_IGN);
-  const rlimit limit{.rlim_cur = 10'000, .rlim_max = before.rlim_max};
-  ASSERT_EQ(::setrlimit(RLIMIT_FSIZE, &limit), 0);
-
-  std::string missing;
-  {
-    mslam::SensorRecording recording(file_, silentLogger());
-    for (int i = 0; i < 20; ++i) {
-      recording.record(scan(static_cast<std::uint64_t>(i)));
-    }
-    missing = recording.finish();
-  }
-  ::setrlimit(RLIMIT_FSIZE, &before);
-  std::signal(SIGXFSZ, handler);
-
-  EXPECT_EQ(missing.rfind("the raw data ends early: ", 0), 0U) << missing;
-  std::vector<std::string> read;
-  EXPECT_NO_THROW(read = entries(file_));
-  EXPECT_GT(read.size(), 0U);
-  EXPECT_LT(read.size(), 20U);
+TEST_F(SensorRecordingTest, AFullDiskIsWhyTheRawDataEndsEarly) {
+  std::ostringstream log;
+  const auto logger = std::make_shared<spdlog::logger>(
+      "log", std::make_shared<spdlog::sinks::ostream_sink_mt>(log));
+  mslam::SensorRecording recording("/dev/full", logger);
+  recording.record(scan(1));
+  const std::string missing = recording.finish();
+  EXPECT_EQ(missing, "the raw data ends early: No space left on device");
+  EXPECT_NE(log.str().find("[warning] " + missing), std::string::npos)
+      << log.str();
 }
 
 } // namespace

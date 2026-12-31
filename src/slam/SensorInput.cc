@@ -23,11 +23,10 @@ SensorInput::SensorInput(std::shared_ptr<msensor::ILidar> lidar,
     }
     lidar_->setScanCallback(
         [scans = scans_, sink = options.sink](const Scan &scan) {
-          auto shared = std::make_shared<const Scan>(scan);
           if (sink) {
-            sink->record(shared);
+            sink->record(scan);
           }
-          scans->push(std::move(shared));
+          scans->push(std::make_shared<const Scan>(scan));
         });
   }
   if (with_imu) {

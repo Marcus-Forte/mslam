@@ -2,7 +2,7 @@
 
 C++20 LiDAR/IMU SLAM (Eigen, jsoncpp, gRPC). Entrypoint `src/main.cc`; libs in `src/{slam,map,config}`, headers in `include/mslam/`; proto in `grpc/slam.proto`.
 
-Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publishes to an `ISlamOutput`) <- `SlamRunner` (live loop of one run, over `SensorInput`) <- `LiveRuns` (`slam_live`, `mslam/slam/live/`: waits for Start, makes all of these anew for each run and has it saved at Stop; the `ISlamControl`). `SlamServer` is the gRPC `ISlamOutput` and also serves the camera of `CameraRelay` (config `camera`), which is outside the SLAM layers; `src/main.cc` wires them and owns the signal handlers. `slam_run` (`mslam/slam/run/`) saves a run as one folder and reads it back; `SensorRecording` (`slam_live`) puts the raw sensor data into it, if asked for.
+Layering: `Slam` (estimator, no I/O) <- `SlamPipeline` (per-scan sequence, publishes to an `ISlamOutput`) <- `SlamRunner` (live loop of one run, over `SensorInput`) <- `LiveRuns` (`slam_live`, `mslam/slam/live/`: waits for Start, makes all of these anew for each run and has it saved at Stop; the `ISlamControl`). `SlamServer` is the gRPC `ISlamOutput` and also serves the camera of `CameraRelay` (config `camera`), which is outside the SLAM layers; `src/main.cc` wires them and owns the signal handlers. `slam_run` (`mslam/slam/run/`) saves a run as one folder and reads it back; `SensorRecording` (`slam_live`) passes the raw sensor data on to msensor's `ScanRecorder`, which puts it into that folder, if asked for.
 
 **Keep this file short.** It holds rules, commands and current references only. Dated measurements, design history and rationale go to `docs/engineering_notes.md`.
 

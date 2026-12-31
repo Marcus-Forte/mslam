@@ -85,7 +85,7 @@ void SlamRunner::takeFrames() {
       return;
     }
     if (options_.input.sink) {
-      options_.input.sink->record(frame);
+      options_.input.sink->record(*frame);
     }
     pipeline_.pushFrame(std::move(frame));
   }

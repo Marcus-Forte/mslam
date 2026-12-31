@@ -293,16 +293,13 @@ TEST(PointCloudIOPbscanFirstScans, ReadsOnlyTheFirstScansInOrder) {
   EXPECT_EQ(cloud[4].x, 2.0F);
 }
 
-TEST(PointCloudIOPbscanFirstScans, StopsReadingAfterTheLastWantedScan) {
+TEST(PointCloudIOPbscanFirstScans, ACutOffRecordingGivesItsWholeScans) {
   const auto path = makeTemporaryPath(".pbscan");
   record(path, {makeScan(1, 3), makeScan(2, 2), makeScan(3, 4)}, false);
-  // Cut the file inside scan 3: reading all of it fails (the player rejects
-  // the truncated entry), while the first two scans never reach it.
+  // Cut the file inside scan 3, as a power cut does.
   std::filesystem::resize_file(path, std::filesystem::file_size(path) - 5);
-  EXPECT_THROW(mslam::readPbscanPointCloud(path), std::runtime_error);
-  const auto cloud = mslam::readPbscanFirstScans(path, 2, -1.0F);
-  EXPECT_EQ(cloud.size(), 5U);
-  EXPECT_THROW(mslam::readPbscanFirstScans(path, 3, -1.0F), std::runtime_error);
+  EXPECT_EQ(mslam::readPbscanPointCloud(path).size(), 5U);
+  EXPECT_EQ(mslam::readPbscanFirstScans(path, 3, -1.0F).size(), 5U);
   std::filesystem::remove(path);
 }
 

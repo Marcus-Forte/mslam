@@ -1441,11 +1441,9 @@ TEST(SlamRunner, StopBeforeRunEndsItAtOnce) {
 }
 
 struct CountingSink final : mslam::RawSensorSink {
-  void record(std::shared_ptr<const mslam::Scan>) override { ++scans; }
+  void record(const mslam::Scan &) override { ++scans; }
   void record(const msensor::IMUData &) override { ++imus; }
-  void record(std::shared_ptr<const msensor::CameraFrame>) override {
-    ++frames;
-  }
+  void record(const msensor::CameraFrame &) override { ++frames; }
   std::atomic<int> scans{0};
   std::atomic<int> imus{0};
   std::atomic<int> frames{0};

@@ -642,9 +642,27 @@ runs".
   samples when Stop came. A camera frame is written when the loop takes it, so it can
   stand behind the scan it belongs to. That changes nothing, because a frame finds its
   scan by its stamp.
-- **A write error cuts the file back** to its last whole entry, because `ScanPlayer`
-  throws on a partial one. `ScanRecorder` flushes after every entry, so the size of the
-  file after an entry is the place to cut.
+- **A recording that ends within an entry is the reader's business.** A write error, a
+  power cut and a kill all leave one. msensor's `ScanPlayer` gives every entry before the
+  first one that is not whole and warns with the bytes it leaves out, so nothing has to
+  repair a file. An entry of size 0 counts as damage: no writer makes one, and a power cut
+  leaves holes of zeros. If not even the first entry is whole it throws, because that is
+  another file or a Git LFS pointer. 300 randomly damaged copies of a real recording gave
+  the same entries as an independent reader in Python.
+- **What the reader cannot see.** The format has no checksum. A hole of zeros within one
+  long field (a coordinate of a scan, a JPEG) still parses, and the entry is taken with
+  the zeros in it. After a power cut that can only be in what was not synced yet.
+- **Queue, writing thread and sync are msensor's.** Nothing in them is about SLAM, and
+  `remote_recorder` needs the same, so they are in its `ScanRecorder`. `SensorRecording`
+  only passes the samples on and says what is missing. The sync has a thread of its own
+  there: on a Pi 5 one `fdatasync()` took 0.2 s, but up to 13.4 s while other programs
+  wrote to the card. On the writing thread that would have filled most of the 18 s queue,
+  and what is queued is lost if the process dies.
+- **How a power cut is tested.** The program writes into an ext4 of its own, a file on a
+  loop device, which the ioctl `EXT4_IOC_SHUTDOWN` with `NOLOGFLUSH` shuts down during the
+  run: from then on neither data nor journal reaches the disk. The kernel's own crash
+  tests do the same. Then it is mounted again, as after a reboot. Figures:
+  `docs/board_benchmarks.md`, "Third benchmark".
 - **Tests that block instead of dropping scans** (`SensorOverflow::Block`) need a queue
   that holds the longest burst of scans without an IMU sample between them. In
   `living-room-with-camera.pbscan` that is three, after a stall of the network. With room
@@ -661,12 +679,15 @@ Measured in the dev container (`playback_publisher` as the sensor server):
   data: median of `Slam::Update` 2.08 ms with it and 2.10 ms without, the same two scans
   dropped in every run (the burst named above), CPU time 3.4 s against 3.2 s, 96 MB
   written. From Stop to saved it took 0.23 to 0.29 s in both cases.
+- **A disk that stands still.** The disk of a run of 30 s with raw data was frozen
+  (`fsfreeze`) for 10 s in the middle of it. Every sample was stored, and the time per
+  scan and the scans dropped were those of a run on a disk that was not frozen.
 - **A live run is its replay.** The real `mslam` on `living_room_garden` at real speed,
   pose graph on, 1129 scans: trajectory, keyframes, edges and the map's points and
   normals are those of `bench_slam` on its `recording.pbscan`, and those of `bench_slam`
   on the source, byte for byte.
 - **A full disk** (the runs in 64 MB of `/dev/shm`): the recording ended after 395
-  scans, at a whole entry, and replays. The run went on. Stop reported `writing
+  scans and replays up to there. The run went on. Stop reported `writing
   <folder>/trajectory.tum failed: No space left on device; the raw data is in <folder>`.
 - **Commands at random.** Three clients sent Start, Stop, SetMode, SetPose and GetMap at
   random for 40 to 50 s, then came a Ctrl-C: 63 to 79 runs each time, some of a

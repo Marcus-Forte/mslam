@@ -130,7 +130,7 @@ class RawSensorSink {
 	<<interface>>
 }
 class SensorRecording {
-	raw data of a run, own thread
+	raw data of a run
 }
 class Localizer {
 	state machine
@@ -705,15 +705,20 @@ run, not the program: `FAILED`, with the reason. The end of the program is a Sto
 A client that asks after its Start has returned therefore always sees the run, with the
 name of its folder.
 
-**Raw data.** `SensorRecording` writes the `recording.pbscan` with msensor's
-`ScanRecorder`, on a thread of its own. It is a `RawSensorSink`: `SensorInput` gives it
-every scan and IMU sample before the loop's own queue, so it also has the scans that
-loop drops, and the loop gives it the camera frames it takes. `record()` never waits.
-It puts the sample into a queue of 4096, about 18 s, and a disk that cannot keep up
-loses the oldest ones. After a write error the file is cut back to its last whole
-entry, because `ScanPlayer` refuses a partial one, and the rest is discarded.
-What is missing is in the log and in the status. Stored data is never deleted: if the
-run cannot be saved, the recording stays in the folder, without a `run.json`.
+**Raw data.** `SensorRecording` is a `RawSensorSink`: `SensorInput` gives it every scan
+and IMU sample before the loop's own queue, so it also has the scans that loop drops, and
+the loop gives it the camera frames it takes. It passes them on to msensor's
+`ScanRecorder`, which writes the `recording.pbscan`. That one has a queue and threads of
+its own, so nothing here waits for the disk: a disk that cannot keep up loses the oldest
+samples, and after a write error nothing more is written (msensor's `docs/arch.md`,
+"Recordings"). What is missing is in the log and in the status. Stored data is never
+deleted: if the run cannot be saved, the recording stays in the folder, without a
+`run.json`.
+
+**A power cut** leaves only the raw data of a run, because the other files are written
+at Stop. It costs about the last second of it, because the recorder syncs the file once a
+second. The file may then end within an entry or have a hole of zeros. That is the
+reader's business: msensor's `ScanPlayer` gives every entry before the first damaged one and warns.
 
 ## Saved runs
 
